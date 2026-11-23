@@ -598,9 +598,72 @@ def test_base64_and_utf16_modifiers():
     ev_offset = {"CommandLine": "cmd.exe /c echo   dob2FtaQ"}
     assert SigmaEvaluator(rule_b64offset).matches(ev_offset) is True
 
-    # wide / utf16 modifier matching
-    rule_wide = {"detection": {"selection": {"CommandLine|wide": "calc"}, "condition": "selection"}}
-    ev_wide = {"CommandLine": "c\x00a\x00l\x00c\x00.exe"}
-    assert SigmaEvaluator(rule_wide).matches(ev_wide) is True
+    # wide / utf16 / utf16le modifier matching
+    for mod in ("wide", "utf16", "utf16le"):
+        rule_wide = {"detection": {"selection": {f"CommandLine|{mod}": "calc"}, "condition": "selection"}}
+        ev_wide = {"CommandLine": "c\x00a\x00l\x00c\x00.exe"}
+        assert SigmaEvaluator(rule_wide).matches(ev_wide) is True
 
 
+@pytest.mark.parametrize("modifier", ["fieldref", "unknown", "strip"])
+@pytest.mark.parametrize("condition", ["selection", "not selection", "selection or good"])
+def test_unsupported_features_fail_closed(modifier, condition):
+    rule = {"detection": {"selection": {f"Image|{modifier}": "whoami"}, "good": {"Image": "whoami"}, "condition": condition}}
+    report = SigmaEvaluator.evaluate_rule(rule, [{"Image": "whoami"}], [])
+    assert report.errors
+    assert report.true_positives == 0
+
+
+@pytest.mark.parametrize("key,value,event,matched", [
+    ("Image", "WhoAmI", {"Image": "whoami"}, True),
+    ("Image|cased", "WhoAmI", {"Image": "whoami"}, False),
+    ("Image|cased", "WhoAmI", {"Image": "WhoAmI"}, True),
+    ("Image|re", "WhoAmI", {"Image": "whoami"}, False),
+    ("Image|re|i", "WhoAmI", {"Image": "whoami"}, True),
+    ("Image|re|m", "^whoami$", {"Image": "a\nwhoami\nb"}, True),
+    ("Image|re|s", "a.*b", {"Image": "a\nb"}, True),
+    ("Image|exists", True, {"Image": None}, True),
+    ("Image|exists", True, {"Image": ""}, True),
+    ("Image|exists", False, {}, True),
+    ("Image|exists", False, {"Image": None}, False),
+    ("Image", None, {"Image": ""}, False),
+    ("Image", None, {}, True),
+    ("Count|gt", 10, {"Count": "nan"}, False),
+    ("CommandLine|contains|windash", "-enc", {"CommandLine": "cmd —enc x"}, True),
+])
+def test_supported_modifier_semantics(key, value, event, matched):
+    rule = {"detection": {"selection": {key: value}, "condition": "selection"}}
+    evaluator = SigmaEvaluator(rule)
+    assert evaluator.errors == []
+    assert evaluator.matches(event) is matched
+
+
+@pytest.mark.parametrize("selection,condition", [
+    ({"Image|exists": "true"}, "selection"),
+    ({"Image|re": "["}, "selection"),
+    ({"Image|re|contains": "whoami"}, "selection"),
+    ({"Count|gt": float("inf")}, "selection"),
+    ({"Image": []}, "selection"),
+    ({"Image": [None, ""]}, "selection"),
+    ({"Image|contains": None}, "selection"),
+    ([], "selection"),
+    (["whoami"], "selection"),
+    ({"Image": "whoami"}, "missing"),
+    ({"Image": "whoami"}, "selection | count() > 1"),
+])
+def test_invalid_or_unsupported_detection_never_matches(selection, condition):
+    evaluator = SigmaEvaluator({"detection": {"selection": selection, "condition": condition}})
+    assert evaluator.errors
+    assert not evaluator.matches({"Image": "whoami"})
+
+
+@pytest.mark.parametrize("extra", [{"correlation": {}}, {"detection": {"timeframe": "5m"}}])
+def test_temporal_rules_fail_closed(extra):
+    rule = {"detection": {"selection": {"Image": "whoami"}, "condition": "selection"}}
+    if "detection" in extra:
+        rule["detection"].update(extra["detection"])
+    else:
+        rule.update(extra)
+    evaluator = SigmaEvaluator(rule)
+    assert evaluator.errors
+    assert not evaluator.matches({"Image": "whoami"})

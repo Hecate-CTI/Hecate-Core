@@ -8,7 +8,7 @@ matched or failed to match.
 
 Supports:
 - Standard Sigma detection structures (single/multiple selections, filters, lists of maps)
-- Field value modifiers: contains, startswith, endswith, all, re, cidr, gt, gte, lt, lte, windash
+- Field value modifiers: contains, startswith, endswith, all, cased, exists, re (i/m/s), cidr, gt, gte, lt, lte, windash, base64, base64offset, utf16, utf16le, wide
 - Boolean conditions: not, and, or, parentheses, 1 of ..., all of ..., any of ..., X of ...
 - Logsource matching and category aliasing
 - Case-insensitive field resolution with Sysmon, Linux auditd, and OCSF taxonomy normalization
@@ -16,10 +16,12 @@ Supports:
 
 from __future__ import annotations
 
+import base64
 import fnmatch
 import functools
 import ipaddress
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
@@ -30,9 +32,63 @@ logger = logging.getLogger(__name__)
 
 
 @functools.lru_cache(maxsize=4096)
-def _compiled_wildcard_pattern(pattern: str) -> re.Pattern[str]:
+def _compiled_wildcard_pattern(pattern: str, cased: bool = False) -> re.Pattern[str]:
     """Compile and cache Sigma wildcard regexes across evaluations."""
-    return re.compile(pattern, re.IGNORECASE | re.DOTALL)
+    return re.compile(pattern, re.DOTALL | (0 if cased else re.IGNORECASE))
+
+
+# Local replay implements a deliberately bounded subset of Sigma. Field-reference,
+# keyword, time and correlation transformations need a native backend.
+SUPPORTED_MODIFIERS = frozenset({
+    "all", "contains", "startswith", "endswith", "cased", "exists", "cidr",
+    "gt", "gte", "lt", "lte", "windash", "re", "i", "m", "s",
+    "base64", "base64offset", "utf16", "utf16le", "wide",
+})
+
+
+def _field_capability_errors(key: Any, value: Any) -> List[str]:
+    if not isinstance(key, str) or not base_field(key):
+        return ["Unsupported Sigma field key"]
+    mods = extract_modifiers(key)
+    unknown = set(mods) - SUPPORTED_MODIFIERS
+    if unknown or len(mods) != len(set(mods)):
+        return [f"Unsupported Sigma modifiers on {key}: {sorted(unknown) or 'duplicates'}"]
+    modifiers = set(mods)
+    values = normalize_value_list(value)
+    if not values:
+        return [f"Unsupported Sigma empty field values on {key}"]
+    if any(isinstance(item, (dict, list, tuple, set)) for item in values):
+        return [f"Unsupported Sigma nested field values on {key}"]
+    if (isinstance(value, (list, tuple, set)) and None in values) or (value is None and modifiers):
+        return [f"Unsupported Sigma null modifier/list value on {key}"]
+    if "exists" in modifiers:
+        valid = modifiers == {"exists"} and isinstance(value, bool)
+    elif "re" in modifiers:
+        valid = modifiers <= {"re", "i", "m", "s", "all"} and all(isinstance(v, str) for v in values)
+        if valid:
+            try:
+                for pattern in values:
+                    re.compile(pattern)
+            except re.error:
+                valid = False
+    elif "cidr" in modifiers:
+        valid = modifiers <= {"cidr", "all"}
+        if valid:
+            try:
+                for network in values:
+                    ipaddress.ip_network(str(network), strict=False)
+            except ValueError:
+                valid = False
+    elif modifiers & {"gt", "gte", "lt", "lte"}:
+        valid = len(modifiers & {"gt", "gte", "lt", "lte"}) == 1 and modifiers <= {"gt", "gte", "lt", "lte", "all"}
+        if valid:
+            try:
+                valid = all(not isinstance(v, bool) and math.isfinite(float(v)) for v in values)
+            except (TypeError, ValueError, OverflowError):
+                valid = False
+    else:
+        valid = not (modifiers & {"i", "m", "s"}) and len(modifiers & {"contains", "startswith", "endswith"}) <= 1
+    return [] if valid else [f"Unsupported Sigma modifier combination or value on {key}"]
 
 #: Canonical field aliases across Sysmon, Windows Events, Linux auditd, and OCSF.
 #: Maps lowered field name to alternative representations found in telemetry.
@@ -260,6 +316,8 @@ def get_event_field(event: Dict[str, Any], field_name: str) -> Tuple[bool, Any]:
 
 def _match_scalar_value(needle: Any, haystack: Any, modifiers: List[str]) -> bool:
     """Match a single needle against a single haystack value using specified modifiers."""
+    if set(modifiers) - SUPPORTED_MODIFIERS:
+        return False
     if needle is None:
         return haystack is None
 
@@ -283,7 +341,8 @@ def _match_scalar_value(needle: Any, haystack: Any, modifiers: List[str]) -> boo
     # Regular expression match
     if "re" in modifiers:
         try:
-            return re.search(str(needle), str(haystack), re.IGNORECASE) is not None
+            flags = (re.IGNORECASE if "i" in modifiers else 0) | (re.MULTILINE if "m" in modifiers else 0) | (re.DOTALL if "s" in modifiers else 0)
+            return re.search(str(needle), str(haystack), flags) is not None
         except re.error:
             return False
 
@@ -292,6 +351,8 @@ def _match_scalar_value(needle: Any, haystack: Any, modifiers: List[str]) -> boo
         try:
             v_h = float(str(haystack))
             v_n = float(str(needle))
+            if not math.isfinite(v_h) or not math.isfinite(v_n):
+                return False
             if "gt" in modifiers:
                 return v_h > v_n
             if "gte" in modifiers:
@@ -307,8 +368,6 @@ def _match_scalar_value(needle: Any, haystack: Any, modifiers: List[str]) -> boo
     if "base64" in modifiers or "base64offset" in modifiers:
         s_needle_str = str(needle)
         s_hay_str = str(haystack)
-        import base64
-
         b_needle = s_needle_str.encode("utf-8")
         b64_targets = []
         if "base64offset" in modifiers:
@@ -336,7 +395,7 @@ def _match_scalar_value(needle: Any, haystack: Any, modifiers: List[str]) -> boo
             pass
 
     # UTF16 / Wide string evaluation
-    if "utf16" in modifiers or "wide" in modifiers:
+    if any(m in modifiers for m in ("utf16", "utf16le", "wide")):
         wide_needle = "".join(c + "\x00" for c in str(needle))
         if wide_needle in str(haystack):
             return True
@@ -347,14 +406,11 @@ def _match_scalar_value(needle: Any, haystack: Any, modifiers: List[str]) -> boo
     else:
         s_haystack = str(haystack)
 
-    if "strip" in modifiers:
-        s_needle = s_needle.strip()
-        s_haystack = s_haystack.strip()
-
     # windash normalization: normalize Windows command line / and - switches
     if "windash" in modifiers:
-        s_needle = s_needle.replace("/", "-")
-        s_haystack = s_haystack.replace("/", "-")
+        dashes = str.maketrans({c: "-" for c in "/\u2013\u2014\u2015"})
+        s_needle = s_needle.translate(dashes)
+        s_haystack = s_haystack.translate(dashes)
 
     # Sigma wildcards remain active when string modifiers add implicit wildcards.
     # A backslash only escapes another backslash or a wildcard; ordinary Windows
@@ -375,15 +431,15 @@ def _match_scalar_value(needle: Any, haystack: Any, modifiers: List[str]) -> boo
         i += 1
     prefix = ".*" if "contains" in modifiers or "endswith" in modifiers else ""
     suffix = ".*" if "contains" in modifiers or "startswith" in modifiers else ""
-    pattern = _compiled_wildcard_pattern(prefix + "".join(parts) + suffix)
+    pattern = _compiled_wildcard_pattern(prefix + "".join(parts) + suffix, "cased" in modifiers)
     return pattern.fullmatch(s_haystack) is not None
 
 
 def match_field_value(raw_val: Any, event_val: Any, modifiers: List[str]) -> bool:
     """Match a field condition (possibly containing lists and |all) against an event value."""
-    # Null check: Field: null matches if event_val is None or empty string
+    # Null check: Field: null matches missing/null, independently of empty strings
     if raw_val is None:
-        return event_val is None or event_val == ""
+        return event_val is None
 
     is_all = "all" in modifiers
     mods_no_all = [m for m in modifiers if m != "all"]
@@ -674,14 +730,49 @@ class SigmaEvaluator:
             self.product = None
             self.service = None
 
-        self.detection: Dict[str, Any] = self.rule_dict.get("detection", {})
+        detection = self.rule_dict.get("detection", {})
+        self.detection: Dict[str, Any] = detection if isinstance(detection, dict) else {}
+        if not isinstance(detection, dict):
+            self.errors.append("Unsupported Sigma detection structure")
         raw_cond = self.detection.get("condition", "selection")
         if isinstance(raw_cond, list) and raw_cond:
             self.condition_str: str = " or ".join(f"({condition})" for condition in raw_cond)
         else:
             self.condition_str = str(raw_cond)
         # Tokenize once per rule; reused for every event evaluation.
-        self._condition_tokens = ConditionEvaluator.tokenize(self.condition_str)
+        try:
+            self._condition_tokens = ConditionEvaluator.tokenize(self.condition_str)
+        except (TypeError, ValueError) as exc:
+            self._condition_tokens = []
+            self.errors.append(f"Unsupported Sigma condition: {exc}")
+        self._validate_capabilities()
+
+    def _validate_capabilities(self) -> None:
+        """Check the complete rule before Boolean negation can hide unsupported fields."""
+        if "correlation" in self.rule_dict or "timeframe" in self.detection:
+            self.errors.append("Unsupported Sigma temporal/correlation evaluation")
+        blocks = {name: block for name, block in self.detection.items() if name not in {"condition", "timeframe"}}
+        if not blocks or not self.condition_str.strip():
+            self.errors.append("Unsupported Sigma empty detection or condition")
+        if any(not isinstance(name, str) for name in blocks):
+            self.errors.append("Unsupported Sigma non-string selection name")
+        for block in blocks.values():
+            if isinstance(block, list) and not block:
+                self.errors.append("Unsupported Sigma empty selection")
+            maps = block if isinstance(block, list) else [block]
+            for mapping in maps:
+                if not isinstance(mapping, dict) or not mapping:
+                    self.errors.append("Unsupported Sigma keyword or empty selection")
+                    continue
+                for key, value in mapping.items():
+                    self.errors.extend(_field_capability_errors(key, value))
+        for kind, value in self._condition_tokens:
+            if kind == "ID" and not any(fnmatch.fnmatchcase(str(name), value) for name in blocks):
+                self.errors.append(f"Unsupported Sigma unresolved selection: {value}")
+        try:
+            ConditionEvaluator(self.condition_str, {str(name): False for name in blocks}, tokens=self._condition_tokens).evaluate()
+        except (ValueError, TypeError) as exc:
+            self.errors.append(f"Unsupported Sigma condition: {exc}")
 
     def _parse_rule(self, rule: Union[str, Dict[str, Any], Any]) -> None:
         if isinstance(rule, dict):
@@ -750,6 +841,8 @@ class SigmaEvaluator:
         modifiers = extract_modifiers(key)
 
         found, ev_val = get_event_field(event, field_name)
+        if "exists" in modifiers:
+            return (found == raw_val), None
         if not found:
             # Null check: field is missing or None
             if raw_val is None:
@@ -757,8 +850,8 @@ class SigmaEvaluator:
             return False, f"Field '{field_name}' not found in event"
 
         if raw_val is None:
-            if ev_val is not None and ev_val != "":
-                return False, f"Field '{field_name}' expected null/empty, got '{ev_val}'"
+            if ev_val is not None:
+                return False, f"Field '{field_name}' expected null, got '{ev_val}'"
             return True, None
 
         matched = match_field_value(raw_val, ev_val, modifiers)
@@ -804,6 +897,8 @@ class SigmaEvaluator:
 
     def evaluate_event(self, event: Dict[str, Any], is_intrusion: bool = False) -> EventMatchDiagnostic:
         """Evaluate a single event against this Sigma rule and produce diagnostic details."""
+        if self.errors:
+            return EventMatchDiagnostic(event=event, matched=False, is_intrusion=is_intrusion, logsource_matched=False, reasons=list(self.errors))
         log_match, log_reason = self.matches_logsource(event)
         if not log_match:
             return EventMatchDiagnostic(
