@@ -308,6 +308,7 @@ _ACRONYM_STOPWORDS = frozenset(
     {
         "http",
         "https",
+        "post",
         "html",
         "xhtml",
         "json",
