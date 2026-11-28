@@ -983,4 +983,12 @@ def test_asset_filenames_and_scaffolding_domains_not_flagged_as_fabricated() -> 
     assert not any(c.value in ("license-mit-blue.svg", "logo.png") for c in report.claims)
 
 
+def test_http_methods_are_not_extracted_as_malware_names():
+    draft = "Adversaries send malicious HTTP POST payloads to exploit web application vulnerabilities."
+    report = audit_draft(draft_text=draft, cti_text="Vulnerability exploited in-the-wild.")
+    assert "POST" not in [c.value for c in report.claims]
+    assert report.is_clean
+
+
+
 
