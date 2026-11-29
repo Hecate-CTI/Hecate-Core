@@ -47,7 +47,10 @@ SIGMA_FIELDS: Dict[str, Tuple[str, ...]] = {
         "c-uri", "c-uri-extension", "c-uri-query", "c-uri-stem", "c-useragent", "cs-bytes", "cs-cookie",
         "cs-host", "cs-method", "cs-referrer", "cs-version", "r-dns", "sc-bytes", "sc-status", "src_ip", "dst_ip",
     ),
-    "webserver": ("cs-uri-query", "cs-uri-stem", "cs-method", "cs-referrer", "cs-user-agent", "cs-cookie", "sc-status", "c-ip"),
+    "webserver": (
+        "cs-uri-query", "cs-uri-stem", "cs-method", "cs-referrer", "cs-user-agent", "cs-cookie", "sc-status", "c-ip",
+        "cs-host", "cs-uri", "cs-version", "sc-bytes", "cs-bytes", "time-taken",
+    ),
     "cloud_audit": (
         "eventSource", "eventName", "userIdentity", "sourceIPAddress", "userAgent",
         "awsRegion", "requestParameters", "responseElements", "errorCode", "errorMessage",
@@ -246,6 +249,14 @@ def field_outside_category(detection: Dict[str, Any], category: str) -> Optional
         for key in block:
             field = base_field(key)
             if field.lower() not in lowered:
+                # In HTTP webserver/proxy categories, client-to-server request headers (cs-*, cs(*))
+                # and standard HTTP request headers are legitimate web telemetry fields.
+                if category in {"webserver", "proxy"}:
+                    fl = field.lower()
+                    if fl.startswith("cs-") or fl.startswith("cs(") or fl in {
+                        "authorization", "origin", "host", "referer", "user-agent", "cookie",
+                    }:
+                        continue
                 return (
                     f"{field} is not a {category} field, so the rule can never match; "
                     f"{category} carries {', '.join(allowed[:8])}. Put other telemetry in its own rule"
