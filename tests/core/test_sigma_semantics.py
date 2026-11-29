@@ -502,3 +502,30 @@ def test_a_shell_spawn_rule_must_name_the_parent_as_parent_image() -> None:
     assert _problem("process_creation", fixed, "Node-RED Runtime Spawning Shell") is None
     # Without a spawn claim, a program run with a shell script argument is left alone.
     assert _problem("process_creation", detection, "Node-RED started with a wrapper") is None
+
+
+def test_webserver_and_proxy_http_request_headers_accepted() -> None:
+    """Webserver rules testing HTTP headers (Origin, Authorization, Host, Referer) or W3C cs-* fields are accepted."""
+    cors_detection = {
+        "selection_req": {"cs-method": "POST", "cs-uri-stem|endswith": "/api/v1/session"},
+        "selection_local": {"cs-host|contains": ["127.0.0.1:9191", "localhost:9191"]},
+        "selection_origin": {"Origin|contains": "://"},
+        "selection_referer": {"cs-Referer|contains": "://"},
+        "condition": "selection_req and selection_local and (selection_origin or selection_referer)",
+    }
+    assert _problem("webserver", cors_detection) is None
+
+    auth_detection = {
+        "selection_auth": {"cs-Authorization|re": "=[A-Za-z0-9+/]"},
+        "selection_alt": {"Authorization|re": "=[A-Za-z0-9+/]"},
+        "condition": "1 of selection_*",
+    }
+    assert _problem("webserver", auth_detection) is None
+
+    # Unrelated log source fields (e.g. process execution or files) are still rejected
+    invalid_detection = {
+        "selection": {"cs-method": "GET", "CommandLine|contains": "whoami"},
+        "condition": "selection",
+    }
+    problem = _problem("webserver", invalid_detection)
+    assert problem and "CommandLine is not a webserver field" in problem
