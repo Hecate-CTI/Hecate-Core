@@ -99,7 +99,7 @@ hecate-agent attack update   # Downloads ~50 MB STIX bundle once
 |-----|-----------|-----------------|-----------------|
 | `ANTHROPIC_API_KEY` | Optional | Claude hypothesis/research generation | <https://console.anthropic.com> |
 | `OPENAI_API_KEY` | Optional | GPT-4 hypothesis/research generation | <https://platform.openai.com> |
-| `TAVILY_API_KEY` | Optional | Web search in research agent (Skills 1 & 2) | <https://tavily.com> |
+| `TAVILY_API_KEY` | Optional | Web search in research agent (Skills 1 & 2). Interactive CLI reads workspace `.env`; Runner isolated services use `/etc/hecate` and `scripts/sync-tavily-to-services.sh` after rotation. | <https://tavily.com> |
 | `SPLUNK_TOKEN` | Optional | `hecate-agent splunk search` — execute SPL queries | Splunk Settings → Tokens |
 | `AWS_PROFILE` / `AWS_ACCESS_KEY_ID` | Optional | AWS Bedrock LLM provider | AWS IAM |
 
