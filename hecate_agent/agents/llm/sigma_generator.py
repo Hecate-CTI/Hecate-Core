@@ -55,7 +55,7 @@ from hecate_agent.agents.llm.sigma.logsources import (
     _URL_HOST_RE as _URL_HOST_RE,
     _URL_TYPES as _URL_TYPES,
     applicable_logsources,
-    appliance_only,
+    appliance_only as appliance_only,
     _classify_network_value as _classify_network_value,
     _global_ip as _global_ip,
     hash_selectors,
@@ -63,8 +63,8 @@ from hecate_agent.agents.llm.sigma.logsources import (
     _platform_consistent_logsources,
 )
 from hecate_agent.agents.llm.sigma.models import (
-    SigmaGenerationInput,
-    SigmaGenerationOutput,
+    SigmaGenerationInput as SigmaGenerationInput,
+    SigmaGenerationOutput as SigmaGenerationOutput,
     SigmaRule,
     _SHARED_SYSTEM_FILE_RE,
     _behaviour_techniques,
