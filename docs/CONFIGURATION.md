@@ -257,6 +257,8 @@ This file is gitignored by default — it is machine-local config (your LLM key,
 | `HECATE_LLM_ALLOW_DEMOTION` | unset | `1` unlocks routing locked capabilities to simple without an eval gate (lab only) |
 | `HECATE_LLM_DEMOTION_GATES` | `.hecate/llm_demotion_gates.json` | Path to demotion gate stamps written by `hecate-agent eval --write-gate` |
 | `HECATE_OLLAMA_TIMEOUT_SEC` | `180` | Per-request timeout for Ollama calls |
+| `HECATE_ENRICHMENT_TIMEOUT_SEC` | `120` | Overall hard deadline for `generate_enrichment_summary`; on expiry returns a partial summary and continues the cycle |
+| `HECATE_ENRICHMENT_PROVIDER_TIMEOUT_SEC` | `20` | Per-provider future wait inside enrichment (capped by the overall deadline); timed-out lookups fail soft |
 | `HECATE_OLLAMA_NUM_CTX` | `16384` | Context window requested per Ollama call. Ollama's own default of 4096 silently truncates long prompts |
 | `HECATE_OLLAMA_THINK` | model default | `false` stops a reasoning model spending its output budget on thinking |
 | `GOOGLE_API_KEY` / `GEMINI_API_KEY` | — | Gemini key, used through LiteLLM. Not auto-detected: also set `HECATE_LLM_PROVIDER=litellm` and a `gemini/...` model |
