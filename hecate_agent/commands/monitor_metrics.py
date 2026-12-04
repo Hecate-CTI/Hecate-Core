@@ -624,7 +624,7 @@ class PurpleTeamMetrics:
     bas_last_job_id: str = ""
 
 
-_PURPLE_METRICS_CACHE: Dict[str, Tuple[float, int, float, PurpleTeamMetrics, float]] = {}
+_PURPLE_METRICS_CACHE: Dict[str, Tuple[float, int, float, PurpleTeamMetrics, Tuple[int, int]]] = {}
 
 
 def _parse_iso_epoch(raw: Any) -> Optional[float]:
@@ -739,8 +739,12 @@ def _collect_purple_team_metrics(
     bas_mtime = max((f.stat().st_mtime for f in bas_files), default=0.0)
     state_mtime = state_file.stat().st_mtime if state_file.exists() else 0.0
     hunts_mtime = hunts_dir.stat().st_mtime if hunts_dir.exists() else 0.0
-    resets_mtime = resets_file.stat().st_mtime if resets_file.exists() else 0.0
-    bas_fingerprint = (len(bas_files), bas_mtime, state_mtime, hunts_mtime, resets_mtime)
+    if resets_file.exists():
+        resets_stat = resets_file.stat()
+        resets_sig: Tuple[int, int] = (resets_stat.st_mtime_ns, resets_stat.st_size)
+    else:
+        resets_sig = (0, 0)
+    bas_fingerprint = (len(bas_files), bas_mtime, state_mtime, hunts_mtime, resets_sig)
 
     cached = _PURPLE_METRICS_CACHE.get(resolved_path)
     if (
@@ -749,7 +753,7 @@ def _collect_purple_team_metrics(
         and cached[1] == bas_fingerprint[0]
         and cached[2] == bas_fingerprint[1]
         and len(cached) > 4
-        and cached[4] == resets_mtime
+        and cached[4] == resets_sig
     ):
         cached_m = cached[3]
         if metrics.last_validated_count > 0:
@@ -1012,7 +1016,7 @@ def _collect_purple_team_metrics(
     metrics.hunts_validated = hunts_val
     metrics.total_telemetry_events = telemetry
     metrics.bas_techniques = len(bas_techniques)
-    _PURPLE_METRICS_CACHE[resolved_path] = (now, bas_fingerprint[0], bas_fingerprint[1], metrics, resets_mtime)
+    _PURPLE_METRICS_CACHE[resolved_path] = (now, bas_fingerprint[0], bas_fingerprint[1], metrics, resets_sig)
     return metrics
 
 

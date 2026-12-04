@@ -2036,3 +2036,22 @@ def test_purple_team_metrics_counts_x_hecate_tuned_yaml_without_validated_flag(
     (qdir / "rule.yml").write_text("title: Tuned\nx_hecate_tuned: true\n")
     metrics = m._collect_purple_team_metrics(tmp_path)
     assert metrics.tuned_rules == 1
+
+
+def test_runner_panel_splits_quota_and_spend_without_truncation() -> None:
+    runner = m.RunnerStatus(
+        installed=True,
+        daemon_active=True,
+        service_state="active",
+        drafts_today=2,
+        drafts_limit=2,
+        research_today=2,
+        research_limit=10,
+        cost_today=0.11,
+        cost_limit=20.0,
+    )
+    c = Console(width=58, record=True, force_terminal=False)
+    c.print(m._runner_panel(runner, []))
+    text = c.export_text()
+    assert "QUOTA    drafts 2/2 FULL · research 2/10" in text
+    assert "SPEND    $0.11 today ($20.00 cap · 1%)" in text
