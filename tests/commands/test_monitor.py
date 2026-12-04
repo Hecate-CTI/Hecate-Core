@@ -1862,3 +1862,96 @@ def test_collect_hunts_metrics_per_file_caching_and_incremental_refresh(tmp_path
     assert len(parse_calls) == 0  # No files modified, only one removed
     assert metrics3.total_hunts == 2
     assert metrics3.drafts_count == 0
+
+
+def test_purple_team_metrics_windows_bas_runs_after_clean_reset(tmp_path: Path) -> None:
+    bas = tmp_path / ".hecate/bas"
+    runs = bas / "runs"
+    runs.mkdir(parents=True)
+
+    pre_error = {
+        "run_id": "pre-err-1",
+        "hunt_id": "LAB-CHECK",
+        "provider": "caldera",
+        "status": "error",
+        "verified_at": "2026-11-28T15:50:36+00:00",
+    }
+    pre_miss = {
+        "run_id": "pre-miss-1",
+        "hunt_id": "H-0030",
+        "provider": "caldera",
+        "status": "detection_miss",
+        "telemetry_arrived": True,
+        "verified_at": "2026-11-28T15:55:00+00:00",
+    }
+    post_ok = {
+        "run_id": "post-ok-1",
+        "hunt_id": "H-0099",
+        "provider": "caldera",
+        "status": "verified_true_positive",
+        "fidelity_scope": "behavioral",
+        "cleanup_success": True,
+        "telemetry_arrived": True,
+        "rule_triggered": True,
+        "verified_at": "2026-12-04T17:00:00+00:00",
+    }
+    (runs / "1.json").write_text(json.dumps(pre_error))
+    (runs / "2.json").write_text(json.dumps(pre_miss))
+    (runs / "3.json").write_text(json.dumps(post_ok))
+
+    before_reset = m._collect_purple_team_metrics(tmp_path)
+    assert before_reset.bas_runs == 3
+    assert before_reset.bas_failures == 1
+    assert before_reset.bas_detection_misses == 1
+
+    (bas / "resets.jsonl").write_text(json.dumps({"reset_at": "2026-12-04T16:00:00+00:00", "status": "clean"}) + "\n")
+    after_reset = m._collect_purple_team_metrics(tmp_path)
+    assert after_reset.bas_runs == 1
+    assert after_reset.bas_verified == 1
+    assert after_reset.bas_failures == 0
+    assert after_reset.bas_detection_misses == 0
+
+    # A newer clean reset also invalidates the cache immediately and hides earlier runs.
+    (bas / "resets.jsonl").write_text(
+        json.dumps({"reset_at": "2026-12-04T16:00:00+00:00", "status": "clean"})
+        + "\n"
+        + json.dumps({"reset_at": "2026-12-04T18:00:00+00:00", "status": "clean"})
+        + "\n"
+    )
+    cleared = m._collect_purple_team_metrics(tmp_path)
+    assert cleared.bas_runs == 0
+    assert cleared.bas_verified == 0
+
+
+def test_detections_panel_excludes_not_deployed_planning_from_siem_sync(tmp_path: Path) -> None:
+    siem = tmp_path / ".hecate/siem"
+    siem.mkdir(parents=True)
+    (siem / "drift_state.json").write_text(
+        json.dumps(
+            {
+                "total_queries": 20,
+                "in_sync_count": 10,
+                "not_deployed_count": 10,
+                "decommissioned_count": 0,
+                "pending_decommission_count": 0,
+                "drifted_count": 0,
+                "missing_count": 0,
+                "error_count": 0,
+                "hunts": {
+                    "H-0030": [{"target": "splunk_spl", "status": "in_sync"}],
+                    "H-0051": [{"target": "splunk_spl", "status": "not_deployed"}],
+                },
+            }
+        )
+    )
+    metrics = m._collect_siem_drift_metrics(tmp_path)
+    assert metrics.not_deployed_count == 10
+    assert metrics.sync_pct == 100.0
+    assert metrics.status_summary == "IN SYNC"
+
+    c = Console(width=100, record=True, force_terminal=False)
+    c.print(m._detections_panel(siem_metrics=metrics))
+    text = c.export_text()
+    assert "10/10 queries" in text
+    assert "100% in sync" in text
+    assert "10 planning" in text
