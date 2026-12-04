@@ -141,3 +141,11 @@ detection:
                 assert t_res.validation is not None
                 assert t_res.validation.is_valid is True
                 assert t_res.validation.sanity_score > 0.8
+
+    def test_validate_delimiters_allows_quotes_and_parens_inside_regex_literals(self, validator: QueryValidator):
+        cql_q = r'event_platform=/^Win$/i CommandLine=/bash -c "\(/i'
+        assert validator.validate("crowdstrike_cql", cql_q).is_valid is True
+        leql_q = r'where(process.cmd_line=/^.*bash -c ".*$/i AND process.name="wslc.exe")'
+        assert validator.validate("rapid7_leql", leql_q).is_valid is True
+        bad_q = r'CommandLine=/foo/i Image="unclosed'
+        assert validator.validate("crowdstrike_cql", bad_q).is_valid is False

@@ -509,3 +509,49 @@ detection:
         assert 'EndpointOS = "osx"' in res_mac[SigmaTranspiler.TARGET_SENTINELONE].query
         assert res_mac[SigmaTranspiler.TARGET_SPLUNK].success
         assert "203.0.113.50" in res_mac[SigmaTranspiler.TARGET_SPLUNK].query
+
+    def test_splunk_parenthesizes_or_inside_and(self):
+        rule = """
+title: NetScaler Exploit Precedence
+id: 9b26f130-1c4f-46b9-b9b2-b2a1019b8c7d
+status: experimental
+logsource:
+  category: webserver
+detection:
+  selection_vpn_stem:
+    cs-uri-stem|contains:
+      - /vpn/
+      - /nf/auth/
+  selection_traversal:
+    cs-uri-stem|contains:
+      - /../
+      - /%2e%2e/
+  selection_query:
+    cs-uri-query|contains:
+      - '../'
+      - ';id'
+  condition: selection_vpn_stem and (selection_traversal or selection_query)
+"""
+        res = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_SPLUNK])[SigmaTranspiler.TARGET_SPLUNK]
+        assert res.success, res.error_message
+        assert '("cs-uri-stem" IN ("*/../*", "*/%2e%2e/*") OR "cs-uri-query" IN ("*../*", "*;id*"))' in res.query
+
+    def test_write_transpiled_queries_prune_stale(self, tmp_path):
+        from hecate_agent.core.sigma_transpiler import write_transpiled_queries
+
+        rule_path = tmp_path / "rule.yml"
+        stale_cql = tmp_path / "rule.cql"
+        stale_cql.write_text("old stale query\n", encoding="utf-8")
+        rule = """
+title: CORS Rule
+logsource:
+  category: webserver
+detection:
+  selection:
+    cs-method: POST
+  condition: selection
+"""
+        results = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_SPLUNK])
+        written = list(write_transpiled_queries(rule_path, results, prune_stale=True))
+        assert (tmp_path / "rule.spl") in written
+        assert not stale_cql.exists()

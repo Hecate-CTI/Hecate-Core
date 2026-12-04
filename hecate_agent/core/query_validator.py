@@ -263,24 +263,60 @@ class QueryValidator:
 
         in_single_quote = False
         in_double_quote = False
+        in_regex = False
         escape = False
 
-        for idx, ch in enumerate(query):
+        idx = 0
+        n = len(query)
+        while idx < n:
+            ch = query[idx]
             if escape:
                 escape = False
+                idx += 1
                 continue
             if ch == "\\":
                 escape = True
+                idx += 1
+                continue
+            if in_regex:
+                if ch == "/":
+                    in_regex = False
+                idx += 1
                 continue
             if ch == "'" and not in_double_quote:
                 in_single_quote = not in_single_quote
+                idx += 1
                 continue
             if ch == '"' and not in_single_quote:
                 in_double_quote = not in_double_quote
+                idx += 1
                 continue
 
             if in_single_quote or in_double_quote:
+                idx += 1
                 continue
+
+            # CQL and LEQL embed regex predicates as `=/pattern/flags` or `~/pattern/flags`.
+            # Skip delimiters/quotes inside closed `/.../` literals so literal `"` or `(`
+            # inside a regex pattern does not trigger false quote/delimiter mismatches.
+            if ch == "/" and idx > 0 and query[idx - 1] in ("=", "~"):
+                look = idx + 1
+                look_esc = False
+                closed = False
+                while look < n and query[look] != "\n":
+                    lch = query[look]
+                    if look_esc:
+                        look_esc = False
+                    elif lch == "\\":
+                        look_esc = True
+                    elif lch == "/":
+                        closed = True
+                        break
+                    look += 1
+                if closed:
+                    in_regex = True
+                    idx += 1
+                    continue
 
             if ch in "([{":
                 stack.append((ch, idx))
@@ -303,6 +339,7 @@ class QueryValidator:
                                 message=f"Mismatched delimiter '{top}' at {top_idx} closed by '{ch}' at {idx}",
                             )
                         )
+            idx += 1
 
         if in_single_quote:
             issues.append(
