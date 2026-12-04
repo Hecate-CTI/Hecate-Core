@@ -2044,21 +2044,24 @@ def _runner_panel(status: RunnerStatus, events: List[TrailEvent]) -> Panel:
             )
         )
     else:
-        quota_parts = [
-            ("QUOTA    ", "dim"),
-            ("drafts " + _quota_text(status.drafts_today, status.drafts_limit), "bright_white"),
-            (" · research " + _quota_text(status.research_today, status.research_limit), "bright_white"),
-        ]
+        rows.append(
+            Text.assemble(
+                ("QUOTA    ", "dim"),
+                ("drafts " + _quota_text(status.drafts_today, status.drafts_limit), "bright_white"),
+                (" · research " + _quota_text(status.research_today, status.research_limit), "bright_white"),
+                no_wrap=True,
+            )
+        )
         if status.cost_today is not None and status.cost_today > 0.0:
             cost_limit = status.cost_limit or 20.0
             pct = (status.cost_today / cost_limit * 100.0) if cost_limit > 0 else 0.0
-            quota_parts.append(
-                (
-                    f" · ${status.cost_today:.2f} today (${cost_limit:.2f} cap · {pct:.0f}%)",
-                    "bright_green",
+            rows.append(
+                Text.assemble(
+                    ("SPEND    ", "dim"),
+                    (f"${status.cost_today:.2f} today (${cost_limit:.2f} cap · {pct:.0f}%)", "bright_green"),
+                    no_wrap=True,
                 )
             )
-        rows.append(Text.assemble(*quota_parts, no_wrap=True))
     backlog = _backlog_observation(events)
     if backlog:
         rows.append(
@@ -2742,6 +2745,8 @@ def _render_dashboard(
     resources_height = 3
     stages_height = len(_STAGES) + 3
     service_rows = 4
+    if not runner.quota_unavailable_reason and runner.cost_today is not None and runner.cost_today > 0.0:
+        service_rows += 1
     if runner.parked_items:
         service_rows += 1
     if runner.total_drafts is not None or runner.pending_queries:
