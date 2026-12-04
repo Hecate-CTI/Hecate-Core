@@ -563,3 +563,34 @@ def test_extract_source_evidence_refuses_unsafe_url_before_fetch(monkeypatch: py
     assert called["fetch"] is False
     assert ev.error and "unsafe" in ev.error
 
+
+def test_fetch_page_text_rejects_media_assets_and_login_walls(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    monkeypatch.setattr(se, "assert_safe_fetch_url", lambda url: url)
+    monkeypatch.setattr(se, "github_readme_text", lambda *a, **k: "")
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="media asset"):
+        se.fetch_page_text("https://unit42.paloaltonetworks.com/wp-content/uploads/hero.jpg")
+
+    monkeypatch.setattr(
+        se,
+        "public_get",
+        lambda url, **kw: httpx.Response(200, headers={"Content-Type": "image/png"}, content=b"\x89PNG"),
+    )
+    with pytest.raises(ValueError, match="non-document Content-Type"):
+        se.fetch_page_text("https://example.com/asset")
+
+    monkeypatch.setattr(
+        se,
+        "public_get",
+        lambda url, **kw: httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            text="<html><body>Sign In or Join Community | VulnCheck Redirecting...</body></html>",
+        ),
+    )
+    with pytest.raises(ValueError, match="login wall / redirect stub"):
+        se.fetch_page_text("https://vulncheck.com/cve/CVE-2026-9082")
+

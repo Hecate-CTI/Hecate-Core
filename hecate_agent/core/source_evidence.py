@@ -374,6 +374,25 @@ def report_body_text(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+_NON_HTML_MEDIA_EXT_RE = re.compile(
+    r"\.(?:jpe?g|png|gif|webp|svg|ico|bmp|tiff?|mp[34]|wav|webm|woff2?|ttf|eot|otf)$",
+    re.IGNORECASE,
+)
+
+
+def _validate_fetched_page_text(url: str, text: str) -> str:
+    """Reject empty captures or login/auth redirect stubs before using as evidence."""
+    cleaned = (text or "").strip()
+    lowered = cleaned.lower()
+    if len(cleaned) < 1200 and (
+        ("sign in or join community" in lowered and "vulncheck" in lowered)
+        or ("vulncheck" in lowered and "redirecting" in lowered)
+        or "enable javascript and cookies to continue" in lowered
+    ):
+        raise ValueError(f"login wall / redirect stub returned by {url}")
+    return cleaned
+
+
 def fetch_page_text(url: str, timeout: float = 20.0) -> str:
     """Visible text of a report page, or raise on any failure.
 
@@ -384,10 +403,13 @@ def fetch_page_text(url: str, timeout: float = 20.0) -> str:
     from bs4 import BeautifulSoup
 
     safe_url = assert_safe_fetch_url(url)
+    url_path = (urlsplit(safe_url).path or "").strip()
+    if url_path and _NON_HTML_MEDIA_EXT_RE.search(url_path):
+        raise ValueError(f"refusing to extract advisory text from media asset URL: {safe_url}")
 
     readme = github_readme_text(safe_url, timeout)
     if readme:
-        return readme[:MAX_PAGE_CHARS]
+        return _validate_fetched_page_text(safe_url, readme)[:MAX_PAGE_CHARS]
 
     tavily_key = os.getenv("TAVILY_API_KEY")
     if tavily_key:
@@ -406,7 +428,10 @@ def fetch_page_text(url: str, timeout: float = 20.0) -> str:
                 if results and isinstance(results[0], dict) and results[0].get("raw_content"):
                     content = str(results[0]["raw_content"]).strip()
                     if len(content) >= 100:
-                        return strip_page_furniture(strip_repeated_body(report_body_text(content)))[:MAX_PAGE_CHARS]
+                        extracted = strip_page_furniture(strip_repeated_body(report_body_text(content)))
+                        return _validate_fetched_page_text(safe_url, extracted)[:MAX_PAGE_CHARS]
+        except ValueError:
+            raise
         except Exception:
             pass
 
@@ -424,15 +449,20 @@ def fetch_page_text(url: str, timeout: float = 20.0) -> str:
         "Upgrade-Insecure-Requests": "1",
     }
     response = _safe_get_following_redirects(safe_url, timeout=timeout, headers=headers)
+    content_type = str(response.headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
+    if content_type.startswith(("image/", "video/", "audio/", "font/")) or content_type == "application/octet-stream":
+        raise ValueError(f"refusing to extract advisory text from non-document Content-Type {content_type!r}")
     html = response.text
     report_body = report_body_text(html)
     if report_body != html:
-        return strip_page_furniture(strip_repeated_body(report_body))[:MAX_PAGE_CHARS]
+        extracted = strip_page_furniture(strip_repeated_body(report_body))
+        return _validate_fetched_page_text(safe_url, extracted)[:MAX_PAGE_CHARS]
 
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
         tag.decompose()
-    return strip_page_furniture(strip_repeated_body(str(soup.get_text(separator="\n", strip=True))))[:MAX_PAGE_CHARS]
+    extracted = strip_page_furniture(strip_repeated_body(str(soup.get_text(separator="\n", strip=True))))
+    return _validate_fetched_page_text(safe_url, extracted)[:MAX_PAGE_CHARS]
 
 
 #: A repeated run of lines this long is a second copy of the article, not a repeated phrase.

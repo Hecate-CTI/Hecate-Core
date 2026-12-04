@@ -33,6 +33,7 @@ try:
     from sigma.backends.sentinelone import SentinelOneBackend
     from sigma.backends.splunk import SplunkBackend
     from sigma.collection import SigmaCollection
+    from sigma.conditions import ConditionAND, ConditionNOT, ConditionOR
     from sigma.conversion.base import TextQueryBackend
     from sigma.conversion.state import ConversionState
     from sigma.pipelines.crowdstrike import crowdstrike_fdr_pipeline
@@ -176,13 +177,27 @@ def write_query_if_changed(path: Path, query: str) -> bool:
     return True
 
 
-def write_transpiled_queries(rule_path: Path, results: Dict[str, Any]) -> Iterator[Path]:
+def write_transpiled_queries(
+    rule_path: Path,
+    results: Dict[str, Any],
+    *,
+    prune_stale: bool = False,
+) -> Iterator[Path]:
     """Yield valid artifacts as they are materialized, including unchanged files."""
+    written_exts: set[str] = set()
     for result in results.values():
         if getattr(result, "success", False) and getattr(result, "query", None):
             path = rule_path.with_suffix(result.file_extension)
             write_query_if_changed(path, result.query)
+            written_exts.add(result.file_extension)
             yield path
+    if prune_stale:
+        for meta in SigmaTranspiler.TARGET_METADATA.values():
+            ext = meta["extension"]
+            if ext not in written_exts:
+                stale = rule_path.with_suffix(ext)
+                if stale.exists():
+                    stale.unlink()
 
 
 def build_insight_idr_pipeline() -> Optional[Any]:
@@ -646,9 +661,18 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_SPLUNK:
+            def _create_splunk_backend() -> Any:
+                # pySigma's SplunkBackend declares OR tighter than AND, omitting
+                # parentheses for `(A OR B) AND C` and producing `A OR B C` which
+                # Splunk evaluates as `A OR (B AND C)`. Enforce SPL's true precedence.
+                class _SplunkPrecedenceBackend(SplunkBackend):  # type: ignore[misc, valid-type]
+                    precedence = (ConditionNOT, ConditionAND, ConditionOR)
+
+                return _SplunkPrecedenceBackend(processing_pipeline=splunk_windows_pipeline())
+
             sp_backend: Any = _get_or_create_backend(
                 "splunk_spl",
-                lambda: SplunkBackend(processing_pipeline=splunk_windows_pipeline()),
+                _create_splunk_backend,
             )
             queries = sp_backend.convert(col)
             if not queries:

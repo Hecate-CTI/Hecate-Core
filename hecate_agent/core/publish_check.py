@@ -24,7 +24,7 @@ _LOCK_MARKERS = (
 _INCOMPLETE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "incomplete_check",
-        re.compile(r"UNVALIDATED", re.IGNORECASE),
+        re.compile(r"(?<!=)\bUNVALIDATED\b", re.IGNORECASE),
         "CHECK is UNVALIDATED — no real lab/SIEM execution evidence",
     ),
     (

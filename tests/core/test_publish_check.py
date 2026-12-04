@@ -162,3 +162,21 @@ def test_a_rule_with_query_syntax_error_blocks(monkeypatch) -> None:
     assert report.verdict == "block"
     checks = [item.check for item in report.blocking()]
     assert "query_syntax" in checks
+
+
+def test_readiness_unvalidated_metadata_token_does_not_trip_incomplete_check() -> None:
+    hunt = """
+## CHECK: Execute & Analyze
+### Data Source Information
+- **Index/Data Source:** `splunk` (lab probe)
+- **Time Range:** Past 1 day(s)
+- **Events Analyzed:** 0 (lab probe: `miss`)
+- **Data Quality:** Lab probe `miss`
+- Deploy note: Live deploy blocked for H-0036: readiness=unvalidated; status=planning
+
+## KEEP: Findings & Response
+### Executive Summary
+Clean miss verified.
+"""
+    report = evaluate_hunt(hunt, [("powershell", _CLEAN)])
+    assert report.verdict == "pass"
