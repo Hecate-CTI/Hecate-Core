@@ -140,9 +140,24 @@ def _host_telemetry_ribbon(host: HostSample) -> Panel:
     table.add_column("GPU", ratio=1, no_wrap=True, overflow="ellipsis")
     table.add_column("STORAGE", no_wrap=True)
 
-    c_cpu = Text.assemble(("CPU ", "bold bright_cyan"), (f"{cpu_str} ", "bright_white"), (f"[{cpu_bar_str}] ", "dim bright_cyan"), ("host", "dim"))
-    c_mem = Text.assemble(("RAM ", "bold bright_cyan"), (f"{mem_str} ", "bright_white"), (f"[{mem_bar_str}] ", "dim bright_cyan"), (f"{mem_detail}", "dim"))
-    c_gpu = Text.assemble(("GPU ", "bold bright_cyan"), (f"{gpu_str} ", "bright_white"), (f"[{gpu_bar_str}] ", "dim bright_cyan"), (gpu_detail, "dim"))
+    c_cpu = Text.assemble(
+        ("CPU ", "bold bright_cyan"),
+        (f"{cpu_str} ", "bright_white"),
+        (f"[{cpu_bar_str}] ", "dim bright_cyan"),
+        ("host", "dim"),
+    )
+    c_mem = Text.assemble(
+        ("RAM ", "bold bright_cyan"),
+        (f"{mem_str} ", "bright_white"),
+        (f"[{mem_bar_str}] ", "dim bright_cyan"),
+        (f"{mem_detail}", "dim"),
+    )
+    c_gpu = Text.assemble(
+        ("GPU ", "bold bright_cyan"),
+        (f"{gpu_str} ", "bright_white"),
+        (f"[{gpu_bar_str}] ", "dim bright_cyan"),
+        (gpu_detail, "dim"),
+    )
 
     table.add_row(c_cpu, c_mem, c_gpu, c_disk)
     return Panel(
@@ -533,7 +548,9 @@ def _usage_panel(
 ) -> Panel:
     if (active or (live and live.get("in_flight", 0) > 0)) and current and live:
         # The running cycle's own calls, not the totals of the last one to finish.
-        return _live_usage_panel(live, current, events, compact, workspace, now or datetime.now(timezone.utc).replace(tzinfo=None), narrow)
+        return _live_usage_panel(
+            live, current, events, compact, workspace, now or datetime.now(timezone.utc).replace(tzinfo=None), narrow
+        )
 
     stages = metrics.get("stages") or []
     llm_stages = [stage for stage in stages if isinstance(stage, dict) and stage.get("llm_calls") is not None]
@@ -710,7 +727,6 @@ def _live_usage_panel(
             by_tier=live_tier_line,
         )
     return Panel(table, title="[bold bright_cyan]LLM[/]", border_style="bright_magenta", box=box.ROUNDED)
-
 
 
 def _hunts_panel(
@@ -1136,19 +1152,25 @@ def _detections_panel(
     )
 
     if siem_m.total_queries > 0:
+        deployable_q = max(0, siem_m.total_queries - siem_m.decommissioned_count - siem_m.not_deployed_count)
         if siem_m.drifted_count > 0:
             sync_style = "bold bright_red"
             sync_sub = f"{siem_m.drifted_count} drifted"
         elif siem_m.missing_count > 0 or siem_m.error_count > 0:
             sync_style = "bold bright_yellow"
             sync_sub = f"{siem_m.missing_count} missing"
+        elif siem_m.pending_decommission_count > 0:
+            sync_style = "bold bright_yellow"
+            sync_sub = f"{siem_m.pending_decommission_count} pending decom"
         else:
             sync_style = "bright_green"
-            sync_sub = "100% in sync"
+            sync_sub = (
+                f"100% in sync · {siem_m.not_deployed_count} planning" if siem_m.not_deployed_count > 0 else "100% in sync"
+            )
         table.add_row(
             "SIEM SYNC",
             Text.assemble(
-                (f"{siem_m.in_sync_count}/{siem_m.total_queries} queries", "bright_white"),
+                (f"{siem_m.in_sync_count}/{deployable_q} queries", "bright_white"),
                 (" · ", "dim"),
                 (sync_sub, sync_style),
             ),
@@ -1227,7 +1249,9 @@ def _purple_team_panel(
     rules = f"{measured.validated_rules} rules" if compact else f"{measured.validated_rules} rules tested"
     table.add_row("RULE TESTS", Text(f"{rules} · {measured.hunts_validated} hunts", style="bright_white" if active else "dim"))
     tuned = f"{measured.tuned_rules} tuned" if compact else f"{measured.tuned_rules} logic re-tuned"
-    table.add_row("SELF-TUNING", Text(f"{tuned} · {measured.false_positive_count} FP", style="bright_cyan" if active else "dim"))
+    table.add_row(
+        "SELF-TUNING", Text(f"{tuned} · {measured.false_positive_count} FP", style="bright_cyan" if active else "dim")
+    )
     if not compact:
         precision = f"{measured.precision_rate:.0%} precision" if measured.validated_rules else "awaiting rule results"
         table.add_row("PRECISION", Text(precision, style="bright_green" if measured.validated_rules else "dim"))
@@ -1235,42 +1259,72 @@ def _purple_team_panel(
         table.add_row("BAS MODE", Text(measured.bas_mode_label, style="bright_cyan"))
     if measured.bas_scope_label:
         table.add_row("BAS SCOPE", Text(measured.bas_scope_label, style="dim"))
-        table.add_row("BAS CHECKS", Text(f"{measured.bas_runs - measured.bas_control_runs} hunt checks · {measured.bas_control_runs} sensor controls", style="dim"))
+        table.add_row(
+            "BAS CHECKS",
+            Text(
+                f"{measured.bas_runs - measured.bas_control_runs} hunt checks · {measured.bas_control_runs} sensor controls",
+                style="dim",
+            ),
+        )
     table.add_row(
         "BREACH SIM",
-        Text(f"{measured.bas_runs} runs · {measured.bas_live_runs} live, {measured.bas_mock_runs} mock", style="bright_white" if measured.bas_runs else "dim"),
+        Text(
+            f"{measured.bas_runs} runs · {measured.bas_live_runs} live, {measured.bas_mock_runs} mock",
+            style="bright_white" if measured.bas_runs else "dim",
+        ),
     )
     table.add_row(
         "ATTACKS",
-        Text(f"{measured.bas_techniques} techniques · {measured.bas_detections} " + ("rule matches" if measured.bas_scope_label else "detections"), style="bright_cyan" if measured.bas_runs else "dim"),
+        Text(
+            f"{measured.bas_techniques} techniques · {measured.bas_detections} "
+            + ("rule matches" if measured.bas_scope_label else "detections"),
+            style="bright_cyan" if measured.bas_runs else "dim",
+        ),
     )
     table.add_row(
         "BAS RESULTS",
-        Text(f"{measured.bas_verified} verified · {measured.bas_detection_misses} missed", style="bright_white" if measured.bas_runs else "dim"),
+        Text(
+            f"{measured.bas_verified} verified · {measured.bas_detection_misses} missed",
+            style="bright_white" if measured.bas_runs else "dim",
+        ),
     )
     if measured.bas_simulation_matches or measured.bas_query_matches or measured.bas_smoke_matches:
         table.add_row(
             "OTHER MATCHES",
-            Text(f"{measured.bas_simulation_matches} synthetic · {measured.bas_query_matches} query · {measured.bas_smoke_matches} smoke", style="bright_yellow"),
+            Text(
+                f"{measured.bas_simulation_matches} synthetic · {measured.bas_query_matches} query · {measured.bas_smoke_matches} smoke",
+                style="bright_yellow",
+            ),
         )
     if measured.bas_last_detection_latency_sec > 0.0 or measured.bas_siem_verified > 0:
         table.add_row(
             "SIEM ALERTS",
-            Text(f"{measured.bas_siem_verified} live fired · {measured.bas_last_detection_latency_sec:.3f}s latency", style="bright_green"),
+            Text(
+                f"{measured.bas_siem_verified} live fired · {measured.bas_last_detection_latency_sec:.3f}s latency",
+                style="bright_green",
+            ),
         )
     if not compact:
         gap_style = "bright_red" if measured.bas_telemetry_missing or measured.bas_failures else "dim"
-        table.add_row("BAS GAPS", Text(f"{measured.bas_telemetry_missing} sensor gaps · {measured.bas_failures} failed", style=gap_style))
+        table.add_row(
+            "BAS GAPS", Text(f"{measured.bas_telemetry_missing} sensor gaps · {measured.bas_failures} failed", style=gap_style)
+        )
         table.add_row(
             "BAS SENSORS",
-            Text(f"{measured.bas_telemetry_runs}/{measured.bas_runs} observed · {measured.bas_matched_events} events", style="bright_white" if measured.bas_runs else "dim"),
+            Text(
+                f"{measured.bas_telemetry_runs}/{measured.bas_runs} observed · {measured.bas_matched_events} events",
+                style="bright_white" if measured.bas_runs else "dim",
+            ),
         )
         if measured.bas_skipped:
             table.add_row("BAS SKIPPED", Text(f"{measured.bas_skipped} · {measured.bas_last_skip_reason}", style="dim"))
     if not compact and not narrow:
         table.add_row("REPLAY DATA", Text(f"{measured.total_telemetry_events:,} telemetry events", style="dim"))
         if measured.last_duration_sec:
-            table.add_row("LAST REPLAY", Text(f"{measured.last_validated_count} in {measured.last_duration_sec:.1f}s", style="bright_cyan"))
+            table.add_row(
+                "LAST REPLAY",
+                Text(f"{measured.last_validated_count} in {measured.last_duration_sec:.1f}s", style="bright_cyan"),
+            )
         providers = " · ".join(f"{name.upper()} {count}" for name, count in sorted(measured.bas_providers.items()))
         table.add_row("BAS ENGINES", Text(providers or "no simulations yet", style="dim"))
         if measured.bas_last_status:
@@ -1850,7 +1904,13 @@ def _misp_outbox_panel(workspace: Path) -> Panel:
 
     for r in rows:
         st = str(r["status"]).lower()
-        st_style = "bold bright_green" if st == "confirmed" else "bold bright_yellow" if st in ("queued", "publishing") else "bold red"
+        st_style = (
+            "bold bright_green"
+            if st == "confirmed"
+            else "bold bright_yellow"
+            if st in ("queued", "publishing")
+            else "bold red"
+        )
         conf = str(r["confirmed_at"] or "")[:10] if r["confirmed_at"] else "--"
         table.add_row(
             str(r["hunt_id"]),
@@ -1878,8 +1938,12 @@ def _bas_status_panel(workspace: Path, events: List[TrailEvent], metrics: Any) -
 
     table.add_row("CONTROLLER ENGINE", Text("Caldera Controller (Non-Root)", style="bright_green"))
     table.add_row("TARGET SENSOR", Text("Ubuntu Local Process Sensor + Sigma", style="bright_cyan"))
-    table.add_row("ATTACK AUTOMATION", Text(getattr(metrics, "bas_mode_label", "AUTO · approved Linux lab"), style="bright_white"))
-    table.add_row("VALIDATION SCOPE", Text(getattr(metrics, "bas_scope_label", "Local process sensor + Sigma"), style="bright_white"))
+    table.add_row(
+        "ATTACK AUTOMATION", Text(getattr(metrics, "bas_mode_label", "AUTO · approved Linux lab"), style="bright_white")
+    )
+    table.add_row(
+        "VALIDATION SCOPE", Text(getattr(metrics, "bas_scope_label", "Local process sensor + Sigma"), style="bright_white")
+    )
 
     runs = getattr(metrics, "bas_runs", 0)
     live_runs = getattr(metrics, "bas_live_runs", 0)
@@ -1892,7 +1956,7 @@ def _bas_status_panel(workspace: Path, events: List[TrailEvent], metrics: Any) -
     siem_latency = getattr(metrics, "bas_last_detection_latency_sec", 0.0)
     siem_backend = getattr(metrics, "bas_last_siem_backend", "") or "SPLUNK"
     if siem_latency > 0.0:
-        latency_str = f"{siem_latency:.3f}s ({siem_latency*1000:.0f} ms)"
+        latency_str = f"{siem_latency:.3f}s ({siem_latency * 1000:.0f} ms)"
         avg_latency = getattr(metrics, "bas_avg_detection_latency_sec", 0.0)
         if avg_latency > 0.0 and avg_latency != siem_latency:
             latency_str += f" · avg {avg_latency:.3f}s"
@@ -1919,7 +1983,10 @@ def _bas_events_panel(events: List[TrailEvent]) -> Panel:
     bas_events = [
         e
         for e in events
-        if any(k in e.message.lower() or k in e.stage.lower() for k in ("bas", "sensor", "caldera", "stratus", "validation", "telemetry", "replay"))
+        if any(
+            k in e.message.lower() or k in e.stage.lower()
+            for k in ("bas", "sensor", "caldera", "stratus", "validation", "telemetry", "replay")
+        )
     ]
     for e in bas_events[-8:]:
         table.add_row(e.timestamp[-8:], e.stage, e.message)
@@ -2006,7 +2073,11 @@ def _runner_panel(status: RunnerStatus, events: List[TrailEvent]) -> Panel:
     if status.parked_items:
         if status.parked_reasons:
             p_summary = ", ".join(f"{cnt} {k}" for k, cnt in sorted(status.parked_reasons.items())[:2])
-            rows.append(Text.assemble(("PARKED   ", "dim"), (f"{status.parked_items} parked ({p_summary})", "bright_white"), no_wrap=True))
+            rows.append(
+                Text.assemble(
+                    ("PARKED   ", "dim"), (f"{status.parked_items} parked ({p_summary})", "bright_white"), no_wrap=True
+                )
+            )
         else:
             rows.append(Text.assemble(("PARKED   ", "dim"), (f"{status.parked_items} parked", "bright_white"), no_wrap=True))
 
@@ -2127,9 +2198,10 @@ def _siem_sync_panel(
         st_text = Text("STANDBY", style="dim")
     table.add_row("STATUS", st_text)
 
-    active_queries = max(1, measured.total_queries - measured.decommissioned_count)
+    active_queries = max(1, measured.total_queries - measured.decommissioned_count - measured.not_deployed_count)
     sync_val = (
         f"{measured.in_sync_count} / {active_queries} active queries in sync ({measured.sync_pct:.1f}%)"
+        + (f" · {measured.not_deployed_count} planning" if measured.not_deployed_count > 0 else "")
         + (f" · {measured.decommissioned_count} decommissioned" if measured.decommissioned_count > 0 else "")
         if measured.total_queries > 0
         else "0 queries tracked"
@@ -2142,20 +2214,33 @@ def _siem_sync_panel(
         (" · ", "dim"),
         (f"{measured.missing_count} missing", "bold bright_yellow" if measured.missing_count else "dim"),
     ]
+    if measured.not_deployed_count > 0:
+        drift_elements.extend(
+            [
+                (" · ", "dim"),
+                (f"{measured.not_deployed_count} planning", "dim"),
+            ]
+        )
     if measured.decommissioned_count > 0:
-        drift_elements.extend([
-            (" · ", "dim"),
-            (f"{measured.decommissioned_count} decommissioned", "bright_cyan"),
-        ])
+        drift_elements.extend(
+            [
+                (" · ", "dim"),
+                (f"{measured.decommissioned_count} decommissioned", "bright_cyan"),
+            ]
+        )
     if measured.pending_decommission_count > 0:
-        drift_elements.extend([
+        drift_elements.extend(
+            [
+                (" · ", "dim"),
+                (f"{measured.pending_decommission_count} pending decom", "bold bright_yellow"),
+            ]
+        )
+    drift_elements.extend(
+        [
             (" · ", "dim"),
-            (f"{measured.pending_decommission_count} pending decom", "bold bright_yellow"),
-        ])
-    drift_elements.extend([
-        (" · ", "dim"),
-        (f"{measured.error_count} errors", "bold bright_red" if measured.error_count else "dim"),
-    ])
+            (f"{measured.error_count} errors", "bold bright_red" if measured.error_count else "dim"),
+        ]
+    )
     table.add_row("DRIFT METRICS", Text.assemble(*drift_elements))
 
     table.add_row(
@@ -2168,14 +2253,19 @@ def _siem_sync_panel(
 
     table.add_row(
         "VERSIONS",
-        Text(f"{measured.tracked_versions} query version snapshots tracked", style="bright_cyan" if measured.tracked_versions else "dim"),
+        Text(
+            f"{measured.tracked_versions} query version snapshots tracked",
+            style="bright_cyan" if measured.tracked_versions else "dim",
+        ),
     )
 
     last_sweep = measured.last_audited[:19].replace("T", " ") + " UTC" if measured.last_audited else "never"
     table.add_row("LAST AUDIT", Text(last_sweep, style="dim"))
 
     if measured.last_detection_latency_sec > 0.0 or measured.bas_verified_alerts_count > 0:
-        hunt_txt = f" ({measured.last_verified_hunt} · {measured.last_verified_technique})" if measured.last_verified_hunt else ""
+        hunt_txt = (
+            f" ({measured.last_verified_hunt} · {measured.last_verified_technique})" if measured.last_verified_hunt else ""
+        )
         lat_txt = f"{measured.last_detection_latency_sec:.3f}s latency{hunt_txt}"
         table.add_row(
             "CLOSED-LOOP BAS",
@@ -2367,7 +2457,6 @@ def _siem_query_versions_table(
         border_style="bright_magenta",
         box=box.ROUNDED,
     )
-
 
 
 def _render_dashboard(
@@ -2814,10 +2903,7 @@ def _render_dashboard(
             )
             layout["operations"].split_column(Layout(main_panel, ratio=1), bottom_ops)
         else:
-            layout["operations"].split_column(
-                Layout(main_panel, ratio=1), Layout(mitre_panel, size=_BOTTOM_ROW_HEIGHT)
-            )
+            layout["operations"].split_column(Layout(main_panel, ratio=1), Layout(mitre_panel, size=_BOTTOM_ROW_HEIGHT))
     else:
         layout["operations"].update(main_panel)
     return layout
-

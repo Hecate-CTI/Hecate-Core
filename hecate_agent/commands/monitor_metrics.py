@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -623,7 +624,56 @@ class PurpleTeamMetrics:
     bas_last_job_id: str = ""
 
 
-_PURPLE_METRICS_CACHE: Dict[str, Tuple[float, int, float, PurpleTeamMetrics]] = {}
+_PURPLE_METRICS_CACHE: Dict[str, Tuple[float, int, float, PurpleTeamMetrics, float]] = {}
+
+
+def _parse_iso_epoch(raw: Any) -> Optional[float]:
+    """Parse an ISO-8601 timestamp into UTC epoch seconds, or return None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _latest_bas_reset_timestamp(bas_root: Path) -> Optional[float]:
+    """Return the newest clean BAS lab reset timestamp from resets.jsonl."""
+    resets_file = bas_root / "resets.jsonl"
+    if not resets_file.is_file():
+        return None
+    latest: Optional[float] = None
+    try:
+        for line in resets_file.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            status = str(entry.get("status") or "clean").strip().lower()
+            if status != "clean":
+                continue
+            ts = _parse_iso_epoch(entry.get("reset_at"))
+            if ts is not None and (latest is None or ts > latest):
+                latest = ts
+    except OSError:
+        return None
+    return latest
+
+
+def _bas_record_timestamp(record: Dict[str, Any], fallback_mtime: float) -> float:
+    """Resolve a BAS run's execution/verification timestamp, falling back to mtime."""
+    for key in ("verified_at", "executed_at", "detonation_time_utc", "started_at", "timestamp", "created_at"):
+        parsed = _parse_iso_epoch(record.get(key))
+        if parsed is not None:
+            return parsed
+    return fallback_mtime
 
 
 def _collect_purple_team_metrics(
@@ -663,13 +713,22 @@ def _collect_purple_team_metrics(
     state_file = bas_root / "state.json"
 
     bas_files: List[Path] = list(bas_runs_dir.glob("*.json")) if bas_runs_dir.is_dir() else []
+    resets_file = bas_root / "resets.jsonl"
     bas_mtime = max((f.stat().st_mtime for f in bas_files), default=0.0)
     state_mtime = state_file.stat().st_mtime if state_file.exists() else 0.0
     hunts_mtime = hunts_dir.stat().st_mtime if hunts_dir.exists() else 0.0
-    bas_fingerprint = (len(bas_files), bas_mtime, state_mtime, hunts_mtime)
+    resets_mtime = resets_file.stat().st_mtime if resets_file.exists() else 0.0
+    bas_fingerprint = (len(bas_files), bas_mtime, state_mtime, hunts_mtime, resets_mtime)
 
     cached = _PURPLE_METRICS_CACHE.get(resolved_path)
-    if cached and (now - cached[0] < 5.0) and cached[1] == bas_fingerprint[0] and cached[2] == bas_fingerprint[1]:
+    if (
+        cached
+        and (now - cached[0] < 5.0)
+        and cached[1] == bas_fingerprint[0]
+        and cached[2] == bas_fingerprint[1]
+        and len(cached) > 4
+        and cached[4] == resets_mtime
+    ):
         cached_m = cached[3]
         if metrics.last_validated_count > 0:
             cached_m.last_validated_count = metrics.last_validated_count
@@ -785,6 +844,8 @@ def _collect_purple_team_metrics(
             if record.get("search_job_id"):
                 metrics.bas_last_job_id = str(record.get("search_job_id"))
 
+    last_reset_ts = _latest_bas_reset_timestamp(bas_root)
+
     for bas_file in sorted(bas_files, key=lambda f: f.stat().st_mtime):
         try:
             record = json.loads(bas_file.read_text(encoding="utf-8"))
@@ -793,8 +854,11 @@ def _collect_purple_team_metrics(
             run_id = str(record.get("run_id") or "")
             if not run_id or run_id in seen_bas_ids:
                 continue
-            include_bas(record, bas_file.stat().st_mtime)
             seen_bas_ids.add(run_id)
+            file_mtime = bas_file.stat().st_mtime
+            if last_reset_ts is not None and _bas_record_timestamp(record, file_mtime) < last_reset_ts:
+                continue
+            include_bas(record, file_mtime)
         except (OSError, ValueError, TypeError):
             continue
     try:
@@ -841,6 +905,20 @@ def _collect_purple_team_metrics(
             if not isinstance(metadata, dict):
                 metadata = {}
             bas_status = str(metadata.get("bas_status") or "")
+            if bas_status and metadata.get("bas_run_id") not in seen_bas_ids:
+                hf_mtime = hf.stat().st_mtime
+                if (
+                    last_reset_ts is not None
+                    and bas_status in {"error", "detonation_failed", "telemetry_missing", "detection_miss"}
+                    and _bas_record_timestamp(
+                        {
+                            "verified_at": metadata.get("bas_verified_at") or metadata.get("last_executed_at"),
+                        },
+                        hf_mtime,
+                    )
+                    < last_reset_ts
+                ):
+                    bas_status = ""
             if bas_status and metadata.get("bas_run_id") not in seen_bas_ids:
                 observed = bas_status in {"verified_true_positive", "detection_miss"} or bool(
                     re.search(r"\*\*Telemetry Observed:\*\* Yes", content)
@@ -899,7 +977,7 @@ def _collect_purple_team_metrics(
     metrics.hunts_validated = hunts_val
     metrics.total_telemetry_events = telemetry
     metrics.bas_techniques = len(bas_techniques)
-    _PURPLE_METRICS_CACHE[resolved_path] = (now, bas_fingerprint[0], bas_fingerprint[1], metrics)
+    _PURPLE_METRICS_CACHE[resolved_path] = (now, bas_fingerprint[0], bas_fingerprint[1], metrics, resets_mtime)
     return metrics
 
 
@@ -909,6 +987,7 @@ class SiemDriftMetrics:
     in_sync_count: int = 0
     decommissioned_count: int = 0
     pending_decommission_count: int = 0
+    not_deployed_count: int = 0
     drifted_count: int = 0
     missing_count: int = 0
     error_count: int = 0
@@ -968,6 +1047,7 @@ def _collect_siem_drift_metrics(workspace: Optional[Path] = None) -> SiemDriftMe
                 metrics.in_sync_count = int(raw.get("in_sync_count", 0))
                 metrics.decommissioned_count = int(raw.get("decommissioned_count", 0))
                 metrics.pending_decommission_count = int(raw.get("pending_decommission_count", 0))
+                metrics.not_deployed_count = int(raw.get("not_deployed_count", 0))
                 metrics.drifted_count = int(raw.get("drifted_count", 0))
                 metrics.missing_count = int(raw.get("missing_count", 0))
                 metrics.error_count = int(raw.get("error_count", 0))
@@ -989,6 +1069,7 @@ def _collect_siem_drift_metrics(workspace: Optional[Path] = None) -> SiemDriftMe
                                             "total": 0,
                                             "in_sync": 0,
                                             "decommissioned": 0,
+                                            "not_deployed": 0,
                                             "drifted": 0,
                                             "missing": 0,
                                             "error": 0,
@@ -998,6 +1079,8 @@ def _collect_siem_drift_metrics(workspace: Optional[Path] = None) -> SiemDriftMe
                                         target_counts[tgt]["in_sync"] += 1
                                     elif st == "decommissioned":
                                         target_counts[tgt]["decommissioned"] += 1
+                                    elif st == "not_deployed":
+                                        target_counts[tgt]["not_deployed"] += 1
                                     elif st in ("drift_detected", "drifted"):
                                         target_counts[tgt]["drifted"] += 1
                                     elif st in ("missing_remote", "missing"):
@@ -1079,7 +1162,7 @@ def _collect_siem_drift_metrics(workspace: Optional[Path] = None) -> SiemDriftMe
                     logger.debug("Error closing SIEM drift DB connection: %s", exc)
 
     if metrics.total_queries > 0:
-        active_q = max(1, metrics.total_queries - metrics.decommissioned_count)
+        active_q = max(1, metrics.total_queries - metrics.decommissioned_count - metrics.not_deployed_count)
         metrics.sync_pct = round((metrics.in_sync_count / active_q) * 100, 1)
         if metrics.sync_pct > 100.0:
             metrics.sync_pct = 100.0
