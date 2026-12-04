@@ -1955,3 +1955,84 @@ def test_detections_panel_excludes_not_deployed_planning_from_siem_sync(tmp_path
     assert "10/10 queries" in text
     assert "100% in sync" in text
     assert "10 planning" in text
+
+
+def test_purple_team_metrics_counts_hunt_tune_count_false_positives_and_replay_trail(
+    tmp_path: Path,
+) -> None:
+    hunts = tmp_path / "hunts/2026/Q4"
+    hunts.mkdir(parents=True)
+    (hunts / "H-0042.md").write_text(
+        "---\n"
+        "hunt_id: H-0042\n"
+        "purple_team_validated: false\n"
+        "purple_team_rules_tuned: 0\n"
+        "tune_count: 2\n"
+        "false_positives: 1\n"
+        "---\n"
+    )
+    (hunts / "H-0043.md").write_text(
+        "---\n"
+        "hunt_id: H-0043\n"
+        "purple_team_validated: true\n"
+        "purple_team_rules_validated: 3\n"
+        "purple_team_rules_tuned: 1\n"
+        "false_positives: 2\n"
+        "---\n"
+    )
+
+    metrics = m._collect_purple_team_metrics(tmp_path)
+    assert metrics.tuned_rules == 3
+    assert metrics.false_positive_count == 3
+
+    empty_ws = tmp_path / "empty_ws"
+    empty_ws.mkdir()
+    trail_metrics = m._collect_purple_team_metrics(
+        workspace=empty_ws,
+        events=[
+            m.TrailEvent(
+                stage="purple_team",
+                message=(
+                    "replayed 3 of 4 rule(s) against 12 synthesised source-artifact event(s) in 5s: "
+                    "2 matched, 1 matched the benign sample, 1 tuned, 1 with nothing to replay"
+                ),
+                cycle_id="cycle1",
+                timestamp="12:00:00",
+                elapsed=5.0,
+            )
+        ],
+    )
+    assert trail_metrics.last_validated_count == 3
+    assert trail_metrics.last_tuned_count == 1
+    assert trail_metrics.false_positive_count == 1
+    assert trail_metrics.last_status == "COMPLETED"
+
+    # Also verify cache-hit refreshes false_positive_count on subsequent event bursts.
+    cached_trail = m._collect_purple_team_metrics(
+        workspace=empty_ws,
+        events=[
+            m.TrailEvent(
+                stage="purple_team",
+                message=(
+                    "replayed 4 of 4 rule(s) against 12 synthesised source-artifact event(s) in 6s: "
+                    "2 matched, 2 matched the benign sample, 2 tuned, 0 with nothing to replay"
+                ),
+                cycle_id="cycle2",
+                timestamp="12:01:00",
+                elapsed=6.0,
+            )
+        ],
+    )
+    assert cached_trail.last_validated_count == 4
+    assert cached_trail.last_tuned_count == 2
+    assert cached_trail.false_positive_count == 2
+
+
+def test_purple_team_metrics_counts_x_hecate_tuned_yaml_without_validated_flag(
+    tmp_path: Path,
+) -> None:
+    qdir = tmp_path / "queries/H-0050"
+    qdir.mkdir(parents=True)
+    (qdir / "rule.yml").write_text("title: Tuned\nx_hecate_tuned: true\n")
+    metrics = m._collect_purple_team_metrics(tmp_path)
+    assert metrics.tuned_rules == 1

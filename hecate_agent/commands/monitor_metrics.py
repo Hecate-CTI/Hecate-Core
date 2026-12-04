@@ -667,6 +667,16 @@ def _latest_bas_reset_timestamp(bas_root: Path) -> Optional[float]:
     return latest
 
 
+def _nonneg_int(val: Any) -> int:
+    """Parse a non-negative integer safely, ignoring booleans and invalid values."""
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _bas_record_timestamp(record: Dict[str, Any], fallback_mtime: float) -> float:
     """Resolve a BAS run's execution/verification timestamp, falling back to mtime."""
     for key in ("verified_at", "executed_at", "detonation_time_utc", "started_at", "timestamp", "created_at"):
@@ -696,6 +706,18 @@ def _collect_purple_team_metrics(
                     metrics.last_duration_sec = float(m.group(2))
                     metrics.last_tuned_count = int(m.group(3))
                     metrics.false_positive_count = int(m.group(4))
+                    metrics.last_status = "COMPLETED"
+                    break
+                m_replay = re.search(
+                    r"replayed\s+(\d+)\s+of\s+\d+\s+rule\(s\)[^:]*\s+in\s+([\d\.]+)s:\s+"
+                    r"(\d+)\s+matched,\s+(\d+)\s+matched the benign sample,\s+(\d+)\s+tuned",
+                    ev.message,
+                )
+                if m_replay:
+                    metrics.last_validated_count = int(m_replay.group(1))
+                    metrics.last_duration_sec = float(m_replay.group(2))
+                    metrics.false_positive_count = int(m_replay.group(4))
+                    metrics.last_tuned_count = int(m_replay.group(5))
                     metrics.last_status = "COMPLETED"
                     break
             elif "purple" in ev.message.lower() and "validat" in ev.message.lower():
@@ -735,6 +757,7 @@ def _collect_purple_team_metrics(
             cached_m.last_tuned_count = metrics.last_tuned_count
             cached_m.last_duration_sec = metrics.last_duration_sec
             cached_m.last_status = metrics.last_status
+            cached_m.false_positive_count = max(cached_m.false_positive_count, metrics.false_positive_count)
         return cached_m
 
     hunt_files: List[Path] = []
@@ -743,6 +766,7 @@ def _collect_purple_team_metrics(
 
     val_rules = 0
     tuned_rules = 0
+    fp_count = 0
     hunts_val = 0
     telemetry = 0
     bas_techniques: Set[str] = set()
@@ -894,9 +918,6 @@ def _collect_purple_team_metrics(
                     m_ev = re.search(r"purple_team_rules_evaluated:\s*(\d+)", content)
                     if m_ev:
                         val_rules += int(m_ev.group(1))
-                m_tu = re.search(r"purple_team_rules_tuned:\s*(\d+)", content)
-                if m_tu:
-                    tuned_rules += int(m_tu.group(1))
                 m_te = re.search(r"purple_team_telemetry_events:\s*(\d+)", content)
                 if m_te:
                     telemetry += int(m_te.group(1))
@@ -904,6 +925,13 @@ def _collect_purple_team_metrics(
             metadata = yaml.safe_load(match.group(1)) if match else {}
             if not isinstance(metadata, dict):
                 metadata = {}
+            pt_tuned = _nonneg_int(metadata.get("purple_team_rules_tuned"))
+            if pt_tuned == 0 and not metadata:
+                m_tu = re.search(r"purple_team_rules_tuned:\s*(\d+)", content)
+                if m_tu:
+                    pt_tuned = int(m_tu.group(1))
+            tuned_rules += pt_tuned + _nonneg_int(metadata.get("tune_count"))
+            fp_count += _nonneg_int(metadata.get("false_positives"))
             bas_status = str(metadata.get("bas_status") or "")
             if bas_status and metadata.get("bas_run_id") not in seen_bas_ids:
                 hf_mtime = hf.stat().st_mtime
@@ -953,16 +981,22 @@ def _collect_purple_team_metrics(
         except (OSError, ValueError, yaml.YAMLError):
             continue
 
-    if val_rules == 0 and queries_dir.exists():
+    if (val_rules == 0 or tuned_rules == 0) and queries_dir.exists():
+        yml_val = 0
+        yml_tuned = 0
         for qf in queries_dir.glob("**/*.yml"):
             try:
                 qc = qf.read_text(encoding="utf-8", errors="ignore")
                 if "x_hecate_purple_team_validated: true" in qc:
-                    val_rules += 1
-                    if "x_hecate_tuned: true" in qc:
-                        tuned_rules += 1
+                    yml_val += 1
+                if "x_hecate_tuned: true" in qc:
+                    yml_tuned += 1
             except OSError:
                 continue
+        if val_rules == 0:
+            val_rules = yml_val
+        if tuned_rules == 0:
+            tuned_rules = yml_tuned
 
     if latencies:
         metrics.bas_avg_detection_latency_sec = round(sum(latencies) / len(latencies), 3)
@@ -974,6 +1008,7 @@ def _collect_purple_team_metrics(
 
     metrics.validated_rules = val_rules
     metrics.tuned_rules = tuned_rules
+    metrics.false_positive_count = max(metrics.false_positive_count, fp_count)
     metrics.hunts_validated = hunts_val
     metrics.total_telemetry_events = telemetry
     metrics.bas_techniques = len(bas_techniques)

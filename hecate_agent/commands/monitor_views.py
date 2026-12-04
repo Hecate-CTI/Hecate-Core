@@ -1197,12 +1197,13 @@ def _detections_panel(
             ),
         )
 
+    tuning_active = active_val or p_metrics.tuned_rules > 0 or p_metrics.false_positive_count > 0
     table.add_row(
         "SELF-TUNING",
         Text.assemble(
-            (f"{p_metrics.tuned_rules} tuned", "bright_cyan" if active_val else "dim"),
+            (f"{p_metrics.tuned_rules} tuned", "bright_cyan" if tuning_active else "dim"),
             (" · ", "dim"),
-            (f"{p_metrics.false_positive_count} FP", "bright_white" if active_val else "dim"),
+            (f"{p_metrics.false_positive_count} FP", "bright_white" if tuning_active else "dim"),
         ),
     )
 
