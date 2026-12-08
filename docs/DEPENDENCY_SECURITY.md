@@ -1,9 +1,10 @@
 # Dependency security maintenance
 
-The November 2026 refresh updates the locked HTTP, TLS trust, JWT, HTML selector,
-image-processing, file-locking and development-tool packages. Python **3.11.5 or
-newer** is required because fixed Soup Sieve releases no longer support earlier
-3.11 patch versions. Python 3.11, 3.12 and 3.13 remain in the CI matrix.
+The November/December 2026 refreshes update the locked HTTP, TLS trust, JWT, HTML
+selector, image-processing, file-locking (`filelock >= 4.3.3` resolving
+`CVE-2026-144333`–`CVE-2026-144405`) and development-tool packages. Python
+**3.11.5 or newer** is required because fixed Soup Sieve releases no longer support
+earlier 3.11 patch versions. Python 3.11, 3.12 and 3.13 remain in the CI matrix.
 
 `pyproject.toml` records minimum safe versions for direct dependencies and uv
 constraints for affected transitive packages. Constraints do not install unused
@@ -18,12 +19,13 @@ services installed under `/opt/hecate`.
 ## Remaining upstream advisory
 
 DiskCache 5.6.3 remains affected by unsafe pickle deserialization:
-[GHSA-w8v5-vhqr-4h9v](https://github.com/advisories/GHSA-w8v5-vhqr-4h9v).
+[GHSA-w8v5-vhqr-4h9v](https://github.com/advisories/GHSA-w8v5-vhqr-4h9v)
+(`PYSEC-2026-2447`).
 There is no patched release of the `diskcache` distribution in the package index.
 Current pySigma 1.x requires it for ATT&CK/D3FEND caching. pySigma 2 uses the
-separate `diskcache-community` distribution, but the current Kusto, CrowdStrike
-and Elasticsearch backends require pySigma below 2. Forcing incompatible
-dependencies would bypass those supported backend requirements.
+separate `diskcache-community` distribution, but the current Kusto and CrowdStrike
+backends still require pySigma below 2. Forcing incompatible dependencies would
+bypass those supported backend requirements.
 
 The advisory remains visible and is not ignored. A full dependency audit will
 continue to report it; PR checks reject new package/version/advisory matches.
