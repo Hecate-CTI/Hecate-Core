@@ -652,17 +652,22 @@ def _hash_role_problem(detection: Dict[str, Any], records: List[Dict[str, Any]],
     from hecate_agent.core.provenance import HASH_TYPES, IndicatorRecord, placements
 
     typed = [IndicatorRecord.from_dict(r) for r in records]
-    typed = [r for r in typed if r.type in HASH_TYPES and r.role != "unknown"]
+    typed = [r for r in typed if r.type in HASH_TYPES]
     if not typed:
         return None
     for _, block in _blocks_of(detection):
         for key, raw in block.items():
-            if str(key).split("|")[0].strip().lower() != "hashes":
+            if str(key).split("|")[0].strip().lower() not in {"hashes", "sha256", "sha1", "md5"}:
                 continue
             for value in raw if isinstance(raw, list) else [raw]:
                 lowered = str(value).lower()
                 for record in typed:
                     if record.value.lower() in lowered and f"{category}.Hashes" not in placements(record):
+                        if record.role == "unknown" or not record.evidence.strip():
+                            return (
+                                f"Hash {record.value[:16]}… has no verified file role; "
+                                f"cannot place it in {category} until the source establishes that role"
+                            )
                         where = ", ".join(placements(record)) or "no event this rule can see"
                         return (
                             f"Hashes matches {record.value[:16]}…, which the source identifies as {record.role}; "

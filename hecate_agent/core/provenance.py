@@ -585,7 +585,9 @@ def placements(record: IndicatorRecord) -> List[str]:
     if record.type in NETWORK_TYPES and record.role == "unknown" and record.source != "cti":
         return []
     if record.type in HASH_TYPES:
-        if record.role in ("executable", "unknown"):
+        if record.role in ("executable", "library") and not record.evidence.strip():
+            return []
+        if record.role == "executable":
             return ["process_creation.Hashes"]
         if record.role == "library":
             return ["image_load.Hashes"]

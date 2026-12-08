@@ -488,7 +488,14 @@ def _generate_research_markdown(output: ResearchOutput) -> str:  # noqa: C901
         reason = f" ({output.web_search_note})" if output.web_search_note else ""
         lines.append(
             f"> **Source-only synthesis{reason}.** No independent web research was performed. "
-            "Every finding below restates the source item; nothing here corroborates it."
+            "Generated findings must be checked against the source; nothing here corroborates it."
+        )
+        lines.append("")
+    else:
+        lines.append(
+            "> **Source support unverified.** Web searches provide leads; their presence "
+            "does not independently corroborate the claims below. Review cited sources "
+            "and local telemetry before using this research."
         )
         lines.append("")
     lines.append("---")
