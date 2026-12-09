@@ -30,6 +30,12 @@ def _input(**overrides: Any) -> SigmaGenerationInput:
         "logsources": ["file_event"],
     }
     base.update(overrides)
+    if "indicators" in overrides and "indicator_records" not in overrides:
+        base["indicator_records"] = [
+            {"type": algorithm.lower(), "value": value, "role": "executable", "evidence": "reviewed executable sample"}
+            for selector in hash_selectors(overrides["indicators"])
+            for algorithm, value in [selector.split("=", 1)]
+        ]
     return SigmaGenerationInput(**base)
 
 

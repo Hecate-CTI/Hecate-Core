@@ -80,6 +80,7 @@ def test_a_host_artifact_rule_on_an_appliance_hunt_says_it_needs_device_access()
                 hunt_id="H-0015",
                 platforms=["Network Devices"],
                 indicators={"sha256": ["a" * 64]},
+                indicator_records=[{"value": "a" * 64, "type": "sha256", "role": "executable", "evidence": "executable on the appliance"}],
                 logsources=["process_creation"],
             )
         )

@@ -378,13 +378,8 @@ def _availability_basis(environment: str) -> str:
 
 
 def research_grounding(web_searches: int) -> str:
-    """``independent`` when at least one web search succeeded, else ``source-only``.
-
-    Source-only research restates the item it was given. It can organise and
-    explain that item, but it cannot corroborate it, and callers must not
-    count it as independent evidence.
-    """
-    return "independent" if web_searches > 0 else "source-only"
+    """A search count does not prove a source independently supports a claim."""
+    return "web-search-unverified" if web_searches > 0 else "source-only"
 
 
 class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
@@ -1399,10 +1394,15 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
                 "Topic: {topic}{technique_str}\n\n"
                 "{source}"
                 "Research Findings:\n{context}\n\n"
+                "Use only source-supported claims. A product announcement,"
+                " guidance article, or capability description is not evidence"
+                " that an adversary acted. If the source describes no observed"
+                " adversary behavior, say so explicitly and do not invent an"
+                " attack chain, hypothesis, or local deployment.\n\n"
                 "Based on all research findings, provide:\n"
                 "1. An executive summary (2-3 sentences)"
                 " synthesizing all findings with a strict focus on technical hunt tradecraft (DO NOT include generic security awareness or IT admin advice)\n"
-                "2. A recommended hypothesis statement in the"
+                "2. Only if observed behavior is supported, a hypothesis statement in the"
                 ' format: "Adversaries use [behavior] to [goal]'
                 ' on [target]"\n'
                 "3. 2-3 specific, technical gaps identified in our ability to detect this behavior (e.g., missing specific telemetry, encryption blinding the payload, etc.). Do NOT list generic security awareness gaps like 'missing SPF/DKIM' or 'employee training'.\n"

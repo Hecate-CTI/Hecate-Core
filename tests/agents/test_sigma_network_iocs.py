@@ -109,14 +109,14 @@ def test_kapibala_addresses_and_host() -> None:
 
 def test_every_rule_is_valid_sigma_and_carries_the_hunt() -> None:
     rules = _rules({"IPv4": ["104.225.153.141"], "domain": ["pipicka.xyz"], "md5": ["a" * 32]})
-    assert set(rules) == {"process_creation", "dns_query", "network_connection"}
+    assert set(rules) == {"dns_query", "network_connection"}
     for rule in rules.values():
         assert rule["hunt_id"] == "H-0012"
         assert _pysigma_problem(yaml.safe_dump(rule)) is None
 
 
 def test_no_network_indicators_means_no_network_rules() -> None:
-    assert _rules({"md5": ["a" * 32]}).keys() == {"process_creation"}
+    assert _rules({"md5": ["a" * 32]}) == {}
     assert _rules({"ip-dst": ["10.0.0.5"]}) == {}
 
 

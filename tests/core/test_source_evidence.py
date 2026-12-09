@@ -78,9 +78,10 @@ def test_active_evidence_outranks_history_and_old_ports_never_scope_a_rule() -> 
 @pytest.mark.parametrize(
     ("record", "expected"),
     [
-        (IndicatorRecord(LOADER, "sha256", "executable"), ["process_creation.Hashes"]),
-        (IndicatorRecord(LOADER, "sha256", "unknown"), ["process_creation.Hashes"]),
-        (IndicatorRecord(LOADER, "sha256", "library"), ["image_load.Hashes"]),
+        (IndicatorRecord(LOADER, "sha256", "executable", evidence="loader executable"), ["process_creation.Hashes"]),
+        (IndicatorRecord(LOADER, "sha256", "executable"), []),
+        (IndicatorRecord(LOADER, "sha256", "unknown"), []),
+        (IndicatorRecord(LOADER, "sha256", "library", evidence="loaded DLL"), ["image_load.Hashes"]),
         (IndicatorRecord(DECODED, "sha256", "memory_only"), []),
         (IndicatorRecord(DECODED, "sha256", "archive"), []),
         (IndicatorRecord("pan.qlam.cc", "hostname", "historical", "historical"), []),
@@ -99,7 +100,7 @@ def test_placements_follow_role_and_status(record: IndicatorRecord, expected: Li
 
 def test_only_routable_indicators_reach_the_model() -> None:
     records = [
-        IndicatorRecord(LOADER, "sha256", "executable"),
+        IndicatorRecord(LOADER, "sha256", "executable", evidence="loader executable"),
         IndicatorRecord(DECODED, "sha256", "memory_only"),
         IndicatorRecord("pan.qlam.cc", "hostname", "historical", "historical"),
     ]
@@ -245,7 +246,7 @@ def _rules(records: List[IndicatorRecord], platforms: List[str] = ["Windows"]) -
 def test_records_route_hashes_hosts_ports_and_paths() -> None:
     rules = _rules(
         [
-            IndicatorRecord(LOADER, "sha256", "executable", "active"),
+            IndicatorRecord(LOADER, "sha256", "executable", "active", evidence="loader executable"),
             IndicatorRecord(DECODED, "sha256", "memory_only", "active"),
             IndicatorRecord(IP, "ipv4", "c2", "active", ports=[50812, 50813]),
             IndicatorRecord("pan.qlam.cc", "hostname", "historical", "historical"),
@@ -263,13 +264,13 @@ def test_records_route_hashes_hosts_ports_and_paths() -> None:
     assert rules["proxy"]["detection"]["selection_0"] == {"cs-host": IP, "c-uri|contains": "/MySQL_LOG.txt"}
 
 
-def test_without_records_the_old_placements_are_unchanged() -> None:
+def test_without_records_untyped_hashes_are_not_treated_as_executables() -> None:
     agent = SigmaGeneratorAgent.__new__(SigmaGeneratorAgent)
     data = SigmaGenerationInput(
         hypothesis="x", platforms=["Windows"], indicators={"sha256": [DECODED], "hostname": ["pan.qlam.cc"]}
     )
     categories = {r.logsource_category for r, _ in agent._ioc_rules(data) if r}
-    assert categories == {"process_creation", "dns_query", "network_connection"}
+    assert categories == {"dns_query", "network_connection"}
 
 
 _GOLD_ROLE = {
@@ -296,7 +297,7 @@ def test_role_routed_ioc_rules_pass_every_gold_indicator_placement(tmp_path: Pat
         role, status = _GOLD_ROLE[ind["role"]]
         rtype = "hostname" if ind["type"] == "hostname" else ind["type"]
         records.append(
-            IndicatorRecord(str(ind["value"]), rtype, role, status, ports=[50812, 50813] if rtype == "ipv4" else [])
+            IndicatorRecord(str(ind["value"]), rtype, role, status, evidence="reviewed gold sample role", ports=[50812, 50813] if rtype == "ipv4" else [])
         )
 
     hunt = tmp_path / "hunts" / "2026" / "Q3" / "H-0901.md"

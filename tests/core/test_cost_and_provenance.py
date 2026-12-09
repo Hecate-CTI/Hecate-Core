@@ -127,6 +127,22 @@ def test_every_ioc_rule_says_where_its_indicators_came_from() -> None:
     assert all("pan.qlam.cc" not in str(p) for p in provenance.values())  # historical: no rule, no entry
 
 
+def test_unknown_sample_hash_does_not_become_executable_rule() -> None:
+    agent = SigmaGeneratorAgent.__new__(SigmaGeneratorAgent)
+    for role in ("unknown", "archive", "document"):
+        records = [{"value": LOADER, "type": "sha256", "role": role, "source": "cti"}]
+        built = agent._ioc_rules_from_records(_input(indicator_records=records))
+        assert not any(rule and rule.logsource_category == "process_creation" for rule, _ in built)
+    built = agent._ioc_rules(_input(indicators={"sha256": [LOADER]}))
+    assert not any(rule and rule.logsource_category == "process_creation" for rule, _ in built)
+    from hecate_agent.agents.llm.sigma.validators import _hash_role_problem
+    records = [{"value": LOADER, "type": "sha256", "role": "unknown", "source": "cti"}]
+    detection = {"selection": {"Hashes|contains": f"SHA256={LOADER}"}, "condition": "selection"}
+    assert _hash_role_problem(detection, records, "process_creation") is not None
+    detection = {"selection": {"SHA256": LOADER}, "condition": "selection"}
+    assert _hash_role_problem(detection, records, "process_creation") is not None
+
+
 def test_a_feed_value_the_source_never_described_is_marked_as_from_the_feed() -> None:
     detection = {"selection": {"DestinationIp": ["203.0.114.9"]}, "condition": "selection"}
     (entry,) = rule_provenance(detection, _input(indicators={"ipv4": ["203.0.114.9"]}))

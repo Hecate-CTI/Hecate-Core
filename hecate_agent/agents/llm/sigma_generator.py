@@ -762,8 +762,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         """Rules built from the supplied indicators alone, with no model call.
 
         Typed indicator records, when supplied, decide the placements; see
-        :meth:`_ioc_rules_from_records`. Without them every indicator is
-        placed as before.
+        :meth:`_ioc_rules_from_records`. Untyped hashes are not placed in
+        process events: a bare hash does not establish executable type.
 
         One per kind the intel carries: file hashes (process_creation, via
         Sysmon's ``Hashes`` field and SigmaHQ's ``ALGO=value`` convention),
@@ -772,19 +772,6 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         if input_data.indicator_records:
             return self._ioc_rules_from_records(input_data)
         results: List[Tuple[Optional[SigmaRule], Optional[str]]] = []
-        hashes = hash_selectors(input_data.indicators)
-        if hashes:
-            results.append(
-                self._ioc_rule(
-                    input_data,
-                    category="process_creation",
-                    label="hash IOC",
-                    title="Execution of a file hash named in the source intelligence",
-                    description="Matches a process whose image hash is one the source published.",
-                    detection={"selection": {"Hashes|contains": hashes}, "condition": "selection"},
-                    falsepositives="None expected for exact hashes; confirm the sensor records the listed algorithms",
-                )
-            )
         addresses, names, suffixes = network_selectors(input_data.indicators)
         from hecate_agent.core.provenance import is_dual_use
 
@@ -925,8 +912,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
     def _ioc_rules_from_records(self, input_data: SigmaGenerationInput) -> List[Tuple[Optional[SigmaRule], Optional[str]]]:
         """IOC rules from typed records: each indicator only where its role can be observed.
 
-        A hash reaches a process rule only as an executable (or an unreviewed
-        hash), a library only an image-load rule; archives, documents, network
+        A hash reaches a process rule only as a verified executable; a library
+        only an image-load rule; unknown hashes, archives, documents, network
         content and in-memory payloads get none. Historical indicators get no
         rule at all. Each address is paired with the ports the source ties to
         it, one selection per port, so HTTP staging and a raw-TCP channel on
@@ -1338,6 +1325,12 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         if problem:
             return None, f"{category}: {problem}"
         literals = input_data.query_literals()
+        hash_records = list(input_data.indicator_records)
+        known_hashes = {str(record.get("value", "")).lower() for record in hash_records}
+        for selector in hash_selectors(input_data.indicators):
+            algorithm, _, value = selector.partition("=")
+            if value.lower() not in known_hashes:
+                hash_records.append({"value": value, "type": algorithm.lower(), "role": "unknown"})
         # Each check sees a structurally valid rule; the first to object wins.
         checks = (
             lambda d: _placeholder_problem(d, input_data.indicators),
@@ -1362,7 +1355,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             _field_type_problem,
             _breadth_problem,
             _or_branch_breadth_problem,
-            lambda d: _hash_role_problem(d, input_data.indicator_records, category),
+            lambda d: _hash_role_problem(d, hash_records, category),
             lambda d: _network_role_problem(d, input_data.indicator_records),
             lambda d: _literal_problem(d, literals),
             lambda d: _reversed_guidance_chain_problem(d, input_data.detection_guidance),

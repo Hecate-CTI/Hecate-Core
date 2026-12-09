@@ -458,10 +458,12 @@ def test_source_only_research_is_marked_in_the_document() -> None:
 
 
 def test_independent_research_carries_no_source_only_banner() -> None:
-    assert "Source-only synthesis" not in research_cmd._generate_research_markdown(_make_output(web_searches_performed=3))
+    md = research_cmd._generate_research_markdown(_make_output(web_searches_performed=3))
+    assert "Source-only synthesis" not in md
+    assert "Source support unverified" in md
 
 
-@pytest.mark.parametrize(("searches", "expected"), [(0, "source-only"), (1, "independent"), (7, "independent")])
+@pytest.mark.parametrize(("searches", "expected"), [(0, "source-only"), (1, "web-search-unverified"), (7, "web-search-unverified")])
 def test_grounding_follows_the_actual_search_count(searches: int, expected: str) -> None:
     from hecate_agent.agents.llm.hunt_researcher import research_grounding
 

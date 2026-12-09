@@ -280,7 +280,7 @@ def test_an_executables_hash_is_not_a_loaded_module() -> None:
     from hecate_agent.agents.llm.sigma_generator import _hash_role_problem
 
     loader = "81c51138d5527ca7dcc258171eb36659c479f66c86a8947b6340d040b3860a30"
-    records = [{"value": loader, "type": "sha256", "role": "executable", "status": "active"}]
+    records = [{"value": loader, "type": "sha256", "role": "executable", "status": "active", "evidence": "loader executable"}]
     detection = {"selection": {"Hashes|contains": loader}, "condition": "selection"}
     assert "never seen in image_load" in (_hash_role_problem(detection, records, "image_load") or "")
     assert _hash_role_problem(detection, records, "process_creation") is None
