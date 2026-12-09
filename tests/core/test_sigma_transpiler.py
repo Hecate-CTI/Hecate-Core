@@ -555,3 +555,25 @@ detection:
         written = list(write_transpiled_queries(rule_path, results, prune_stale=True))
         assert (tmp_path / "rule.spl") in written
         assert not stale_cql.exists()
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="pySigma not installed")
+@pytest.mark.parametrize(("initiated", "direction"), [(True, "egress"), (False, "ingress")])
+def test_elastic_network_fields_preserve_ecs_types(initiated, direction):
+    import yaml
+
+    rule = yaml.safe_dump({
+        "title": "Typed Elastic network fields",
+        "id": "0ed8a31d-175d-4801-a8ac-63faee020ab1",
+        "logsource": {"product": "linux", "category": "network_connection"},
+        "detection": {
+            "selection": {"DestinationIp": ["192.0.2.1", "2001:db8::1"], "DestinationPort": 443, "Initiated": initiated},
+            "condition": "selection",
+        },
+    })
+    result = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
+    assert result.success, result.error_message
+    assert f'network.direction=="{direction}"' in result.query
+    assert 'destination.port==443' in result.query
+    assert 'cidrMatch(destination.ip, "192.0.2.1/32")' in result.query
+    assert 'cidrMatch(destination.ip, "2001:db8::1/128")' in result.query

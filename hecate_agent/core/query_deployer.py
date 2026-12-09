@@ -271,7 +271,10 @@ class QueryDeployer:
             return f"hecate_{clean_hunt}_{slug}".strip("_")
         if tgt == cls.TARGET_ELASTIC:
             rule_slug = "".join(c if c.isalnum() else "-" for c in rule_title.lower())[:30]
-            return f"hecate-{hunt_id.lower()}-{rule_slug}"
+            # Hash the full title so similarly prefixed names remain distinct.
+            # Keep the ID stable when the query changes so drift can be detected.
+            title_hash = hashlib.sha256(rule_title.encode()).hexdigest()[:12]
+            return f"hecate-{hunt_id.lower()}-{rule_slug}-{title_hash}"
         if tgt == cls.TARGET_CROWDSTRIKE:
             return f"cql_{hunt_id.lower()}"
         if tgt == cls.TARGET_RAPID7:

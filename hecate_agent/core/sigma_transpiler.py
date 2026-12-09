@@ -10,6 +10,7 @@ deployment-ready search queries for major enterprise EDRs and SIEMs:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import stat
 import threading
@@ -680,6 +681,37 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_ELASTIC:
+            class _ElasticTypedEqlBackend(EqlBackend):  # type: ignore[misc, valid-type]
+                """Preserve ECS field types that pySigma's generic EQL backend misses."""
+
+                def convert_condition_field_eq_val_num(self, cond: Any, state: Any) -> str:
+                    return f"{self.escape_and_quote_field(cond.field)}=={cond.value}"
+
+                def convert_condition_field_eq_val_bool(self, cond: Any, state: Any) -> str:
+                    if cond.field == "network.direction":
+                        direction = "egress" if cond.value.boolean else "ingress"
+                        return f'{self.escape_and_quote_field(cond.field)}=="{direction}"'
+                    value = "true" if cond.value.boolean else "false"
+                    return f"{self.escape_and_quote_field(cond.field)}=={value}"
+
+                def convert_condition_field_eq_val_str(self, cond: Any, state: Any) -> str:
+                    if cond.field in {"source.ip", "destination.ip"}:
+                        try:
+                            address = ipaddress.ip_address(cond.value.convert())
+                        except ValueError as exc:
+                            raise ValueError("Elastic IP matching requires an exact IP or CIDR") from exc
+                        return f'cidrMatch({self.escape_and_quote_field(cond.field)}, "{address}/{address.max_prefixlen}")'
+                    return super().convert_condition_field_eq_val_str(cond, state)
+
+                def decide_convert_condition_as_in_expression(self, cond: Any, state: Any) -> bool:
+                    # EQL's `like~` does not accept IP or numeric ECS fields.
+                    if cond.args and getattr(cond.args[0], "field", "") in {
+                        "source.ip", "destination.ip", "source.port", "destination.port",
+                        "process.pid", "process.parent.pid", "http.response.status_code",
+                    }:
+                        return False
+                    return super().decide_convert_condition_as_in_expression(cond, state)
+
             if col.rules and col.rules[0].logsource.category in {"proxy", "webserver"}:
                 # Proxy/webserver fields do not pass through ecs_windows(). Preserve
                 # their meaning with an explicit ECS mapping instead of
@@ -696,7 +728,7 @@ class SigmaTranspiler:
                             )
                 es_backend: Any = _get_or_create_backend(
                     "elastic_proxy_webserver",
-                    lambda: EqlBackend(
+                    lambda: _ElasticTypedEqlBackend(
                         processing_pipeline=ProcessingPipeline(
                             items=[ProcessingItem(transformation=FieldMappingTransformation(_ELASTIC_PROXY_MAPPING))]
                         )
@@ -716,7 +748,7 @@ class SigmaTranspiler:
                             raise ValueError(f"Linux ECS mapping does not support field {item.field!r}")
                 es_backend = _get_or_create_backend(
                     "elastic_linux",
-                    lambda: EqlBackend(
+                    lambda: _ElasticTypedEqlBackend(
                         processing_pipeline=ProcessingPipeline(
                             items=[ProcessingItem(transformation=FieldMappingTransformation(_ELASTIC_LINUX_MAPPING))]
                         )
@@ -725,7 +757,7 @@ class SigmaTranspiler:
             else:
                 es_backend = _get_or_create_backend(
                     "elastic_windows",
-                    lambda: EqlBackend(processing_pipeline=ecs_windows()),
+                    lambda: _ElasticTypedEqlBackend(processing_pipeline=ecs_windows()),
                 )
             queries = es_backend.convert(col)
             if not queries:

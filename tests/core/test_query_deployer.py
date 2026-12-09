@@ -735,3 +735,12 @@ def test_elastic_deployer_prefers_kibana_url_over_elastic_url():
         )
         assert undep.status == "undeployed"
         assert mock_delete.call_args.args[0].startswith("https://kibana.example:5601/api/detection_engine/rules?rule_id=")
+
+
+def test_elastic_rule_ids_distinguish_long_shared_prefix_and_survive_query_changes():
+    title_a = 'Process Creation - Macos Clickfix Curl Download Of Stealer Loader Payload'
+    title_b = 'Process Creation - Macos Clickfix Curl Quarantine Bypass And Hidden Exec'
+    first = QueryDeployer.compute_remote_id('elastic_eql', 'H-0038', title_a, 'query one')
+    second = QueryDeployer.compute_remote_id('elastic_eql', 'H-0038', title_b, 'query one')
+    assert first != second
+    assert first == QueryDeployer.compute_remote_id('elastic_eql', 'H-0038', title_a, 'query two')
