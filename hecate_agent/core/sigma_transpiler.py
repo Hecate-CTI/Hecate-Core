@@ -17,7 +17,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional
+from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, cast
 
 import yaml
 
@@ -701,7 +701,7 @@ class SigmaTranspiler:
                         except ValueError as exc:
                             raise ValueError("Elastic IP matching requires an exact IP or CIDR") from exc
                         return f'cidrMatch({self.escape_and_quote_field(cond.field)}, "{address}/{address.max_prefixlen}")'
-                    return super().convert_condition_field_eq_val_str(cond, state)
+                    return cast(str, super().convert_condition_field_eq_val_str(cond, state))
 
                 def decide_convert_condition_as_in_expression(self, cond: Any, state: Any) -> bool:
                     # EQL's `like~` does not accept IP or numeric ECS fields.
@@ -710,7 +710,7 @@ class SigmaTranspiler:
                         "process.pid", "process.parent.pid", "http.response.status_code",
                     }:
                         return False
-                    return super().decide_convert_condition_as_in_expression(cond, state)
+                    return cast(bool, super().decide_convert_condition_as_in_expression(cond, state))
 
             if col.rules and col.rules[0].logsource.category in {"proxy", "webserver"}:
                 # Proxy/webserver fields do not pass through ecs_windows(). Preserve
