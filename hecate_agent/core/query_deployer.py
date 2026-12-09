@@ -680,16 +680,28 @@ class QueryDeployer:
             dry_run=False,
         )
 
+    def _elastic_kibana_config(self) -> tuple[str, str | None, bool]:
+        """Resolve Kibana Detection Engine URL, API key, and TLS policy.
+
+        Prefer KIBANA_URL over ELASTIC_URL because Detection Engine Rules APIs
+        live on Kibana while EQL searches target Elasticsearch.
+        """
+        raw_url = (os.getenv("KIBANA_URL") or os.getenv("ELASTIC_URL") or "https://localhost:5601").strip().rstrip("/")
+        if raw_url and not raw_url.startswith(("http://", "https://")):
+            raw_url = f"https://{raw_url}"
+        api_key = os.getenv("ELASTIC_API_KEY")
+        verify_ssl = os.getenv("ELASTIC_VERIFY_SSL", "true").strip().lower() in ("true", "1", "yes")
+        return raw_url, api_key, verify_ssl
+
     def _deploy_elastic(self, payload: DeploymentPayload, dry_run: bool) -> DeploymentResult:
         """Deploy to Elastic Security Detection Engine Rules API."""
-        elastic_url = (os.getenv("ELASTIC_URL") or os.getenv("KIBANA_URL") or "https://localhost:5601").rstrip("/")
-        api_key = os.getenv("ELASTIC_API_KEY")
+        kibana_url, api_key, verify_ssl = self._elastic_kibana_config()
 
-        endpoint = f"{elastic_url}/api/detection_engine/rules"
+        endpoint = f"{kibana_url}/api/detection_engine/rules"
         rule_id = self.compute_remote_id(self.TARGET_ELASTIC, payload.hunt_id, payload.rule_title, payload.query)
         name = f"[{payload.hunt_id}] {payload.rule_title}"
 
-        body = {
+        body: dict[str, Any] = {
             "rule_id": rule_id,
             "name": name,
             "type": "eql",
@@ -703,6 +715,11 @@ class QueryDeployer:
             "tags": ["hecate", payload.hunt_id] + payload.techniques,
             "enabled": False,
         }
+        elastic_index = os.getenv("ELASTIC_INDEX", "").strip()
+        if elastic_index:
+            indices = [idx.strip() for idx in elastic_index.split(",") if idx.strip()]
+            if indices:
+                body["index"] = indices
         req_summary = {
             "method": "POST",
             "url": endpoint,
@@ -723,7 +740,7 @@ class QueryDeployer:
                 dry_run=dry_run,
             )
 
-        client = self._http()
+        client = self._http(verify=verify_ssl)
         resp = client.post(
             endpoint,
             json=body,
@@ -1373,13 +1390,12 @@ class QueryDeployer:
 
     def _undeploy_elastic(self, payload: UndeploymentPayload, dry_run: bool) -> UndeploymentResult:
         """Teardown/delete Detection Rule from Elastic Security."""
-        elastic_url = (os.getenv("ELASTIC_URL") or os.getenv("KIBANA_URL") or "https://localhost:5601").rstrip("/")
-        api_key = os.getenv("ELASTIC_API_KEY")
+        kibana_url, api_key, verify_ssl = self._elastic_kibana_config()
 
         rule_id = payload.remote_id or self.compute_remote_id(
             self.TARGET_ELASTIC, payload.hunt_id, payload.rule_title, payload.query
         )
-        endpoint = f"{elastic_url}/api/detection_engine/rules?rule_id={rule_id}"
+        endpoint = f"{kibana_url}/api/detection_engine/rules?rule_id={rule_id}"
         req_summary = {
             "method": "DELETE",
             "url": endpoint,
@@ -1398,7 +1414,7 @@ class QueryDeployer:
                 dry_run=dry_run,
             )
 
-        client = self._http()
+        client = self._http(verify=verify_ssl)
         resp = client.delete(endpoint, headers={"Authorization": f"ApiKey {api_key}", "kbn-xsrf": "true"})
         if resp.status_code == 404:
             return UndeploymentResult(
@@ -1421,11 +1437,10 @@ class QueryDeployer:
 
     def _sync_elastic(self, payload: DeploymentPayload, dry_run: bool) -> SyncResult:
         """Verify synchronization and drift against Elastic Security Detection Engine."""
-        elastic_url = (os.getenv("ELASTIC_URL") or os.getenv("KIBANA_URL") or "https://localhost:5601").rstrip("/")
-        api_key = os.getenv("ELASTIC_API_KEY")
+        kibana_url, api_key, verify_ssl = self._elastic_kibana_config()
 
         rule_id = self.compute_remote_id(self.TARGET_ELASTIC, payload.hunt_id, payload.rule_title, payload.query)
-        endpoint = f"{elastic_url}/api/detection_engine/rules?rule_id={rule_id}"
+        endpoint = f"{kibana_url}/api/detection_engine/rules?rule_id={rule_id}"
         req_summary = {"method": "GET", "url": endpoint, "headers": {"Authorization": "ApiKey ***", "kbn-xsrf": "true"}}
 
         if dry_run or not api_key:
@@ -1440,7 +1455,7 @@ class QueryDeployer:
                 dry_run=dry_run,
             )
 
-        client = self._http()
+        client = self._http(verify=verify_ssl)
         resp = client.get(endpoint, headers={"Authorization": f"ApiKey {api_key}", "kbn-xsrf": "true"})
         if resp.status_code == 404:
             return SyncResult(
