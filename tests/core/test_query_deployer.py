@@ -687,3 +687,51 @@ def test_live_splunk_operations_require_an_explicit_endpoint(operation):
         result = getattr(deployer, operation)(payload, dry_run=False)
     assert result.status == "error" and not result.ok and not result.dry_run
     assert "SPLUNK_URL or SPLUNK_HOST" in result.detail
+
+
+def test_elastic_deployer_prefers_kibana_url_over_elastic_url():
+    deployer = QueryDeployer()
+    payload = DeploymentPayload(
+        hunt_id="H-0868",
+        rule_title="Elastic Kibana Routing",
+        target=QueryDeployer.TARGET_ELASTIC,
+        dialect="eql",
+        query='process where process.name == "whoami"',
+    )
+    fake_resp = mock.MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.json.return_value = {"id": "kibana-rule-1", "query": payload.query}
+
+    with (
+        mock.patch.dict(
+            "os.environ",
+            {
+                "ELASTIC_URL": "https://es.example:9200",
+                "KIBANA_URL": "https://kibana.example:5601",
+                "ELASTIC_API_KEY": "-".join(["elastic", "fixture"]),
+                "ELASTIC_INDEX": "hecate-synthetic,logs-endpoint-*",
+            },
+            clear=True,
+        ),
+        mock.patch("httpx.Client.post", return_value=fake_resp) as mock_post,
+        mock.patch("httpx.Client.get", return_value=fake_resp) as mock_get,
+        mock.patch("httpx.Client.delete", return_value=fake_resp) as mock_delete,
+    ):
+        dep = deployer.deploy(payload, dry_run=False)
+        assert dep.status == "deployed"
+        assert mock_post.call_args.args[0] == "https://kibana.example:5601/api/detection_engine/rules"
+        assert mock_post.call_args.kwargs["json"]["index"] == [
+            "hecate-synthetic",
+            "logs-endpoint-*",
+        ]
+
+        sync_res = deployer.sync(payload, dry_run=False)
+        assert sync_res.status == "in_sync"
+        assert mock_get.call_args.args[0].startswith("https://kibana.example:5601/api/detection_engine/rules?rule_id=")
+
+        undep = deployer.undeploy(
+            UndeploymentPayload("H-0868", "Elastic Kibana Routing", QueryDeployer.TARGET_ELASTIC, query=payload.query),
+            dry_run=False,
+        )
+        assert undep.status == "undeployed"
+        assert mock_delete.call_args.args[0].startswith("https://kibana.example:5601/api/detection_engine/rules?rule_id=")
