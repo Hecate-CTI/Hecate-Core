@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Any, Dict, List, Set, Tuple, cast
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get, pooled_post
 
 
 logger = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ def query_threatfox(indicator: str) -> str:
     headers = {"Auth-Key": _setting("ABUSECH_API_KEY"), "Content-Type": "application/json"}
     payload = {"query": "search_ioc", "search_term": indicator}
     try:
-        resp = httpx.post(url, headers=headers, json=payload, timeout=10.0)
+        resp = pooled_post(url, headers=headers, json=payload, timeout=10.0)
         if resp.status_code == 200:
             data = resp.json()
             if data.get("query_status") == "ok" and data.get("data"):
@@ -89,7 +89,7 @@ def query_malwarebazaar(file_hash: str) -> str:
     headers = {"Auth-Key": key}
     data = {"query": "get_info", "hash": file_hash}
     try:
-        resp = httpx.post(url, headers=headers, data=data, timeout=10.0)
+        resp = pooled_post(url, headers=headers, data=data, timeout=10.0)
         if resp.status_code == 200:
             payload = resp.json()
             status = payload.get("query_status")
@@ -134,7 +134,7 @@ def _get_feodo_ip_map() -> Dict[str, Dict[str, Any]]:
             return cast(Dict[str, Dict[str, Any]], _FEODO_CACHE["data"])
         try:
             url = "https://feodotracker.abuse.ch/downloads/ipblocklist.json"
-            resp = httpx.get(url, timeout=5.0)
+            resp = pooled_get(url, timeout=5.0)
             if resp.status_code == 200:
                 entries = resp.json()
                 ip_map: Dict[str, Dict[str, Any]] = {
@@ -160,7 +160,7 @@ def _get_sslbl_fingerprint_map() -> Dict[str, Tuple[str, str]]:
             return cast(Dict[str, Tuple[str, str]], _SSLBL_CACHE["data"])
         try:
             url = "https://sslbl.abuse.ch/blacklist/sslblacklist.csv"
-            resp = httpx.get(url, timeout=5.0)
+            resp = pooled_get(url, timeout=5.0)
             if resp.status_code == 200:
                 res_map: Dict[str, Tuple[str, str]] = {}
                 for line in resp.text.splitlines():
@@ -171,7 +171,7 @@ def _get_sslbl_fingerprint_map() -> Dict[str, Tuple[str, str]]:
                         dt, sha1, reason = parts[0].strip(), parts[1].strip().lower(), parts[2].strip()
                         res_map[sha1] = (reason, dt)
                 try:
-                    ja3_resp = httpx.get("https://sslbl.abuse.ch/blacklist/ja3_fingerprints.csv", timeout=3.0)
+                    ja3_resp = pooled_get("https://sslbl.abuse.ch/blacklist/ja3_fingerprints.csv", timeout=3.0)
                     if ja3_resp.status_code == 200:
                         for line in ja3_resp.text.splitlines():
                             if not line or line.startswith("#"):

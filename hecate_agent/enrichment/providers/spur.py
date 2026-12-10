@@ -11,6 +11,8 @@ from typing import Any, Dict, Set, Tuple, cast
 
 import httpx
 
+from hecate_agent.core.http_pool import pooled_get
+
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +73,7 @@ def extract_spur_context(ip: str) -> Dict[str, Any]:
     url = f"https://api.spur.us/v2/context/{clean_ip}"
     headers = {"Token": key, "Accept": "application/json"}
     try:
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             data = cast(Dict[str, Any], resp.json())
             data["configured"] = True

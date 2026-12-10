@@ -12,6 +12,7 @@ import httpx
 
 _CLIENT_LOCK = threading.Lock()
 _CLIENTS: dict[str, httpx.Client] = {}
+_HTTPX_PATCH_LOCK = threading.RLock()
 _ORIGINAL_HTTPX_GET = httpx.get
 _ORIGINAL_HTTPX_POST = httpx.post
 
@@ -81,23 +82,27 @@ def pooled_request(
     """
     method_u = method.upper()
     if method_u == "GET" and is_mocked(httpx.get, _ORIGINAL_HTTPX_GET):
-        return httpx.get(
-            url,
-            timeout=timeout,
-            verify=verify,
-            follow_redirects=follow_redirects,
-            headers=headers,
-            **kwargs,
-        )
+        mock_kwargs = dict(kwargs)
+        if timeout is not None:
+            mock_kwargs["timeout"] = timeout
+        if verify is not True:
+            mock_kwargs["verify"] = verify
+        if follow_redirects is not True:
+            mock_kwargs["follow_redirects"] = follow_redirects
+        if headers is not None:
+            mock_kwargs["headers"] = headers
+        return httpx.get(url, **mock_kwargs)
     if method_u == "POST" and is_mocked(httpx.post, _ORIGINAL_HTTPX_POST):
-        return httpx.post(
-            url,
-            timeout=timeout,
-            verify=verify,
-            follow_redirects=follow_redirects,
-            headers=headers,
-            **kwargs,
-        )
+        mock_kwargs = dict(kwargs)
+        if timeout is not None:
+            mock_kwargs["timeout"] = timeout
+        if verify is not True:
+            mock_kwargs["verify"] = verify
+        if follow_redirects is not True:
+            mock_kwargs["follow_redirects"] = follow_redirects
+        if headers is not None:
+            mock_kwargs["headers"] = headers
+        return httpx.post(url, **mock_kwargs)
     timeout_s = 15.0
     if isinstance(timeout, (int, float)):
         timeout_s = float(timeout)
@@ -110,9 +115,8 @@ def pooled_request(
         timeout=timeout_s,
         verify=verify,
         follow_redirects=follow_redirects,
-        headers=headers,
     )
-    return client.request(method_u, url, timeout=timeout, **kwargs)
+    return client.request(method_u, url, timeout=timeout, headers=headers, **kwargs)
 
 
 def pooled_get(url: str, **kwargs: Any) -> httpx.Response:
@@ -125,53 +129,59 @@ def pooled_post(url: str, **kwargs: Any) -> httpx.Response:
 
 @contextmanager
 def use_shared_httpx(pool_name: str = "default") -> Iterator[None]:
-    """Temporarily route module-level ``httpx.get``/``post`` through the pool.
+    """Compatibility context for legacy callers that patch module-level calls.
 
-    No-ops when tests have already patched those entry points.
+    New code should use ``pooled_get`` / ``pooled_post`` directly. This lock
+    serializes legacy contexts so one caller cannot restore functions while a
+    concurrent caller still expects the pooled replacements.
     """
-    if is_mocked(httpx.get, _ORIGINAL_HTTPX_GET) or is_mocked(httpx.post, _ORIGINAL_HTTPX_POST):
-        yield
-        return
-
-    def _get(url: str, **kwargs: Any) -> httpx.Response:
-        # Call the client directly — do not re-enter via patched ``httpx.get``.
-        timeout = kwargs.pop("timeout", 15.0)
-        verify = kwargs.pop("verify", True)
-        follow_redirects = kwargs.pop("follow_redirects", True)
-        headers = kwargs.pop("headers", None)
-        timeout_s = float(timeout) if isinstance(timeout, (int, float)) else 15.0
-        client = get_shared_client(
-            pool_name=pool_name,
-            timeout=timeout_s,
-            verify=verify,
-            follow_redirects=follow_redirects,
-            headers=headers,
-        )
-        return client.get(url, timeout=timeout, **kwargs)
-
-    def _post(url: str, **kwargs: Any) -> httpx.Response:
-        timeout = kwargs.pop("timeout", 15.0)
-        verify = kwargs.pop("verify", True)
-        follow_redirects = kwargs.pop("follow_redirects", True)
-        headers = kwargs.pop("headers", None)
-        timeout_s = float(timeout) if isinstance(timeout, (int, float)) else 15.0
-        client = get_shared_client(
-            pool_name=pool_name,
-            timeout=timeout_s,
-            verify=verify,
-            follow_redirects=follow_redirects,
-            headers=headers,
-        )
-        return client.post(url, timeout=timeout, **kwargs)
-
-    original_get, original_post = httpx.get, httpx.post
-    httpx.get = _get  # type: ignore[assignment]
-    httpx.post = _post  # type: ignore[assignment]
+    _HTTPX_PATCH_LOCK.acquire()
     try:
-        yield
+        if is_mocked(httpx.get, _ORIGINAL_HTTPX_GET) or is_mocked(
+            httpx.post, _ORIGINAL_HTTPX_POST
+        ):
+            yield
+            return
+
+        def _get(url: str, **kwargs: Any) -> httpx.Response:
+            # Call the client directly — do not re-enter via patched ``httpx.get``.
+            timeout = kwargs.pop("timeout", 15.0)
+            verify = kwargs.pop("verify", True)
+            follow_redirects = kwargs.pop("follow_redirects", True)
+            headers = kwargs.pop("headers", None)
+            timeout_s = float(timeout) if isinstance(timeout, (int, float)) else 15.0
+            client = get_shared_client(
+                pool_name=pool_name,
+                timeout=timeout_s,
+                verify=verify,
+                follow_redirects=follow_redirects,
+            )
+            return client.get(url, timeout=timeout, headers=headers, **kwargs)
+
+        def _post(url: str, **kwargs: Any) -> httpx.Response:
+            timeout = kwargs.pop("timeout", 15.0)
+            verify = kwargs.pop("verify", True)
+            follow_redirects = kwargs.pop("follow_redirects", True)
+            headers = kwargs.pop("headers", None)
+            timeout_s = float(timeout) if isinstance(timeout, (int, float)) else 15.0
+            client = get_shared_client(
+                pool_name=pool_name,
+                timeout=timeout_s,
+                verify=verify,
+                follow_redirects=follow_redirects,
+            )
+            return client.post(url, timeout=timeout, headers=headers, **kwargs)
+
+        original_get, original_post = httpx.get, httpx.post
+        httpx.get = _get  # type: ignore[assignment]
+        httpx.post = _post  # type: ignore[assignment]
+        try:
+            yield
+        finally:
+            httpx.get = original_get
+            httpx.post = original_post
     finally:
-        httpx.get = original_get
-        httpx.post = original_post
+        _HTTPX_PATCH_LOCK.release()
 
 
 def is_mocked(func: Any, original: Any | None = None) -> bool:

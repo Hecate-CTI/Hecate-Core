@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+import threading
 import textwrap
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -361,7 +363,11 @@ def _activity_table(events: List[TrailEvent], rows: int = 8, width: int = 100, e
             or "parked" in e.message.lower()
         ]
         if not filtered:
-            table.add_row("--:--:--", "[bold green]CLEAN[/]", "[green]No error events detected in current log stream[/]")
+            table.add_row(
+                "--:--:--",
+                "[dim]recent[/]",
+                "[dim]No matching recent trail events in the current read window[/]",
+            )
             return table
         events = filtered
 
@@ -1162,6 +1168,12 @@ def _detections_panel(
         elif siem_m.pending_decommission_count > 0:
             sync_style = "bold bright_yellow"
             sync_sub = f"{siem_m.pending_decommission_count} pending decom"
+        elif siem_m.in_sync_count < deployable_q:
+            sync_style = "bold bright_yellow"
+            sync_sub = f"{siem_m.in_sync_count}/{deployable_q} confirmed in sync"
+        elif siem_m.live_sweeps_conducted <= 0 or not siem_m.latest_snapshot_live:
+            sync_style = "bold bright_yellow"
+            sync_sub = "not verified by latest live audit"
         else:
             sync_style = "bright_green"
             sync_sub = (
@@ -2120,15 +2132,48 @@ def _runner_panel(status: RunnerStatus, events: List[TrailEvent]) -> Panel:
     )
 
 
-def _get_inbox_counts(workspace: Path) -> Tuple[int, int, int]:
+def _get_inbox_counts(
+    workspace: Path,
+) -> Tuple[Optional[Tuple[int, int, int]], Optional[float], str]:
+    """Return a cached inbox snapshot and refresh it off the rendering thread."""
+    key = workspace.resolve()
+    now = time.monotonic()
+    with _INBOX_COUNTS_LOCK:
+        cached = _INBOX_COUNTS_CACHE.get(key)
+        if cached is not None and now - cached[0] < _INBOX_COUNTS_TTL:
+            counts = cached[1]
+            return counts, now - cached[0], "ready" if counts is not None else "unavailable"
+        if key not in _INBOX_COUNTS_IN_FLIGHT:
+            _INBOX_COUNTS_IN_FLIGHT.add(key)
+            try:
+                thread = threading.Thread(
+                    target=_refresh_inbox_counts,
+                    args=(key, workspace),
+                    name="hecate-monitor-inbox",
+                    daemon=True,
+                )
+                thread.start()
+            except RuntimeError:
+                _INBOX_COUNTS_IN_FLIGHT.discard(key)
+        if cached is not None and cached[1] is not None:
+            return cached[1], now - cached[0], "refreshing"
+        return None, None, "loading"
+
+
+_INBOX_COUNTS_TTL = 5.0
+_INBOX_COUNTS_LOCK = threading.Lock()
+_INBOX_COUNTS_CACHE: Dict[Path, Tuple[float, Optional[Tuple[int, int, int]]]] = {}
+_INBOX_COUNTS_IN_FLIGHT: set[Path] = set()
+
+
+def _sample_inbox_counts(workspace: Path) -> Optional[Tuple[int, int, int]]:
     try:
-        import importlib
-
-        hecate_graph = importlib.import_module("hecate_agent.orchestrator.graph").hecate_graph
-
         db_path = workspace / "hecate_checkpoints.sqlite"
         if not db_path.exists():
             return 0, 0, 0
+        import importlib
+
+        hecate_graph = importlib.import_module("hecate_agent.orchestrator.graph").hecate_graph
         conn = connect_sqlite_ro(db_path, timeout=2.0)
         try:
             c = conn.cursor()
@@ -2150,7 +2195,17 @@ def _get_inbox_counts(workspace: Path) -> Tuple[int, int, int]:
                 failed += 1
         return pending, completed, failed
     except Exception:
-        return 0, 0, 0
+        return None
+
+
+def _refresh_inbox_counts(key: Path, workspace: Path) -> None:
+    try:
+        counts = _sample_inbox_counts(workspace)
+        with _INBOX_COUNTS_LOCK:
+            _INBOX_COUNTS_CACHE[key] = (time.monotonic(), counts)
+    finally:
+        with _INBOX_COUNTS_LOCK:
+            _INBOX_COUNTS_IN_FLIGHT.discard(key)
 
 
 def _format_cycle_outcome(msg: str) -> str:
@@ -2196,8 +2251,14 @@ def _siem_sync_panel(
         st_text = Text(f"DECOMMISSION PENDING ({measured.pending_decommission_count})", style="bold bright_yellow")
     elif measured.missing_count > 0 or measured.error_count > 0:
         st_text = Text("ATTENTION REQUIRED", style="bold bright_yellow")
-    elif measured.total_queries > 0:
+    elif measured.in_sync_count < max(
+        0, measured.total_queries - measured.decommissioned_count - measured.not_deployed_count
+    ):
+        st_text = Text("INCOMPLETE · inventory not fully in sync", style="bold bright_yellow")
+    elif measured.total_queries > 0 and measured.live_sweeps_conducted > 0 and measured.latest_snapshot_live:
         st_text = Text("IN SYNC (100%)", style="bold bright_green")
+    elif measured.total_queries > 0:
+        st_text = Text("NOT VERIFIED · latest snapshot is not a live audit", style="bold bright_yellow")
     else:
         st_text = Text("STANDBY", style="dim")
     table.add_row("STATUS", st_text)
@@ -2250,7 +2311,7 @@ def _siem_sync_panel(
     table.add_row(
         "AUDIT SWEEPS",
         Text(
-            f"{measured.sweeps_conducted} sweeps executed · {measured.reconciled_count} reconciled",
+            f"{measured.sweeps_conducted} sweeps ({measured.live_sweeps_conducted} live) · {measured.reconciled_count} reconciled",
             style="bright_white" if measured.sweeps_conducted else "dim",
         ),
     )
@@ -2264,7 +2325,8 @@ def _siem_sync_panel(
     )
 
     last_sweep = measured.last_audited[:19].replace("T", " ") + " UTC" if measured.last_audited else "never"
-    table.add_row("LAST AUDIT", Text(last_sweep, style="dim"))
+    last_live = measured.last_live_audited[:19].replace("T", " ") + " UTC" if measured.last_live_audited else "never"
+    table.add_row("LAST AUDIT", Text(f"latest: {last_sweep} · live: {last_live}", style="dim"))
 
     if measured.last_detection_latency_sec > 0.0 or measured.bas_verified_alerts_count > 0:
         hunt_txt = (
@@ -2299,66 +2361,112 @@ def _siem_sync_panel(
 
 def _siem_drift_diff_panel(
     events: Optional[List[Dict[str, Any]]] = None,
+    *,
+    metrics: Optional[SiemDriftMetrics] = None,
 ) -> Panel:
-    """Inspect AST and syntax differences between local git and live SIEM queries."""
+    """Show current drift evidence separately from historical query diffs."""
     ev_list = events or []
     diff_event: Optional[Dict[str, Any]] = None
     for ev in ev_list:
         if ev.get("drift_diff"):
             diff_event = ev
             break
-        if ev.get("event_type") == "drift_detected":
-            diff_event = ev
-            break
+    if metrics is None:
+        state_label = "NOT VERIFIED · current SIEM state was not supplied"
+        state_detail = "No current drift snapshot is available to establish whether deployed queries match."
+        state_style = "bold bright_yellow"
+    elif metrics.drifted_count > 0:
+        state_label = f"DRIFT DETECTED · {metrics.drifted_count} query(s) differ from source"
+        state_detail = "Review the latest audit diff and reconcile the affected queries."
+        state_style = "bold bright_red"
+    elif metrics.missing_count > 0 or metrics.error_count > 0:
+        state_label = "ATTENTION REQUIRED · missing queries or audit errors reported"
+        state_detail = f"{metrics.missing_count} missing · {metrics.error_count} errors"
+        state_style = "bold bright_yellow"
+    elif metrics.pending_decommission_count > 0:
+        state_label = f"ATTENTION REQUIRED · {metrics.pending_decommission_count} decommission(s) pending"
+        state_detail = "Resolve pending decommission actions before treating sync as clean."
+        state_style = "bold bright_yellow"
+    elif metrics.live_sweeps_conducted <= 0 or not metrics.last_live_audited:
+        state_label = "NOT VERIFIED · no live audit sweep recorded"
+        state_detail = "Recorded dry-run sweeps do not verify the live SIEM."
+        state_style = "bold bright_yellow"
+    elif not metrics.latest_snapshot_live:
+        state_label = "NOT VERIFIED · latest snapshot is not from the latest live audit"
+        state_detail = "A later dry run or stale snapshot prevents confirming current live SIEM state."
+        state_style = "bold bright_yellow"
+    else:
+        active_queries = max(
+            0,
+            metrics.total_queries - metrics.decommissioned_count - metrics.not_deployed_count,
+        )
+        if active_queries == 0:
+            state_label = "NOT VERIFIED · no active deployed queries to compare"
+            state_detail = "The workspace has no active deployed queries in the current inventory."
+            state_style = "bold bright_yellow"
+        elif metrics.in_sync_count != active_queries:
+            state_label = f"INCOMPLETE · {metrics.in_sync_count}/{active_queries} active queries in sync"
+            state_detail = "The latest inventory does not confirm every active query is in sync."
+            state_style = "bold bright_yellow"
+        else:
+            state_label = f"LAST AUDIT CLEAN · {active_queries} active queries in sync"
+            state_detail = "The most recent completed audit reported no active drift, missing queries, or errors."
+            state_style = "bold bright_green"
 
-    if not diff_event or not diff_event.get("drift_diff"):
-        text = Text()
-        text.append("\n  ✔  All deployed SIEM queries match git-authoritative AST\n\n", style="bold bright_green")
-        text.append("  • No active query drift detected across monitoring targets.\n", style="bright_white")
-        text.append("  • Live SIEM Saved Searches verify 1:1 against transpiled SPL/KQL.\n", style="dim")
-        text.append("  • Any remote console edits will trigger automated drift detection.\n", style="dim")
-        if ev_list:
-            latest = ev_list[0]
-            text.append(
-                f"\n  Last audit event: {latest.get('event_type', '')} on {latest.get('hunt_id', '')} ({latest.get('target', '')})",
+    body = [
+        Text(state_label, style=state_style),
+        Text(state_detail, style="bright_white"),
+        Text(
+            f"Last live audit: {metrics.last_live_audited[:19].replace('T', ' ') if metrics and metrics.last_live_audited else 'never'}",
+            style="dim",
+        ),
+    ]
+
+    if diff_event is not None:
+        diff_text = Text()
+        diff_text.append(
+            f"MOST RECENT RECORDED DIFF · {diff_event.get('event_type', 'unknown')}\n",
+            style="bold bright_cyan",
+        )
+        diff_text.append(
+            f"HUNT: {diff_event.get('hunt_id', '')}  TARGET: {diff_event.get('target', '')}\n",
+            style="bright_white",
+        )
+        diff_text.append(
+            f"FILE: {diff_event.get('file_name', '')}  "
+            f"TIME: {str(diff_event.get('timestamp', ''))[:19].replace('T', ' ')}\n",
+            style="dim",
+        )
+        lines = str(diff_event.get("drift_diff", "")).splitlines()
+        for line in lines[:8]:
+            if line.startswith("-"):
+                diff_text.append(line + "\n", style="bright_red")
+            elif line.startswith("+"):
+                diff_text.append(line + "\n", style="bright_green")
+            elif line.startswith("@") or line.startswith("---") or line.startswith("+++"):
+                diff_text.append(line + "\n", style="bold bright_cyan")
+            else:
+                diff_text.append(line + "\n", style="dim")
+        if len(lines) > 8:
+            diff_text.append(f"... ({len(lines) - 8} additional diff lines)\n", style="dim")
+        body.append(diff_text)
+    elif ev_list:
+        latest = ev_list[0]
+        body.append(
+            Text(
+                "Latest recorded event: "
+                f"{latest.get('event_type', 'unknown')} · {latest.get('hunt_id', '--')} "
+                f"({latest.get('target', '--')})",
                 style="bright_cyan",
             )
-        return Panel(
-            text,
-            title="[bold bright_cyan]DRIFT INSPECTION & DIFF[/]",
-            border_style="bright_magenta",
-            box=box.ROUNDED,
         )
-
-    diff_text = Text()
-    diff_text.append(
-        f"HUNT: {diff_event.get('hunt_id', '')}  TARGET: {diff_event.get('target', '')}  EVENT: {diff_event.get('event_type', '')}\n",
-        style="bold bright_cyan",
-    )
-    diff_text.append(f"FILE: {diff_event.get('file_name', '')}\n", style="dim")
-    diff_text.append(
-        f"TIMESTAMP: {diff_event.get('timestamp', '')[:19].replace('T', ' ')}  ACTOR: {diff_event.get('actor', '')}\n\n",
-        style="dim",
-    )
-
-    raw_diff = str(diff_event.get("drift_diff", ""))
-    lines = raw_diff.splitlines()
-    for line in lines[:10]:
-        if line.startswith("-"):
-            diff_text.append(line + "\n", style="bright_red")
-        elif line.startswith("+"):
-            diff_text.append(line + "\n", style="bright_green")
-        elif line.startswith("@") or line.startswith("---") or line.startswith("+++"):
-            diff_text.append(line + "\n", style="bold bright_cyan")
-        else:
-            diff_text.append(line + "\n", style="dim")
-    if len(lines) > 10:
-        diff_text.append(f"... ({len(lines) - 10} additional diff lines)\n", style="dim")
+    else:
+        body.append(Text("No drift diff is recorded in the recent audit history.", style="dim"))
 
     return Panel(
-        diff_text,
+        Group(*body),
         title="[bold bright_cyan]DRIFT INSPECTION & DIFF[/]",
-        border_style="bright_magenta",
+        border_style="bright_red" if state_style == "bold bright_red" else "bright_magenta",
         box=box.ROUNDED,
     )
 
@@ -2497,10 +2605,22 @@ def _render_dashboard(
     title = Text(no_wrap=True, overflow="ellipsis")
     title.append(" HECATE ", style="bold black on bright_cyan")
     title.append(" MONITOR ", style="bold bright_white")
-    pending, completed, failed = _get_inbox_counts(workspace)
-    queue_str = (
-        f" · Queue: {pending} pending, {completed} completed, {failed} failed" if (pending or completed or failed) else ""
-    )
+    inbox_counts, inbox_age, inbox_state = _get_inbox_counts(workspace)
+    if inbox_counts is not None:
+        pending, completed, failed = inbox_counts
+        inbox_label = (
+            f"Inbox: {pending} pending, {completed} completed, {failed} failed"
+            if (pending or completed or failed)
+            else "Inbox: clear"
+        )
+        age_label = f" · updated {inbox_age:.0f}s ago" if inbox_age is not None else ""
+        if inbox_state == "refreshing":
+            age_label += " · refreshing"
+        queue_str = f" · {inbox_label}{age_label}"
+    elif inbox_state == "unavailable":
+        queue_str = " · Inbox: status unavailable"
+    else:
+        queue_str = " · Inbox: loading"
 
     if latest and active:
         subline = (
@@ -2537,7 +2657,96 @@ def _render_dashboard(
             box=box.DOUBLE,
         )
 
+    if errors_only:
+        error_content: List[Any] = []
+        if recent_error:
+            error_content.append(Text(recent_error, style="bright_red"))
+        error_content.append(
+            _activity_table(
+                events,
+                rows=max(3, console.size.height - 12),
+                width=max(40, console.size.width - 8),
+                errors_only=True,
+            )
+        )
+        error_panel = Panel(
+            Group(*error_content),
+            title="[bold bright_red]ERRORS & WARNINGS[/]",
+            border_style="red",
+            box=box.ROUNDED,
+        )
+        footer_text = (
+            f"Updated {refreshed:%H:%M:%S} · [e] show dashboard · [1-5] views · [q] quit"
+            if compact
+            else "[e] dashboard   [1-5] views   [p] pause   [q] quit"
+        )
+        layout.split_column(
+            Layout(header_panel, name="header", size=header_height),
+            Layout(
+                _compact_resources(host) if compact else _host_telemetry_ribbon(host),
+                name="resources",
+                size=4 if compact else 3,
+            ),
+            Layout(error_panel, name="errors", ratio=1),
+            Layout(Text(footer_text, style="dim", justify="center"), name="footer", size=1),
+        )
+        return layout
+
     if compact:
+        h_metrics = _collect_hunts_metrics(workspace)
+        pt_metrics = _collect_purple_team_metrics(workspace, events)
+        siem_metrics = _collect_siem_drift_metrics(workspace)
+        compact_view_builders: Dict[int, Any] = {
+            2: lambda: (
+                "HUNTS & RULES",
+                _hunts_panel(workspace=workspace, compact=True, metrics=h_metrics),
+                _detections_panel(
+                    workspace=workspace,
+                    compact=True,
+                    metrics=h_metrics,
+                    runner=runner,
+                    events=events,
+                    purple_metrics=pt_metrics,
+                    siem_metrics=siem_metrics,
+                ),
+            ),
+            3: lambda: (
+                "FEEDS & OUTBOX",
+                _ingestion_funnel_panel(events, runner),
+                Group(_github_outbox_panel(workspace), _misp_outbox_panel(workspace)),
+            ),
+            4: lambda: (
+                "BAS & VALIDATION",
+                _purple_team_panel(workspace, events, compact=True, metrics=pt_metrics),
+                Group(_bas_status_panel(workspace, events, pt_metrics), _bas_events_panel(events)),
+            ),
+            5: lambda: (
+                "SIEM & DRIFT",
+                _siem_sync_panel(workspace, siem_metrics),
+                Group(
+                    _siem_drift_diff_panel(siem_metrics.recent_events, metrics=siem_metrics),
+                    _siem_drift_events_table(siem_metrics.recent_events),
+                ),
+            ),
+        }
+        if active_tab in compact_view_builders:
+            view_name, first_panel, second_panel = compact_view_builders[active_tab]()
+            content = Layout(name="compact_view", ratio=1)
+            content.split_column(
+                Layout(first_panel, name="primary", ratio=1),
+                Layout(second_panel, name="secondary", ratio=1),
+            )
+            footer_text = (
+                f"{view_name} · [1-5] switch view · ←/→ next · [e] errors · [p] pause · [q] quit"
+            )
+            layout.split_column(
+                Layout(header_panel, name="header", size=header_height),
+                Layout(_compact_resources(host), name="resources", size=4),
+                content,
+                Layout(Text(footer_text, style="dim", justify="center"), name="footer", size=1),
+            )
+            return layout
+
         activity = Table(box=None, expand=True, show_header=True, header_style="bold bright_cyan", padding=(0, 1))
         activity.add_column("TIME", width=8, style="dim")
         activity.add_column("STAGE", width=9)
@@ -2565,6 +2774,7 @@ def _render_dashboard(
             Layout(
                 Text(
                     f"Updated {refreshed:%H:%M:%S} · Ctrl-C exits"
+                    + " · [1-5] views"
                     + (f" · {_runner_compact_summary(runner, events)}" if runner.installed else ""),
                     style="dim",
                     overflow="ellipsis",
@@ -2573,9 +2783,6 @@ def _render_dashboard(
                 size=1,
             ),
         )
-        h_metrics = _collect_hunts_metrics(workspace)
-        pt_metrics = _collect_purple_team_metrics(workspace, events)
-        siem_metrics = _collect_siem_drift_metrics(workspace)
         layout["usage"].split_row(
             Layout(
                 _usage_panel(metrics, latest, active, events, compact=True, workspace=workspace, live=live, now=refreshed),
@@ -2732,7 +2939,10 @@ def _render_dashboard(
         tab5_layout["siem_top"].split_row(
             Layout(_siem_sync_panel(workspace, siem_metrics), ratio=1),
             Layout(Text(" "), size=1),
-            Layout(_siem_drift_diff_panel(siem_metrics.recent_events), ratio=1),
+            Layout(
+                _siem_drift_diff_panel(siem_metrics.recent_events, metrics=siem_metrics),
+                ratio=1,
+            ),
         )
         tab5_layout["siem_bottom"].split_row(
             Layout(_siem_drift_events_table(siem_metrics.recent_events), ratio=1),

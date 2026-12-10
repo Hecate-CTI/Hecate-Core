@@ -1924,11 +1924,16 @@ def test_purple_team_metrics_windows_bas_runs_after_clean_reset(tmp_path: Path) 
 
 
 def test_detections_panel_excludes_not_deployed_planning_from_siem_sync(tmp_path: Path) -> None:
+    import sqlite3
+
     siem = tmp_path / ".hecate/siem"
     siem.mkdir(parents=True)
+    audited_ts = "2026-12-10T00:00:00Z"
     (siem / "drift_state.json").write_text(
         json.dumps(
             {
+                "dry_run": False,
+                "audited_at": audited_ts,
                 "total_queries": 20,
                 "in_sync_count": 10,
                 "not_deployed_count": 10,
@@ -1944,6 +1949,19 @@ def test_detections_panel_excludes_not_deployed_planning_from_siem_sync(tmp_path
             }
         )
     )
+    # Without a live audit record in DB, dry-run/unverified snapshot is flagged honestly.
+    unverified_metrics = m._collect_siem_drift_metrics(tmp_path)
+    c_unv = Console(width=100, record=True, force_terminal=False)
+    c_unv.print(m._detections_panel(siem_metrics=unverified_metrics))
+    assert "not verified by latest live audit" in c_unv.export_text()
+
+    with sqlite3.connect(siem / "drift_history.db") as conn:
+        conn.execute("CREATE TABLE audit_sweeps (id INTEGER PRIMARY KEY, timestamp TEXT, dry_run INTEGER)")
+        conn.execute("INSERT INTO audit_sweeps (timestamp, dry_run) VALUES (?, 0)", (audited_ts,))
+
+    from hecate_agent.commands import monitor_metrics as mm
+
+    mm._SIEM_METRICS_CACHE.clear()
     metrics = m._collect_siem_drift_metrics(tmp_path)
     assert metrics.not_deployed_count == 10
     assert metrics.sync_pct == 100.0

@@ -576,6 +576,9 @@ _PROVIDER_SEMAPHORES_LOCK = threading.Lock()
 _DEFAULT_PROVIDER_CONCURRENCY = 4
 _DEFAULT_ENRICHMENT_TIMEOUT_SEC = 120.0
 _DEFAULT_PROVIDER_TIMEOUT_SEC = 20.0
+# Bound nested provider pools across simultaneous enrichment requests. The
+# per-request pools below are intentionally short-lived and can each fan out.
+_ENRICHMENT_CALL_SLOTS = threading.BoundedSemaphore(value=2)
 
 
 def get_provider_semaphore(service: str, max_concurrent: int = _DEFAULT_PROVIDER_CONCURRENCY) -> threading.Semaphore:
@@ -652,6 +655,9 @@ def _soft_future_result(future: Future[Any], timeout: float, *, label: str) -> A
     try:
         return future.result(timeout=timeout)
     except FuturesTimeoutError:
+        # This cancels work that is still queued. Running network calls are
+        # bounded separately by provider request timeouts.
+        future.cancel()
         logger.warning("Enrichment timed out waiting for %s after %.1fs", label, timeout)
         return f"Timed out after {timeout:.0f}s"
     except Exception as exc:
@@ -716,10 +722,14 @@ def generate_enrichment_summary(
     if not any(indicators.values()):
         return ""
 
-    from hecate_agent.core.http_pool import use_shared_httpx
+    if not _ENRICHMENT_CALL_SLOTS.acquire(blocking=False):
+        logger.warning("Enrichment skipped because concurrent capacity is full")
+        return "\n\n### 🛡️ Automated Threat Enrichment\n- Skipped: enrichment capacity is busy; retry this analysis later."
 
-    with use_shared_httpx(pool_name="enrichment"):
+    try:
         return _generate_enrichment_summary_body(threat_intel, indicators, stats, citations)
+    finally:
+        _ENRICHMENT_CALL_SLOTS.release()
 
 
 def _generate_enrichment_summary_body(
@@ -748,7 +758,7 @@ def _generate_enrichment_summary_body(
             "tf": ("ThreatFox", lambda: query_threatfox(h)),
             "misp": ("MISP", lambda: query_misp_indicator(h)),
         }
-        with _nonblocking_pool(max_workers=len(tasks)) as pool:
+        with _nonblocking_pool(max_workers=min(len(tasks), 6)) as pool:
             futures = {
                 key: pool.submit(_query_provider_bounded, rec, service, fn, h, "hash") for key, (service, fn) in tasks.items()
             }
@@ -800,7 +810,7 @@ def _generate_enrichment_summary_body(
             "tf": ("ThreatFox", lambda: query_threatfox(ip)),
             "misp": ("MISP", lambda: query_misp_indicator(ip)),
         }
-        with _nonblocking_pool(max_workers=len(tasks)) as pool:
+        with _nonblocking_pool(max_workers=min(len(tasks), 6)) as pool:
             futures = {
                 key: pool.submit(_query_provider_bounded, rec, service, fn, ip, "ip") for key, (service, fn) in tasks.items()
             }
@@ -865,7 +875,7 @@ def _generate_enrichment_summary_body(
             "tf": ("ThreatFox", lambda: query_threatfox(d)),
             "misp": ("MISP", lambda: query_misp_indicator(d)),
         }
-        with _nonblocking_pool(max_workers=len(tasks)) as pool:
+        with _nonblocking_pool(max_workers=min(len(tasks), 6)) as pool:
             futures = {
                 key: pool.submit(_query_provider_bounded, rec, service, fn, d, "domain")
                 for key, (service, fn) in tasks.items()
@@ -924,7 +934,7 @@ def _generate_enrichment_summary_body(
     domains = indicators["domains"][:5]
     urls = indicators.get("urls", [])[:5]
 
-    with _nonblocking_pool(max_workers=10) as executor:
+    with _nonblocking_pool(max_workers=5) as executor:
         hash_futures = {executor.submit(process_hash, h): h for h in hashes}
         ip_futures = {executor.submit(process_ip, ip): ip for ip in ips}
         domain_futures = {executor.submit(process_domain, d): d for d in domains}
@@ -951,7 +961,7 @@ def _generate_enrichment_summary_body(
                 "vulncheck": ("VulnCheck", lambda: query_vulncheck_cve(cve)),
                 "msrc": ("MSRC", lambda: query_msrc_cve(cve)),
             }
-            with _nonblocking_pool(max_workers=len(tasks)) as pool:
+            with _nonblocking_pool(max_workers=min(len(tasks), 6)) as pool:
                 futures = {
                     key: pool.submit(_query_provider_bounded, rec, service, fn, cve, "cve")
                     for key, (service, fn) in tasks.items()

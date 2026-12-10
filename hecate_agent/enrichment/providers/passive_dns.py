@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 from hecate_agent.enrichment.providers.otx import query_otx_pdns
 from hecate_agent.enrichment.providers.virustotal import query_vt_pdns_domain, query_vt_pdns_ip
 
@@ -90,7 +90,7 @@ def query_mnemonic_pdns(indicator: str, is_ip: bool = False) -> List[Dict[str, A
     if argus_key:
         headers["Argus-API-Key"] = argus_key
     try:
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             entries = []
             for item in resp.json().get("data", []):

@@ -7,7 +7,7 @@ from hecate_agent.enrichment.result import report
 import logging
 from typing import Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_post
 
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ def query_urlhaus_url(url: str) -> str:
     headers = {"Auth-Key": key}
     data = {"url": clean_url}
     try:
-        resp = httpx.post(api_url, headers=headers, data=data, timeout=8.0)
+        resp = pooled_post(api_url, headers=headers, data=data, timeout=8.0)
         if resp.status_code == 200:
             res_json = resp.json()
             q_status = res_json.get("query_status")
@@ -88,7 +88,7 @@ def query_urlhaus_host(host: str) -> str:
     headers = {"Auth-Key": key}
     data = {"host": clean_host}
     try:
-        resp = httpx.post(api_url, headers=headers, data=data, timeout=8.0)
+        resp = pooled_post(api_url, headers=headers, data=data, timeout=8.0)
         if resp.status_code == 200:
             res_json = resp.json()
             q_status = res_json.get("query_status")
@@ -122,7 +122,7 @@ def query_urlhaus_payload(file_hash: str) -> str:
     field = "sha256_hash" if len(clean_hash) == 64 else "md5_hash"
     data = {field: clean_hash}
     try:
-        resp = httpx.post(api_url, headers=headers, data=data, timeout=8.0)
+        resp = pooled_post(api_url, headers=headers, data=data, timeout=8.0)
         if resp.status_code == 200:
             res_json = resp.json()
             q_status = res_json.get("query_status")

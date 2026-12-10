@@ -495,7 +495,7 @@ def test_query_abuseipdb_ip(monkeypatch):
 def test_query_rdap_domain():
     from hecate_agent.orchestrator.enrichment import query_rdap_domain
 
-    with patch("hecate_agent.enrichment.providers.rdap.httpx.get") as mock_get:
+    with patch("httpx.get") as mock_get:
         mock_resp = MagicMock(status_code=200)
         mock_resp.json.return_value = {
             "events": [
@@ -526,7 +526,7 @@ def test_query_rdap_ip():
     assert "Invalid" in query_rdap_ip("not-an-ip")
     assert "Invalid" in query_rdap_ip("")
 
-    with patch("hecate_agent.enrichment.providers.rdap.httpx.get") as mock_get:
+    with patch("httpx.get") as mock_get:
         mock_resp = MagicMock(status_code=200)
         mock_resp.json.return_value = {
             "name": "GOGL",
@@ -633,7 +633,7 @@ def test_query_geoip_ip():
         "anycast": False,
     }
 
-    with patch("hecate_agent.enrichment.providers.anonymity.httpx.get", return_value=mock_resp):
+    with patch("httpx.get", return_value=mock_resp):
         res = query_geoip_ip("185.220.101.5")
         assert "Loc: Frankfurt, Hesse, DE" in res
         assert "Coords: 50.1109,8.6821" in res
@@ -648,14 +648,14 @@ def test_query_geoip_ip():
 
     _IPINFO_CACHE.clear()
     with patch(
-        "hecate_agent.enrichment.providers.anonymity.httpx.get",
+        "httpx.get",
         return_value=MagicMock(status_code=429),
     ):
         assert "rate limit" in query_geoip_ip("1.1.1.1").lower()
 
     _IPINFO_CACHE.clear()
     with patch(
-        "hecate_agent.enrichment.providers.anonymity.httpx.get",
+        "httpx.get",
         return_value=MagicMock(status_code=404),
     ):
         assert "Not found on IPinfo" in query_geoip_ip("1.1.1.1")
@@ -668,7 +668,7 @@ def test_query_geoip_ip():
         "org": "AS13335 Cloudflare, Inc.",
         "anycast": True,
     }
-    with patch("hecate_agent.enrichment.providers.anonymity.httpx.get", return_value=anycast_resp):
+    with patch("httpx.get", return_value=anycast_resp):
         res = query_geoip_ip("1.1.1.1")
         assert "Country: AU" in res or "Loc:" in res
         assert "ASN/Org: AS13335 Cloudflare, Inc." in res
@@ -2334,7 +2334,7 @@ def test_concurrent_readers_coordinate_blocklist_refreshes():
         resp.text = "198.51.100.1\n198.51.100.2\n"
         return resp
 
-    with patch("hecate_agent.enrichment.providers.anonymity.httpx.get", side_effect=mock_tor_get):
+    with patch("httpx.get", side_effect=mock_tor_get):
         with ThreadPoolExecutor(max_workers=5) as pool:
             futures = [pool.submit(anonymity._get_tor_exit_nodes) for _ in range(5)]
             results = [f.result() for f in futures]
@@ -2356,7 +2356,7 @@ def test_concurrent_readers_coordinate_blocklist_refreshes():
         resp.json.return_value = [{"ip_address": "203.0.113.10", "malware": "QakBot"}]
         return resp
 
-    with patch("hecate_agent.enrichment.providers.threat_intel_feeds.httpx.get", side_effect=mock_feodo_get):
+    with patch("httpx.get", side_effect=mock_feodo_get):
         with ThreadPoolExecutor(max_workers=5) as pool:
             futures = [pool.submit(threat_intel_feeds._get_feodo_ip_map) for _ in range(5)]
             results = [f.result() for f in futures]
@@ -2379,7 +2379,7 @@ def test_concurrent_readers_coordinate_blocklist_refreshes():
         resp.text = f"2024-01-01,{mock_sha1},Dridex C2\n"
         return resp
 
-    with patch("hecate_agent.enrichment.providers.threat_intel_feeds.httpx.get", side_effect=mock_sslbl_get):
+    with patch("httpx.get", side_effect=mock_sslbl_get):
         with ThreadPoolExecutor(max_workers=5) as pool:
             futures = [pool.submit(threat_intel_feeds._get_sslbl_fingerprint_map) for _ in range(5)]
             results = [f.result() for f in futures]

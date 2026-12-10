@@ -148,7 +148,7 @@ def test_virus_total_records_a_verdict_rather_than_leaving_it_in_the_sentence(mo
         def json():
             return {"data": {"attributes": {"last_analysis_stats": {"malicious": 4}, "asn": 1, "as_owner": "Example"}}}
 
-    monkeypatch.setattr("hecate_agent.enrichment.providers.virustotal.httpx.get", lambda *a, **k: _Response())
+    monkeypatch.setattr("httpx.get", lambda *a, **k: _Response())
     monkeypatch.setattr("hecate_agent.enrichment.providers.virustotal._setting", lambda *a, **k: "key")
     result = query_vt_ip("1.2.3.4")
     assert isinstance(result, EnrichmentResult)

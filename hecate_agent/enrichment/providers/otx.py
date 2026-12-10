@@ -7,7 +7,7 @@ from hecate_agent.enrichment.result import report
 import logging
 from typing import Any, Dict, List, Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ def query_otx_indicator(indicator_type: str, indicator: str) -> str:
 
     try:
         url = f"https://otx.alienvault.com/api/v1/indicators/{norm_type}/{clean_val}/general"
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             data = resp.json()
             pulse_info = data.get("pulse_info") or {}
@@ -98,7 +98,7 @@ def query_otx_indicator(indicator_type: str, indicator: str) -> str:
             if norm_type in ("IPv4", "domain"):
                 try:
                     pdns_url = f"https://otx.alienvault.com/api/v1/indicators/{norm_type}/{clean_val}/passive_dns"
-                    pdns_resp = httpx.get(pdns_url, headers=headers, timeout=3.0)
+                    pdns_resp = pooled_get(pdns_url, headers=headers, timeout=3.0)
                     if pdns_resp.status_code == 200:
                         entries = pdns_resp.json().get("passive_dns") or []
                         for e in entries:
@@ -166,7 +166,7 @@ def query_otx_pdns(indicator: str, is_ip: bool = False) -> List[Dict[str, Any]]:
     url = f"https://otx.alienvault.com/api/v1/indicators/{norm_type}/{clean}/passive_dns"
     headers = {"X-OTX-API-KEY": key, "Accept": "application/json"}
     try:
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             entries = []
             for item in resp.json().get("passive_dns", []):

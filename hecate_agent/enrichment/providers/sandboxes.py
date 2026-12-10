@@ -8,7 +8,7 @@ import logging
 import re
 from typing import List, Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 logger = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ def query_hybrid_analysis(file_hash: str) -> str:
 
     try:
         url = f"https://hybrid-analysis.com/api/v2/overview/{clean_hash}"
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             data = resp.json()
             if not isinstance(data, dict) or not data:
@@ -81,7 +81,7 @@ def query_hybrid_analysis(file_hash: str) -> str:
                 if rep_id:
                     try:
                         rep_url = f"https://hybrid-analysis.com/api/v2/report/{rep_id}/summary"
-                        rep_resp = httpx.get(rep_url, headers=headers, timeout=4.0)
+                        rep_resp = pooled_get(rep_url, headers=headers, timeout=4.0)
                         if rep_resp.status_code == 200:
                             r_json = rep_resp.json()
                             env = r_json.get("environment_description")
@@ -142,7 +142,7 @@ def query_triage_hash(file_hash: str) -> str:
 
     try:
         search_url = f"https://api.tria.ge/v0/search?query={clean_hash}"
-        resp = httpx.get(search_url, headers=headers, timeout=5.0)
+        resp = pooled_get(search_url, headers=headers, timeout=5.0)
         if resp.status_code == 404:
             return report("No records on tria.ge.", 'missing')
         elif resp.status_code in (401, 403):
@@ -162,7 +162,7 @@ def query_triage_hash(file_hash: str) -> str:
             return report("Sample found on tria.ge without ID.", 'found')
 
         overview_url = f"https://api.tria.ge/v0/samples/{sample_id}/overview.json"
-        ov_resp = httpx.get(overview_url, headers=headers, timeout=5.0)
+        ov_resp = pooled_get(overview_url, headers=headers, timeout=5.0)
         if ov_resp.status_code != 200:
             return report(f"tria.ge sample {sample_id} status HTTP {ov_resp.status_code}")
 

@@ -7,7 +7,7 @@ from hecate_agent.enrichment.result import report
 import logging
 from typing import Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 logger = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ def query_abuseipdb_ip(ip: str) -> str:
         "maxAgeInDays": "90",
     }
     try:
-        resp = httpx.get(url, headers=headers, params=params, timeout=10.0)
+        resp = pooled_get(url, headers=headers, params=params, timeout=10.0)
         if resp.status_code == 200:
             data = resp.json().get("data", {})
             score = data.get("abuseConfidenceScore", 0)

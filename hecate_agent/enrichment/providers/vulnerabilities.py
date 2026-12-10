@@ -9,7 +9,7 @@ import logging
 import re
 from typing import Any, Dict, List, Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def query_epss(cve: str) -> str:
         return report(f"Invalid CVE identifier '{cve}'.")
     try:
         url = f"https://api.first.org/data/v1/epss?cve={clean_cve}"
-        resp = httpx.get(url, timeout=5.0)
+        resp = pooled_get(url, timeout=5.0)
         if resp.status_code == 200:
             data = resp.json().get("data", [])
             if data and isinstance(data, list):
@@ -82,7 +82,7 @@ def query_epss_batch(cves: List[str]) -> Dict[str, str]:
     chunk = valid_cves[:30]
     try:
         url = f"https://api.first.org/data/v1/epss?cve={','.join(chunk)}"
-        resp = httpx.get(url, timeout=7.0)
+        resp = pooled_get(url, timeout=7.0)
         if resp.status_code == 200:
             data = resp.json().get("data", [])
             for item in data:
@@ -124,7 +124,7 @@ def query_osv_vuln(vuln_id: str) -> str:
         return report("Invalid vulnerability ID.", 'skipped')
     try:
         url = f"https://api.osv.dev/v1/vulns/{clean_id}"
-        resp = httpx.get(url, timeout=5.0)
+        resp = pooled_get(url, timeout=5.0)
         if resp.status_code == 200:
             data = resp.json()
             summary = (data.get("summary") or "").strip()
@@ -192,7 +192,7 @@ def query_vulncheck_cve(cve: str) -> str:
     }
     try:
         url = f"https://api.vulncheck.com/v3/index/vulncheck-kev?cve={clean_cve}"
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             data = resp.json().get("data") or []
             if not data:
@@ -225,7 +225,7 @@ def query_vulncheck_cve(cve: str) -> str:
 @functools.lru_cache(maxsize=16)
 def _fetch_msrc_document(doc_id: str) -> Dict[str, Any]:
     url = f"https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/{doc_id}"
-    resp = httpx.get(url, headers={"Accept": "application/json"}, timeout=8.0)
+    resp = pooled_get(url, headers={"Accept": "application/json"}, timeout=8.0)
     if resp.status_code == 200:
         data = resp.json()
         if isinstance(data, dict):
@@ -243,7 +243,7 @@ def query_msrc_cve(cve: str) -> str:
 
     try:
         updates_url = "https://api.msrc.microsoft.com/cvrf/v2.0/updates"
-        resp = httpx.get(updates_url, headers={"Accept": "application/json"}, timeout=6.0)
+        resp = pooled_get(updates_url, headers={"Accept": "application/json"}, timeout=6.0)
         if resp.status_code != 200:
             return report(f"MSRC API error (HTTP {resp.status_code})")
         updates = resp.json().get("value") or []
