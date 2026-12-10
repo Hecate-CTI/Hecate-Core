@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -1046,6 +1047,9 @@ class SiemDriftMetrics:
     avg_detection_latency_sec: float = 0.0
     last_verified_hunt: str = ""
     last_verified_technique: str = ""
+    live_sweeps_conducted: int = 0
+    last_live_audited: str = ""
+    latest_snapshot_live: bool = False
 
 
 _SIEM_METRICS_CACHE: Dict[str, Tuple[float, float, float, SiemDriftMetrics]] = {}
@@ -1091,6 +1095,7 @@ def _collect_siem_drift_metrics(workspace: Optional[Path] = None) -> SiemDriftMe
                 metrics.missing_count = int(raw.get("missing_count", 0))
                 metrics.error_count = int(raw.get("error_count", 0))
                 metrics.raw_state = raw
+                metrics.latest_snapshot_live = raw.get("dry_run") is False
 
                 target_counts: Dict[str, Dict[str, int]] = {}
                 active_targets: Set[str] = set()
@@ -1137,31 +1142,52 @@ def _collect_siem_drift_metrics(workspace: Optional[Path] = None) -> SiemDriftMe
             conn = sqlite3.connect(f"file:{db_file.resolve()}?mode=ro", uri=True, timeout=2.0)
             conn.row_factory = sqlite3.Row
 
-            row = conn.execute("SELECT COUNT(*), MAX(timestamp) FROM audit_sweeps").fetchone()
-            if row and row[0] is not None:
-                metrics.sweeps_conducted = int(row[0])
-                if row[1]:
-                    metrics.last_audited = str(row[1])
+            with contextlib.suppress(sqlite3.OperationalError):
+                row = conn.execute("SELECT COUNT(*), MAX(timestamp) FROM audit_sweeps").fetchone()
+                if row and row[0] is not None:
+                    metrics.sweeps_conducted = int(row[0])
+                    if row[1]:
+                        metrics.last_audited = str(row[1])
 
-            v_row = conn.execute("SELECT COUNT(*) FROM query_versions").fetchone()
-            if v_row and v_row[0] is not None:
-                metrics.tracked_versions = int(v_row[0])
+            with contextlib.suppress(sqlite3.OperationalError):
+                live_row = conn.execute(
+                    "SELECT COUNT(*), MAX(timestamp) FROM audit_sweeps WHERE dry_run = 0"
+                ).fetchone()
+                if live_row and live_row[0] is not None:
+                    metrics.live_sweeps_conducted = int(live_row[0])
+                    if live_row[1]:
+                        metrics.last_live_audited = str(live_row[1])
+                        # The JSON snapshot is overwritten by dry runs. Only treat
+                        # it as live evidence when it is the snapshot from the latest
+                        # live audit, rather than an older live result.
+                        metrics.latest_snapshot_live = (
+                            metrics.latest_snapshot_live
+                            and str(metrics.raw_state.get("audited_at") or "") == metrics.last_live_audited
+                        )
 
-            r_row = conn.execute("SELECT COUNT(*) FROM drift_events WHERE event_type = 'reconciled'").fetchone()
-            if r_row and r_row[0] is not None:
-                metrics.reconciled_count = int(r_row[0])
+            with contextlib.suppress(sqlite3.OperationalError):
+                v_row = conn.execute("SELECT COUNT(*) FROM query_versions").fetchone()
+                if v_row and v_row[0] is not None:
+                    metrics.tracked_versions = int(v_row[0])
 
-            cur = conn.execute(
-                "SELECT id, timestamp, hunt_id, target, file_name, remote_id, event_type, previous_status, new_status, drift_diff, detail, actor "
-                "FROM drift_events ORDER BY id DESC LIMIT 15"
-            )
-            metrics.recent_events = [dict(r) for r in cur.fetchall()]
+            with contextlib.suppress(sqlite3.OperationalError):
+                r_row = conn.execute("SELECT COUNT(*) FROM drift_events WHERE event_type = 'reconciled'").fetchone()
+                if r_row and r_row[0] is not None:
+                    metrics.reconciled_count = int(r_row[0])
 
-            cur_v = conn.execute(
-                "SELECT id, hunt_id, target, file_name, remote_id, version, query_hash, deployed_at, deployed_by, status "
-                "FROM query_versions ORDER BY id DESC LIMIT 15"
-            )
-            metrics.recent_versions = [dict(r) for r in cur_v.fetchall()]
+            with contextlib.suppress(sqlite3.OperationalError):
+                cur = conn.execute(
+                    "SELECT id, timestamp, hunt_id, target, file_name, remote_id, event_type, previous_status, new_status, drift_diff, detail, actor "
+                    "FROM drift_events ORDER BY id DESC LIMIT 15"
+                )
+                metrics.recent_events = [dict(r) for r in cur.fetchall()]
+
+            with contextlib.suppress(sqlite3.OperationalError):
+                cur_v = conn.execute(
+                    "SELECT id, hunt_id, target, file_name, remote_id, version, query_hash, deployed_at, deployed_by, status "
+                    "FROM query_versions ORDER BY id DESC LIMIT 15"
+                )
+                metrics.recent_versions = [dict(r) for r in cur_v.fetchall()]
 
             try:
                 # Legacy rows and state snapshots do not prove a fired SIEM alert.

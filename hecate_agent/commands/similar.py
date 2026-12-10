@@ -27,7 +27,7 @@ class _CachedCorpus(NamedTuple):
 
 _CACHE_LOCK = threading.Lock()
 _CORPUS_CACHE: Dict[str, _CachedCorpus] = {}
-_BUILD_LOCKS: Dict[str, Any] = {}
+_BUILD_LOCKS: Dict[str, tuple[Any, int]] = {}
 
 
 def _clear_tfidf_cache() -> None:
@@ -311,9 +311,25 @@ def _get_or_build_corpus_cache(
 ) -> Optional[_CachedCorpus]:
     """Retrieve cached corpus and TF-IDF matrix or build a new one if stale."""
     with _CACHE_LOCK:
-        build_lock = _BUILD_LOCKS.setdefault(workspace_key, threading.Lock())
-    with build_lock:
-        return _refresh_corpus_cache(hunt_files, sessions_dir, workspace_key, vectorizer_cls)
+        entry = _BUILD_LOCKS.get(workspace_key)
+        if entry is None:
+            build_lock = threading.Lock()
+            _BUILD_LOCKS[workspace_key] = (build_lock, 1)
+        else:
+            build_lock, users = entry
+            _BUILD_LOCKS[workspace_key] = (build_lock, users + 1)
+    try:
+        with build_lock:
+            return _refresh_corpus_cache(hunt_files, sessions_dir, workspace_key, vectorizer_cls)
+    finally:
+        with _CACHE_LOCK:
+            entry = _BUILD_LOCKS.get(workspace_key)
+            if entry is not None and entry[0] is build_lock:
+                users = entry[1] - 1
+                if users <= 0:
+                    _BUILD_LOCKS.pop(workspace_key, None)
+                else:
+                    _BUILD_LOCKS[workspace_key] = (build_lock, users)
 
 
 def _refresh_corpus_cache(hunt_files: List[Path], sessions_dir: Path, workspace_key: str, vectorizer_cls: Any) -> Optional[_CachedCorpus]:

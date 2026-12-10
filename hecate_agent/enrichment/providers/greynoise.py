@@ -7,7 +7,7 @@ from hecate_agent.enrichment.result import report
 import logging
 from typing import Any, Dict, List, Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ def extract_greynoise_context(ip: str) -> Dict[str, Any]:
     headers = {"key": key, "Accept": "application/json"}
     try:
         url = f"https://api.greynoise.io/v3/ip/{ip}"
-        resp = httpx.get(url, headers=headers, timeout=10.0)
+        resp = pooled_get(url, headers=headers, timeout=10.0)
         if resp.status_code == 404:
             return {
                 "noise": False,
@@ -75,7 +75,7 @@ def extract_greynoise_context(ip: str) -> Dict[str, Any]:
             }
         if resp.status_code in (401, 403):
             comm_url = f"https://api.greynoise.io/v3/community/{ip}"
-            resp = httpx.get(comm_url, headers=headers, timeout=10.0)
+            resp = pooled_get(comm_url, headers=headers, timeout=10.0)
             if resp.status_code == 404:
                 return {
                     "noise": False,

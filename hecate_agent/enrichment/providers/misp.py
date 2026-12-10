@@ -7,7 +7,7 @@ from hecate_agent.enrichment.result import report
 import logging
 from typing import Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_post
 
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ def query_misp_indicator(indicator: str) -> str:
     headers = {"Authorization": _setting("MISP_API_KEY"), "Accept": "application/json", "Content-Type": "application/json"}
     data = {"value": indicator, "limit": 5}
     try:
-        resp = httpx.post(url, headers=headers, json=data, verify=_misp_verify_tls(), timeout=10.0)
+        resp = pooled_post(url, headers=headers, json=data, verify=_misp_verify_tls(), timeout=10.0)
         if resp.status_code == 200:
             events = resp.json().get("response", {}).get("Attribute", [])
             if events:

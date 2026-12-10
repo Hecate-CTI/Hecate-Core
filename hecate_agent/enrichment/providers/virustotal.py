@@ -7,7 +7,7 @@ from hecate_agent.enrichment.result import report
 import logging
 from typing import Any, Dict, List, Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 from hecate_agent.enrichment.constants import _KNOWN_PUBLISHER_DOMAINS
 
 from hecate_agent.core.provenance import is_valid_ipv4
@@ -48,7 +48,7 @@ def extract_vt_behavior_graph(file_hash: str) -> Dict[str, Any]:
     url = f"https://www.virustotal.com/api/v3/files/{file_hash}/behaviour_summary"
     headers = {"x-apikey": api_key, "Accept": "application/json"}
     try:
-        resp = httpx.get(url, headers=headers, timeout=12.0)
+        resp = pooled_get(url, headers=headers, timeout=12.0)
         if resp.status_code != 200:
             return {}
         data = resp.json().get("data", {})
@@ -106,7 +106,7 @@ def query_vt_hash(file_hash: str) -> str:
     url = f"https://www.virustotal.com/api/v3/files/{file_hash}"
     headers = {"x-apikey": api_key}
     try:
-        resp = httpx.get(url, headers=headers, timeout=10.0)
+        resp = pooled_get(url, headers=headers, timeout=10.0)
         if resp.status_code == 200:
             data = resp.json().get("data", {}).get("attributes", {})
             names = data.get("names", [])
@@ -139,7 +139,7 @@ def query_vt_ip(ip: str) -> str:
     url = f"https://www.virustotal.com/api/v3/ip_addresses/{ip}"
     headers = {"x-apikey": _setting("VT_API_KEY")}
     try:
-        resp = httpx.get(url, headers=headers, timeout=10.0)
+        resp = pooled_get(url, headers=headers, timeout=10.0)
         if resp.status_code == 200:
             data = resp.json().get("data", {}).get("attributes", {})
             malicious = data.get("last_analysis_stats", {}).get("malicious", 0)
@@ -160,7 +160,7 @@ def query_vt_domain(domain: str) -> str:
     url = f"https://www.virustotal.com/api/v3/domains/{domain}"
     headers = {"x-apikey": _setting("VT_API_KEY")}
     try:
-        resp = httpx.get(url, headers=headers, timeout=10.0)
+        resp = pooled_get(url, headers=headers, timeout=10.0)
         if resp.status_code == 200:
             data = resp.json().get("data", {}).get("attributes", {})
             malicious = data.get("last_analysis_stats", {}).get("malicious", 0)
@@ -190,7 +190,7 @@ def query_vt_pdns_domain(domain: str) -> List[Dict[str, Any]]:
     url = f"https://www.virustotal.com/api/v3/domains/{clean_domain}/resolutions"
     headers = {"x-apikey": key, "Accept": "application/json"}
     try:
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             entries = []
             for item in resp.json().get("data", []):
@@ -214,7 +214,7 @@ def query_vt_pdns_ip(ip: str) -> List[Dict[str, Any]]:
     url = f"https://www.virustotal.com/api/v3/ip_addresses/{clean_ip}/resolutions"
     headers = {"x-apikey": key, "Accept": "application/json"}
     try:
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             entries = []
             for item in resp.json().get("data", []):

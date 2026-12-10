@@ -7,7 +7,7 @@ from hecate_agent.enrichment.result import report
 import logging
 from typing import Any, Dict, Set, cast
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 logger = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ def _get_known_publishers() -> Set[str]:
 def query_shodan_ip(ip: str) -> str:
     url = f"https://api.shodan.io/shodan/host/{ip}?key={_setting('SHODAN_API_KEY')}"
     try:
-        resp = httpx.get(url, timeout=10.0)
+        resp = pooled_get(url, timeout=10.0)
         if resp.status_code == 200:
             data = cast(Dict[str, Any], resp.json())
             org = data.get("org", "Unknown")
@@ -73,7 +73,7 @@ def query_censys_ip(ip: str) -> str:
         "Authorization": f"Bearer {token}",
     }
     try:
-        resp = httpx.get(url, headers=headers, timeout=10.0)
+        resp = pooled_get(url, headers=headers, timeout=10.0)
         if resp.status_code == 200:
             result = resp.json().get("result", {})
             data = result.get("resource", result)

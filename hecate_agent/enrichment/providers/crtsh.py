@@ -9,7 +9,7 @@ import re
 import time
 from typing import Dict, List, Set, Tuple
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 from hecate_agent.enrichment.constants import _KNOWN_PUBLISHER_DOMAINS
 
 
@@ -91,7 +91,7 @@ def extract_sibling_domains_from_crtsh(domain: str) -> List[str]:
     cert_count = 0
 
     try:
-        resp = httpx.get(url, headers=headers, params=params, timeout=10.0)
+        resp = pooled_get(url, headers=headers, params=params, timeout=10.0)
         if resp.status_code == 200:
             content_type = resp.headers.get("content-type", "")
             if "json" in content_type:
@@ -177,7 +177,7 @@ def query_crtsh_domain(domain: str) -> str:
     params = {"q": query_param, "output": "json"}
 
     try:
-        resp = httpx.get(url, headers=headers, params=params, timeout=10.0)
+        resp = pooled_get(url, headers=headers, params=params, timeout=10.0)
         if resp.status_code == 200:
             content_type = resp.headers.get("content-type", "")
             if "json" in content_type:

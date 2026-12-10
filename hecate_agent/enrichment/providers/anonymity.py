@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any, Dict, Set, Tuple, cast
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def _get_tor_exit_nodes() -> Set[str]:
             return cast(Set[str], cached_set)
         try:
             url = "https://check.torproject.org/torbulkexitlist"
-            resp = httpx.get(url, timeout=5.0)
+            resp = pooled_get(url, timeout=5.0)
             if resp.status_code == 200:
                 exit_ips: Set[str] = {
                     line.strip() for line in resp.text.splitlines() if line.strip() and not line.startswith("#")
@@ -100,7 +100,7 @@ def extract_ipinfo_context(ip: str) -> Dict[str, Any]:
 
     url = f"https://ipinfo.io/{clean_ip}/json"
     try:
-        resp = httpx.get(url, headers=headers, timeout=5.0)
+        resp = pooled_get(url, headers=headers, timeout=5.0)
         if resp.status_code == 200:
             data = cast(Dict[str, Any], resp.json())
             data["configured"] = True

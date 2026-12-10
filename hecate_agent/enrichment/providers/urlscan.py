@@ -12,7 +12,7 @@ import uuid
 from datetime import date
 from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get, pooled_post
 import yaml
 
 from hecate_agent.core.sigma_semantics import semantic_problem
@@ -155,7 +155,7 @@ def query_urlscan_url(url: str, check_lures: bool = True) -> str:
     params: Dict[str, str | int] = {"q": query, "size": 1}
 
     try:
-        resp = httpx.get(api_url, headers=headers, params=params, timeout=8.0)
+        resp = pooled_get(api_url, headers=headers, params=params, timeout=8.0)
         if resp.status_code == 200:
             data = resp.json()
             results = data.get("results", [])
@@ -239,7 +239,7 @@ def query_urlscan_domain(domain: str) -> str:
     params: Dict[str, str | int] = {"q": query, "size": 1}
 
     try:
-        resp = httpx.get(api_url, headers=headers, params=params, timeout=8.0)
+        resp = pooled_get(api_url, headers=headers, params=params, timeout=8.0)
         if resp.status_code == 200:
             data = resp.json()
             results = data.get("results", [])
@@ -321,7 +321,7 @@ def submit_urlscan_detonation(
     payload = {"url": clean_url, "visibility": visibility}
 
     try:
-        resp = httpx.post(api_url, headers=headers, json=payload, timeout=15.0)
+        resp = pooled_post(api_url, headers=headers, json=payload, timeout=15.0)
         if resp.status_code in (200, 201):
             data = resp.json()
             scan_uuid = data.get("uuid")
@@ -366,7 +366,7 @@ def poll_urlscan_result(
     start_time = time.monotonic()
     while time.monotonic() - start_time < max_wait_seconds:
         try:
-            resp = httpx.get(api_url, headers=headers, timeout=10.0)
+            resp = pooled_get(api_url, headers=headers, timeout=10.0)
             if resp.status_code == 200:
                 data = cast(Dict[str, Any], resp.json())
                 data["status"] = "ready"

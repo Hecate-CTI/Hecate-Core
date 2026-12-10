@@ -9,7 +9,7 @@ import logging
 import re
 from typing import Set
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ def query_shadowserver_ip(ip: str) -> str:
 
     try:
         url = f"https://api.shadowserver.org/net/asn?query={clean_ip}"
-        resp = httpx.get(url, timeout=5.0)
+        resp = pooled_get(url, timeout=5.0)
         if resp.status_code == 200:
             data = resp.json()
             if not data or not isinstance(data, dict):
@@ -84,7 +84,7 @@ def query_shadowserver_hash(file_hash: str) -> str:
 
     try:
         url = f"https://api.shadowserver.org/malware/info?sample={clean_hash}"
-        resp = httpx.get(url, timeout=5.0)
+        resp = pooled_get(url, timeout=5.0)
         if resp.status_code == 200:
             data = resp.json()
             if not data or not isinstance(data, list):

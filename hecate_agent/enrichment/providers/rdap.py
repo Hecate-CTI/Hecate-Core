@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, cast
 
-import httpx
+from hecate_agent.core.http_pool import pooled_get
 
 
 def refang(value: str) -> str:
@@ -130,7 +130,7 @@ def query_rdap_domain(domain: str) -> str:
     url = f"https://rdap.org/domain/{target_domain}"
     headers = {"Accept": "application/rdap+json, application/json"}
     try:
-        resp = httpx.get(url, headers=headers, follow_redirects=True, timeout=10.0)
+        resp = pooled_get(url, headers=headers, follow_redirects=True, timeout=10.0)
         if resp.status_code == 200:
             data = cast(Dict[str, Any], resp.json())
             reg_date_raw = _registration_event_date(data)
@@ -183,7 +183,7 @@ def query_rdap_ip(ip: str) -> str:
     url = f"https://rdap.org/ip/{clean_ip}"
     headers = {"Accept": "application/rdap+json, application/json"}
     try:
-        resp = httpx.get(url, headers=headers, follow_redirects=True, timeout=10.0)
+        resp = pooled_get(url, headers=headers, follow_redirects=True, timeout=10.0)
         if resp.status_code == 200:
             data = cast(Dict[str, Any], resp.json())
             parts: List[str] = []
