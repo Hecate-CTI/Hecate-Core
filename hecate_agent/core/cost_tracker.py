@@ -10,9 +10,23 @@ from typing import Dict, Iterable, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-# Pricing per 1K tokens (as of early 2026)
+# Pricing per 1K tokens (aligned with current provider list pricing)
 MODEL_PRICING: Dict[str, Dict[str, float]] = {
-    # Anthropic
+    # Anthropic (Claude 5 / Fable 5 family)
+    "claude-fable-5-2": {"input": 0.008, "output": 0.04},
+    "claude-fable-5-1": {"input": 0.01, "output": 0.05},
+    "claude-fable-5": {"input": 0.01, "output": 0.05},
+    "claude-opus-5-5": {"input": 0.004, "output": 0.02},
+    "claude-opus-5": {"input": 0.005, "output": 0.025},
+    "claude-sonnet-5-5": {"input": 0.002, "output": 0.01},
+    "claude-sonnet-5": {"input": 0.002, "output": 0.01},
+    "claude-haiku-5-5": {"input": 0.0001, "output": 0.0005},
+    # Anthropic (Claude 4.5-4.8 & 4.x family)
+    "claude-opus-4-8": {"input": 0.005, "output": 0.025},
+    "claude-opus-4-7": {"input": 0.005, "output": 0.025},
+    "claude-opus-4-6": {"input": 0.005, "output": 0.025},
+    "claude-opus-4-5": {"input": 0.005, "output": 0.025},
+    "claude-haiku-4-5": {"input": 0.001, "output": 0.005},
     "claude-opus-4": {"input": 0.015, "output": 0.075},
     "claude-sonnet-4": {"input": 0.003, "output": 0.015},
     "claude-haiku-4": {"input": 0.0008, "output": 0.004},
