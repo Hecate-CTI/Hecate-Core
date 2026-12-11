@@ -1004,6 +1004,20 @@ class ResearchManager:
         frontmatter.setdefault("created_date", datetime.now().strftime("%Y-%m-%d"))
         frontmatter.setdefault("status", "completed")
 
+        # Research skills preserve a visible error marker when an LLM call
+        # fails. Such a document is useful as a partial working record, but
+        # must not be advertised as completed just because rendering succeeded.
+        if frontmatter["status"] == "completed" and re.search(
+            r"\(LLM error:|^\s*- Error during LLM analysis\s*$",
+            content,
+            flags=re.IGNORECASE | re.MULTILINE,
+        ):
+            frontmatter["status"] = "in_progress"
+            frontmatter.setdefault(
+                "quality_note",
+                "One or more research skills failed; review and complete before use.",
+            )
+
         # Build file content
         yaml_content = yaml.dump(frontmatter, default_flow_style=False, sort_keys=False)
         file_content = f"---\n{yaml_content}---\n\n{content}"
