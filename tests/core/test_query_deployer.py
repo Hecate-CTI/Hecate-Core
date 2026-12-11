@@ -744,3 +744,47 @@ def test_elastic_rule_ids_distinguish_long_shared_prefix_and_survive_query_chang
     second = QueryDeployer.compute_remote_id('elastic_eql', 'H-0038', title_b, 'query one')
     assert first != second
     assert first == QueryDeployer.compute_remote_id('elastic_eql', 'H-0038', title_a, 'query two')
+
+
+def test_contract_elastic_deployment_idempotent_409():
+    deployer = QueryDeployer()
+    payload = DeploymentPayload(
+        hunt_id="H-0868",
+        rule_title="Existing Elastic Query",
+        target=QueryDeployer.TARGET_ELASTIC,
+        dialect="eql",
+        query='process where process.name == "net.exe"',
+        techniques=["T1087"],
+    )
+
+    resp_409 = mock.MagicMock()
+    resp_409.status_code = 409
+
+    resp_200 = mock.MagicMock()
+    resp_200.status_code = 200
+    resp_200.json.return_value = {"id": "kibana-existing-uuid"}
+
+    with (
+        mock.patch.dict(
+            "os.environ",
+            {
+                "KIBANA_URL": "https://kibana.corp.local:5601",
+                "ELASTIC_API_KEY": "-".join(["elastic", "fixture"]),
+            },
+            clear=True,
+        ),
+        mock.patch("httpx.Client.post", return_value=resp_409) as mock_post,
+        mock.patch("httpx.Client.patch", return_value=resp_200) as mock_patch,
+    ):
+        res = deployer.deploy(payload, dry_run=False)
+        assert res.status == "deployed"
+        assert res.remote_id == "kibana-existing-uuid"
+        assert mock_post.call_count == 1
+        assert mock_patch.call_count == 1
+        patch_url = mock_patch.call_args.args[0]
+        patch_body = mock_patch.call_args.kwargs["json"]
+        assert patch_url == "https://kibana.corp.local:5601/api/detection_engine/rules"
+        assert patch_body["rule_id"].startswith("hecate-h-0868-existing-elastic-query-")
+        assert patch_body["query"] == 'process where process.name == "net.exe"'
+        assert "type" not in patch_body
+        assert "enabled" not in patch_body
