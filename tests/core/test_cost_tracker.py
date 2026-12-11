@@ -127,3 +127,21 @@ class TestEstimateCost:
         """Ollama/local models produce zero cost even with tokens."""
         cost = estimate_cost("llama", 5000, 3000)
         assert cost == 0.0
+
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [
+            ("anthropic/claude-haiku-5-5", 0.0006),
+            ("anthropic/claude-sonnet-5-5", 0.012),
+            ("anthropic/claude-opus-5-5", 0.024),
+            ("anthropic/claude-fable-5-2", 0.048),
+            ("claude-opus-4-8", 0.03),
+            ("claude-haiku-4-5-20251001", 0.006),
+        ],
+    )
+    def test_claude_5_and_latest_4x_models_priced(self, model, expected):
+        """Current Anthropic Claude 5 / 4.5+ models resolve without fallback."""
+        from hecate_agent.core.cost_tracker import pricing_basis
+
+        assert pricing_basis(model) == "priced"
+        assert estimate_cost(model, 1000, 1000) == expected

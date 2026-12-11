@@ -660,12 +660,25 @@ class LiteLLMProvider(LLMProvider):
             raise ImportError("litellm package is not installed. Install it with: pip install litellm")
 
         start = time.monotonic()
-        response = litellm.completion(
-            model=self.model,
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
+        try:
+            response = litellm.completion(
+                model=self.model,
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        except Exception as exc:
+            # Claude 5 / 4.7+ and reasoning models reject non-default sampling params
+            # client-side (UnsupportedParamsError) unless drop_params=True is set.
+            if type(exc).__name__ != "UnsupportedParamsError" and "drop_params" not in str(exc):
+                raise
+            response = litellm.completion(
+                model=self.model,
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                drop_params=True,
+            )
         duration_ms = int((time.monotonic() - start) * 1000)
 
         text = response.choices[0].message.content or ""

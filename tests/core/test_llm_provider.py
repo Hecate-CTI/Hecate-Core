@@ -68,6 +68,30 @@ class TestLiteLLMProvider:
             with pytest.raises(ImportError, match="litellm"):
                 provider.complete(messages=[{"role": "user", "content": "Hi"}])
 
+    def test_litellm_provider_retries_with_drop_params_on_unsupported_params(self):
+        """Claude 5 / reasoning models rejecting temperature=0.0 retry with drop_params=True."""
+
+        class UnsupportedParamsError(Exception):
+            pass
+
+        mock_usage = MagicMock(prompt_tokens=10, completion_tokens=5)
+        mock_choice = MagicMock(message=MagicMock(content="OK"))
+        mock_response = MagicMock(choices=[mock_choice], usage=mock_usage)
+
+        mock_litellm = MagicMock()
+        mock_litellm.completion.side_effect = [
+            UnsupportedParamsError("claude-sonnet-5-5 does not support temperature=0.0"),
+            mock_response,
+        ]
+
+        with patch.dict(sys.modules, {"litellm": mock_litellm}):
+            provider = LiteLLMProvider(model="anthropic/claude-sonnet-5-5")
+            result = provider.complete(messages=[{"role": "user", "content": "Hi"}], temperature=0.0)
+
+        assert result.text == "OK"
+        assert mock_litellm.completion.call_count == 2
+        assert mock_litellm.completion.call_args_list[1].kwargs["drop_params"] is True
+
 
 # ---------------------------------------------------------------------------
 # Bedrock provider
