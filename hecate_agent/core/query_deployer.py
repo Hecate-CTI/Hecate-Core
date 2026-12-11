@@ -743,12 +743,22 @@ class QueryDeployer:
                 dry_run=dry_run,
             )
 
+        headers = {"Authorization": f"ApiKey {api_key}", "kbn-xsrf": "true"}
         client = self._http(verify=verify_ssl)
         resp = client.post(
             endpoint,
             json=body,
-            headers={"Authorization": f"ApiKey {api_key}", "kbn-xsrf": "true"},
+            headers=headers,
         )
+        if resp.status_code == 409:
+            # Rule already exists in Kibana — patch mutable definition fields
+            # idempotently while preserving its existing enabled state.
+            update_body = {k: v for k, v in body.items() if k not in {"type", "enabled"}}
+            resp = client.patch(
+                endpoint,
+                json=update_body,
+                headers=headers,
+            )
         resp.raise_for_status()
         data = resp.json()
         remote_id = data.get("id") or rule_id
