@@ -961,6 +961,8 @@ def test_asset_filenames_and_scaffolding_domains_not_flagged_as_fabricated() -> 
     assert _looks_like_a_filename("20differential-success.svg")
     assert _looks_like_a_filename("license-mit-blue.svg")
     assert _looks_like_a_filename("avatar.png")
+    assert _looks_like_a_filename("a7a83ffcf0a7.elf")
+    assert _looks_like_a_filename("payload.apk")
     assert not _looks_like_a_filename("malicious-c2.com")
 
     assert _scaffolding("img.shields.io")
@@ -976,11 +978,12 @@ def test_asset_filenames_and_scaffolding_domains_not_flagged_as_fabricated() -> 
         "    TargetFilename|endswith:\n"
         "      - /badges/license-mit-blue.svg\n"
         "      - logo.png\n"
+        "      - a7a83ffcf0a7.elf\n"
         "  condition: selection\n```\n"
     )
     report = audit_draft(draft_text=draft, cti_text="Actor deployed web shell.")
     assert report.is_clean
-    assert not any(c.value in ("license-mit-blue.svg", "logo.png") for c in report.claims)
+    assert not any(c.value in ("license-mit-blue.svg", "logo.png", "a7a83ffcf0a7.elf") for c in report.claims)
 
 
 def test_http_methods_are_not_extracted_as_malware_names():
