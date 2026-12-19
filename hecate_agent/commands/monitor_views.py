@@ -51,6 +51,7 @@ from hecate_agent.commands.monitor_samplers import (
     _service_running,
     _tail,
 )
+from hecate_agent.core.lab_probe import probe_from_frontmatter
 from hecate_agent.core.llm_activity import summarize_calls
 from hecate_agent.core.sqlite_utils import connect_sqlite_ro
 
@@ -1687,7 +1688,7 @@ def _tab_nav_bar(active_tab: int = 1, errors_only: bool = False, paused: bool = 
 def _hunts_table(workspace: Path, metrics: HuntsMetrics) -> Panel:
     table = Table(box=box.SIMPLE, expand=True, show_header=True, header_style="bold bright_cyan", padding=(0, 1))
     table.add_column("HUNT ID", width=10, style="bright_cyan")
-    table.add_column("STATUS", width=12)
+    table.add_column("STATUS/PROBE", width=12)
     table.add_column("TITLE", ratio=1, overflow="ellipsis", no_wrap=True)
     table.add_column("TACTICS", width=18, style="dim")
     table.add_column("TECHNIQUES", width=16, style="dim")
@@ -1726,6 +1727,7 @@ def _hunts_table(workspace: Path, metrics: HuntsMetrics) -> Panel:
             content = hf.read_text(encoding="utf-8", errors="ignore")
             title = hf.stem
             status = "planning"
+            probe = {}
             tactics = []
             techniques = []
             if content.startswith("---"):
@@ -1736,13 +1738,14 @@ def _hunts_table(workspace: Path, metrics: HuntsMetrics) -> Panel:
                         title = str(fm.get("title") or title)
                         if title.startswith("DRAFT - "):
                             title = title[8:].strip()
+                        probe = probe_from_frontmatter(fm)
                         status = str(fm.get("status") or "planning").lower()
                         tactics = [str(t).title() for t in (fm.get("tactics") or [])]
                         techniques = [str(t).upper() for t in (fm.get("techniques") or [])]
             style = status_styles.get(status, "bright_white")
             table.add_row(
                 hf.stem,
-                Text(status.upper(), style=style),
+                Text(status.upper() + (f"\n{probe['status']}" if probe else ""), style=style),
                 title,
                 ", ".join(tactics[:2]) if tactics else "--",
                 ", ".join(techniques[:2]) if techniques else "--",

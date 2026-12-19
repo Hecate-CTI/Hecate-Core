@@ -13,6 +13,7 @@ from rich.prompt import Prompt
 
 from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.hunt_manager import HuntManager, get_hunt_directory
+from hecate_agent.core.lab_probe import probe_from_frontmatter
 from hecate_agent.core.workspace import workspace_root
 from hecate_agent.utils.validation import validate_hunt_id
 
@@ -156,6 +157,10 @@ def _build_export_dict(
         "lock_sections": hunt_data.get("lock_sections", {}),
         "file_path": hunt_data.get("file_path"),
     }
+
+    probe = probe_from_frontmatter(frontmatter)
+    if probe:
+        export["lab_probe"] = probe
 
     if include_content:
         export["content"] = hunt_data.get("content", "")
@@ -392,6 +397,13 @@ def _build_brief(hunt_data: Dict[str, Any]) -> str:
     hunt_type = frontmatter.get("hunt_type")
 
     lines = _build_brief_header(frontmatter, hunt_type=hunt_type)
+    probe = probe_from_frontmatter(frontmatter)
+    if probe:
+        lines += [
+            f"**Lab probe:** {probe['status']} ({probe['detail']})",
+            f"**Telemetry coverage:** {probe['coverage']}  |  **Query finding:** {probe['finding']}",
+            "",
+        ]
     if hunt_type == "baseline":
         lines += _build_baseline_brief_body(frontmatter, lock_sections)
     elif hunt_type == "model-assisted":
