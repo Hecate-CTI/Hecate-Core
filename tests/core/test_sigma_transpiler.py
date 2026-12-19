@@ -721,9 +721,9 @@ def test_elastic_network_fields_preserve_ecs_types(initiated, direction):
 
 @pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="pySigma not installed")
 def test_os_neutral_and_linux_hashes_map_to_ecs_and_fail_closed_on_cql():
-    sha256 = "82596270fd1f24cdff3e28d6a9370ae3b73f4eac7585d685914fb7b644548083"
-    md5 = "d6c40b454014350b8589dd1cec322b2d"
-    sha1 = "2e6b322e2e0fa968ba845bd35510a463599c659d"
+    sha256 = "a" * 64
+    md5 = "b" * 32
+    sha1 = "c" * 40
     neutral_rule = f"""
 title: Hash sweep
 logsource:
