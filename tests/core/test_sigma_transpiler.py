@@ -717,3 +717,55 @@ def test_elastic_network_fields_preserve_ecs_types(initiated, direction):
     assert 'destination.port==443' in result.query
     assert 'cidrMatch(destination.ip, "192.0.2.1/32")' in result.query
     assert 'cidrMatch(destination.ip, "2001:db8::1/128")' in result.query
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="pySigma not installed")
+def test_os_neutral_and_linux_hashes_map_to_ecs_and_fail_closed_on_cql():
+    sha256 = "82596270fd1f24cdff3e28d6a9370ae3b73f4eac7585d685914fb7b644548083"
+    md5 = "d6c40b454014350b8589dd1cec322b2d"
+    sha1 = "2e6b322e2e0fa968ba845bd35510a463599c659d"
+    neutral_rule = f"""
+title: Hash sweep
+logsource:
+  category: process_creation
+detection:
+  selection:
+    Hashes|contains:
+      - SHA256={sha256}
+      - MD5={md5}
+      - SHA1={sha1}
+  condition: selection
+"""
+    transpiler = SigmaTranspiler()
+    res = transpiler.transpile(
+        neutral_rule,
+        [SigmaTranspiler.TARGET_ELASTIC, SigmaTranspiler.TARGET_CROWDSTRIKE, SigmaTranspiler.TARGET_MDE],
+    )
+    eql = res[SigmaTranspiler.TARGET_ELASTIC]
+    assert eql.success, eql.error_message
+    assert eql.query.startswith("process where ")
+    assert "winlog.event_data.Hashes" not in eql.query
+    assert f'process.hash.sha256=="{sha256}"' in eql.query or f'process.hash.sha256:"{sha256}"' in eql.query
+    assert f'process.hash.md5=="{md5}"' in eql.query or f'process.hash.md5:"{md5}"' in eql.query
+    assert f'process.hash.sha1=="{sha1}"' in eql.query or f'process.hash.sha1:"{sha1}"' in eql.query
+
+    cql = res[SigmaTranspiler.TARGET_CROWDSTRIKE]
+    assert not cql.success and cql.query is None
+    assert "combined Hashes field" in cql.error_message
+
+    kql = res[SigmaTranspiler.TARGET_MDE]
+    assert kql.success, kql.error_message
+    assert f'SHA256 startswith "{sha256}"' in kql.query
+
+    linux_rule = neutral_rule.replace(
+        "category: process_creation",
+        "category: process_creation\n  product: linux",
+    )
+    linux_eql = transpiler.transpile(linux_rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
+    assert linux_eql.success, linux_eql.error_message
+    assert f'process.hash.sha256=="{sha256}"' in linux_eql.query or f'process.hash.sha256:"{sha256}"' in linux_eql.query
+
+    lib_rule = neutral_rule.replace("category: process_creation", "category: image_load")
+    lib_eql = transpiler.transpile(lib_rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
+    assert lib_eql.success, lib_eql.error_message
+    assert f'file.hash.sha256=="{sha256}"' in lib_eql.query or f'file.hash.sha256:"{sha256}"' in lib_eql.query

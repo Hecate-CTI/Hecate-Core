@@ -44,7 +44,11 @@ try:
     from sigma.pipelines.splunk import splunk_windows_pipeline
     from sigma.processing.conditions import IncludeFieldCondition, LogsourceCondition
     from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-    from sigma.processing.transformations import AddConditionTransformation, FieldMappingTransformation
+    from sigma.processing.transformations import (
+        AddConditionTransformation,
+        FieldMappingTransformation,
+        HashesFieldsDetectionItemTransformation,
+    )
     from sigma.rule import SigmaRule
 
     PYSIGMA_AVAILABLE = True
@@ -62,6 +66,7 @@ except ImportError:
     ProcessingPipeline = Any  # type: ignore
     ProcessingItem = Any  # type: ignore
     FieldMappingTransformation = Any  # type: ignore
+    HashesFieldsDetectionItemTransformation = Any  # type: ignore
     LogsourceCondition = Any  # type: ignore
     IncludeFieldCondition = Any  # type: ignore
 
@@ -141,6 +146,60 @@ def _has_unix_path(detection: Any) -> bool:
                 if isinstance(item, str) and item.lstrip("*").startswith("/"):
                     return True
     return False
+
+
+def _is_hashes_only(detection: Any) -> bool:
+    """Whether every field predicate in *detection* matches only ``Hashes``/``Hash``."""
+    if not isinstance(detection, dict):
+        return False
+    saw_field = False
+    for key, block in detection.items():
+        if key == "condition":
+            continue
+        if not isinstance(block, dict) or not block:
+            return False
+        for field_key in block:
+            field_name = str(field_key).split("|", 1)[0]
+            if field_name not in {"Hashes", "Hash"}:
+                return False
+            saw_field = True
+    return saw_field
+
+
+def _elastic_hash_items() -> List[Any]:
+    """Split Sigma ``Hashes`` values into typed ECS hash fields."""
+    return [
+        ProcessingItem(
+            transformation=HashesFieldsDetectionItemTransformation(
+                valid_hash_algos=["MD5", "SHA1", "SHA256"]
+            ),
+            rule_conditions=[
+                LogsourceCondition(category="process_creation"),
+                LogsourceCondition(category="image_load"),
+            ],
+            rule_condition_linking=any,
+        ),
+        ProcessingItem(
+            transformation=FieldMappingTransformation(
+                {
+                    "MD5": "process.hash.md5",
+                    "SHA1": "process.hash.sha1",
+                    "SHA256": "process.hash.sha256",
+                }
+            ),
+            rule_conditions=[LogsourceCondition(category="process_creation")],
+        ),
+        ProcessingItem(
+            transformation=FieldMappingTransformation(
+                {
+                    "MD5": "file.hash.md5",
+                    "SHA1": "file.hash.sha1",
+                    "SHA256": "file.hash.sha256",
+                }
+            ),
+            rule_conditions=[LogsourceCondition(category="image_load")],
+        ),
+    ]
 
 
 def _get_or_create_backend(key: str, builder: Callable[[], Any]) -> Any:
@@ -500,6 +559,14 @@ class SigmaTranspiler:
                     # SentinelOne maps network/DNS categories across all OSes when
                     # product is unset; forcing Windows drops Linux/macOS coverage.
                     pass
+                elif (
+                    category in {"process_creation", "image_load"}
+                    and not windows_values
+                    and _is_hashes_only(parsed.get("detection"))
+                ):
+                    # Hash-only process/library rules are OS-neutral; forcing
+                    # Windows emits Sysmon winlog.event_data.Hashes and Win-only CQL.
+                    pass
                 elif category in endpoint_cats or windows_values:
                     logsource["product"] = "windows"
                     parsed["logsource"] = logsource
@@ -699,6 +766,17 @@ class SigmaTranspiler:
         if target == self.TARGET_CROWDSTRIKE:
             if col.rules:
                 r0 = col.rules[0]
+                if r0.logsource.category in {"process_creation", "image_load"}:
+                    pending = list(r0.detection.detections.values())
+                    while pending:
+                        item = pending.pop()
+                        if hasattr(item, "detection_items"):
+                            pending.extend(item.detection_items)
+                        elif item.field in {"Hashes", "Hash"}:
+                            raise ValueError(
+                                "CrowdStrike FDR does not have a combined Hashes field; "
+                                "map SHA256/MD5 to SHA256HashData/MD5HashData explicitly"
+                            )
                 if r0.logsource.category == "network_connection" and r0.logsource.product != "windows":
                     pending = list(r0.detection.detections.values())
                     while pending:
@@ -867,23 +945,37 @@ class SigmaTranspiler:
                         )
                     ),
                 )
-            elif col.rules and col.rules[0].logsource.product in {"linux", "macos", "osx"}:
-                # ecs_windows() leaves non-Windows Sigma fields unchanged. Use ECS
-                # fields explicitly and reject signals without a mapping.
+            elif col.rules and (
+                col.rules[0].logsource.product in {"linux", "macos", "osx"}
+                or (
+                    not col.rules[0].logsource.product
+                    and col.rules[0].logsource.category in {"process_creation", "image_load"}
+                )
+            ):
+                # ecs_windows() leaves non-Windows Sigma fields unchanged and turns
+                # OS-neutral Hashes into winlog.event_data.Hashes. Use ECS fields
+                # explicitly and reject signals without a mapping.
                 # https://www.elastic.co/docs/reference/ecs/ecs-process
+                category = col.rules[0].logsource.category
+                supports_hashes = category in {"process_creation", "image_load"}
                 for rule in col.rules:
                     pending = list(rule.detection.detections.values())
                     while pending:
                         item = pending.pop()
                         if hasattr(item, "detection_items"):
                             pending.extend(item.detection_items)
-                        elif item.field not in _ELASTIC_LINUX_MAPPING:
+                        elif item.field not in _ELASTIC_LINUX_MAPPING and not (
+                            supports_hashes and item.field in {"Hashes", "Hash"}
+                        ):
                             raise ValueError(f"Linux ECS mapping does not support field {item.field!r}")
                 es_backend = _get_or_create_backend(
                     "elastic_linux",
                     lambda: _ElasticTypedEqlBackend(
                         processing_pipeline=ProcessingPipeline(
-                            items=[ProcessingItem(transformation=FieldMappingTransformation(_ELASTIC_LINUX_MAPPING))]
+                            items=[
+                                *_elastic_hash_items(),
+                                ProcessingItem(transformation=FieldMappingTransformation(_ELASTIC_LINUX_MAPPING)),
+                            ]
                         )
                     ),
                 )
