@@ -428,6 +428,14 @@ class SigmaTranspiler:
                 if category in endpoint_cats and not windows_values and _has_unix_path(parsed.get("detection")):
                     logsource["product"] = "linux"
                     parsed["logsource"] = logsource
+                elif (
+                    target == cls.TARGET_SENTINELONE
+                    and category in {"network_connection", "dns_query"}
+                    and not windows_values
+                ):
+                    # SentinelOne maps network/DNS categories across all OSes when
+                    # product is unset; forcing Windows drops Linux/macOS coverage.
+                    pass
                 elif category in endpoint_cats or windows_values:
                     logsource["product"] = "windows"
                     parsed["logsource"] = logsource
@@ -646,7 +654,14 @@ class SigmaTranspiler:
 
         if target == self.TARGET_SENTINELONE:
             def _create_s1_backend() -> Any:
-                b = SentinelOneBackend()
+                # pySigma's SentinelOneBackend sets escape_char='\\' without
+                # escaping literal backslashes in quoted strings, so Windows
+                # paths ending in '\\' (e.g. \AppData\Roaming\) escape the
+                # closing quote and produce invalid S1QL.
+                class _EscapedSentinelOneBackend(SentinelOneBackend):  # type: ignore[misc, valid-type]
+                    add_escaped = "\\"
+
+                b = _EscapedSentinelOneBackend()
                 pipe = build_sentinelone_pipeline()
                 if pipe is not None:
                     b.backend_processing_pipeline = pipe
@@ -668,6 +683,10 @@ class SigmaTranspiler:
                 # Splunk evaluates as `A OR (B AND C)`. Enforce SPL's true precedence.
                 class _SplunkPrecedenceBackend(SplunkBackend):  # type: ignore[misc, valid-type]
                     precedence = (ConditionNOT, ConditionAND, ConditionOR)
+                    # pySigma's default emits literal DestinationIp="10.0.0.0/8",
+                    # which never CIDR-matches in Splunk base search. Setting None
+                    # expands CIDRs into valid wildcard prefix matches.
+                    cidr_expression = None
 
                 return _SplunkPrecedenceBackend(processing_pipeline=splunk_windows_pipeline())
 
