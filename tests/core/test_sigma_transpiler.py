@@ -550,16 +550,18 @@ detection:
 """
         transpiler = SigmaTranspiler()
         res_linux = transpiler.transpile(linux_rule)
-        # Elastic EQL maps Initiated to network.direction
+        # Elastic EQL maps Initiated to network.direction and uses typed category
         assert res_linux[SigmaTranspiler.TARGET_ELASTIC].success
-        assert "network.direction" in res_linux[SigmaTranspiler.TARGET_ELASTIC].query
-        # Rapid7 LEQL handles boolean Initiated mapped to direction
+        assert res_linux[SigmaTranspiler.TARGET_ELASTIC].query.startswith("network where ")
+        assert 'network.direction=="egress"' in res_linux[SigmaTranspiler.TARGET_ELASTIC].query
+        # Rapid7 LEQL encodes direction as OUTBOUND/INBOUND string, not boolean
         assert res_linux[SigmaTranspiler.TARGET_RAPID7].success
-        assert "direction=true" in res_linux[SigmaTranspiler.TARGET_RAPID7].query
-        # SentinelOne S1QL handles Initiated
-        assert res_linux[SigmaTranspiler.TARGET_SENTINELONE].success
-        assert 'EndpointOS = "linux"' in res_linux[SigmaTranspiler.TARGET_SENTINELONE].query
-        assert "198.51.100.1" in res_linux[SigmaTranspiler.TARGET_SENTINELONE].query
+        assert 'direction="OUTBOUND"' in res_linux[SigmaTranspiler.TARGET_RAPID7].query
+        assert "direction=true" not in res_linux[SigmaTranspiler.TARGET_RAPID7].query
+        # SentinelOne S1QL does not have an Initiated field and must fail closed
+        assert not res_linux[SigmaTranspiler.TARGET_SENTINELONE].success
+        # CrowdStrike non-Windows FDR cannot preserve Initiated and must fail closed
+        assert not res_linux[SigmaTranspiler.TARGET_CROWDSTRIKE].success
 
         macos_rule = """
 title: macOS Outbound Network Connection
@@ -576,11 +578,77 @@ detection:
 """
         res_mac = transpiler.transpile(macos_rule)
         assert res_mac[SigmaTranspiler.TARGET_ELASTIC].success
+        assert res_mac[SigmaTranspiler.TARGET_ELASTIC].query.startswith("network where ")
         assert "destination.ip" in res_mac[SigmaTranspiler.TARGET_ELASTIC].query
-        assert res_mac[SigmaTranspiler.TARGET_SENTINELONE].success
-        assert 'EndpointOS = "osx"' in res_mac[SigmaTranspiler.TARGET_SENTINELONE].query
+        assert not res_mac[SigmaTranspiler.TARGET_SENTINELONE].success
         assert res_mac[SigmaTranspiler.TARGET_SPLUNK].success
         assert "203.0.113.50" in res_mac[SigmaTranspiler.TARGET_SPLUNK].query
+
+    def test_crowdstrike_parenthesizes_or_and_maps_non_windows_fields(self):
+        proc_rule = """
+title: macOS curl hidden staging
+id: 8ad689ca-013c-4b3b-98ee-1a8f34a7e816
+status: experimental
+logsource:
+  category: process_creation
+  product: macos
+detection:
+  sel:
+    Image|endswith: /curl
+    CommandLine|contains:
+      - /tmp/.
+      - -o .
+  flt:
+    CommandLine|contains: -o ./
+  condition: sel and not flt
+"""
+        res = SigmaTranspiler().transpile(proc_rule, [SigmaTranspiler.TARGET_CROWDSTRIKE])[
+            SigmaTranspiler.TARGET_CROWDSTRIKE
+        ]
+        assert res.success, res.error_message
+        assert "#event_simpleName=/^ProcessRollup2$/i" in res.query
+        assert "(CommandLine=/\\/tmp\\/\\./i or CommandLine=/-o \\./i)" in res.query
+
+        file_rule = """
+title: Linux cron write
+id: 8ad689ca-013c-4b3b-98ee-1a8f34a7e817
+status: experimental
+logsource:
+  category: file_event
+  product: linux
+detection:
+  sel:
+    TargetFilename|startswith: /etc/cron.d/
+  condition: sel
+"""
+        fres = SigmaTranspiler().transpile(file_rule, [SigmaTranspiler.TARGET_CROWDSTRIKE])[
+            SigmaTranspiler.TARGET_CROWDSTRIKE
+        ]
+        assert fres.success, fres.error_message
+        assert "TargetFileName=" in fres.query
+        assert "TargetFilename=" not in fres.query
+
+    def test_elastic_eql_uses_typed_event_categories(self):
+        cases = [
+            ("process_creation", "linux", "Image|endswith: /bin/sh", "process where "),
+            ("file_event", "linux", "TargetFilename|startswith: /etc/cron.d/", "file where "),
+            ("network_connection", "linux", "DestinationIp: 203.0.113.5", "network where "),
+            ("dns_query", "macos", "QueryName: example.invalid", "network where "),
+        ]
+        t = SigmaTranspiler()
+        for cat, prod, line, prefix in cases:
+            rule = f"""title: cat test
+logsource:
+  category: {cat}
+  product: {prod}
+detection:
+  sel:
+    {line}
+  condition: sel
+"""
+            res = t.transpile(rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
+            assert res.success, res.error_message
+            assert res.query.startswith(prefix), (cat, res.query)
 
     def test_splunk_parenthesizes_or_inside_and(self):
         rule = """

@@ -44,7 +44,7 @@ try:
     from sigma.pipelines.splunk import splunk_windows_pipeline
     from sigma.processing.conditions import IncludeFieldCondition, LogsourceCondition
     from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-    from sigma.processing.transformations import FieldMappingTransformation
+    from sigma.processing.transformations import AddConditionTransformation, FieldMappingTransformation
     from sigma.rule import SigmaRule
 
     PYSIGMA_AVAILABLE = True
@@ -258,13 +258,69 @@ def build_sentinelone_pipeline() -> Optional[Any]:
                 for cond in getattr(item, "field_name_conditions", []):
                     fields = getattr(cond, "fields", None)
                     if isinstance(fields, list):
-                        for fld in ("EndpointOS", "Initiated"):
-                            if fld not in fields:
-                                fields.append(fld)
+                        # EndpointOS is set by sentinelone_pipeline itself; do NOT
+                        # whitelist Sysmon's Initiated field, which S1QL lacks.
+                        if "EndpointOS" not in fields:
+                            fields.append("EndpointOS")
         return pipeline
     except Exception as exc:
         logger.debug("Failed to build SentinelOne pipeline: %s", exc)
         return None
+
+
+def build_crowdstrike_pipeline() -> Optional[Any]:
+    """Extend CrowdStrike FDR pipeline with non-Windows field and event-type mappings."""
+    if not PYSIGMA_AVAILABLE or crowdstrike_fdr_pipeline is None:
+        return None
+    fdr = crowdstrike_fdr_pipeline()
+    extra = ProcessingPipeline(
+        items=[
+            ProcessingItem(
+                transformation=AddConditionTransformation({"#event_simpleName": "ProcessRollup2"}),
+                rule_conditions=[
+                    LogsourceCondition(category="process_creation", product="linux"),
+                    LogsourceCondition(category="process_creation", product="macos"),
+                ],
+                rule_condition_linking=any,
+            ),
+            ProcessingItem(
+                transformation=FieldMappingTransformation({"TargetFilename": "TargetFileName"}),
+                rule_conditions=[LogsourceCondition(category="file_event")],
+            ),
+            ProcessingItem(
+                transformation=FieldMappingTransformation(
+                    {
+                        "DestinationIp": "RemoteAddressIP4",
+                        "DestinationPort": "RemotePort",
+                        "SourceIp": "LocalAddressIP4",
+                        "SourcePort": "LocalPort",
+                        "Image": "ImageFileName",
+                    }
+                ),
+                rule_conditions=[LogsourceCondition(category="network_connection")],
+                rule_condition_negation=False,
+                rule_condition_linking=all,
+            ),
+            ProcessingItem(
+                transformation=FieldMappingTransformation(
+                    {
+                        "QueryName": "DomainName",
+                        "DestinationIp": "RemoteAddressIP4",
+                    }
+                ),
+                rule_conditions=[LogsourceCondition(category="dns_query")],
+            ),
+            ProcessingItem(
+                transformation=AddConditionTransformation({"#event_simpleName": "DnsRequest"}),
+                rule_conditions=[
+                    LogsourceCondition(category="dns_query", product="linux"),
+                    LogsourceCondition(category="dns_query", product="macos"),
+                ],
+                rule_condition_linking=any,
+            ),
+        ]
+    )
+    return fdr + extra
 
 
 class InsightIDRBackend(TextQueryBackend):
@@ -304,6 +360,14 @@ class InsightIDRBackend(TextQueryBackend):
         # https://docs.rapid7.com/insightidr/components-for-building-a-query/
         pattern = value.to_regex(custom_escaped="/").regexp
         return f"/^{pattern}$/i"
+
+    def convert_condition_field_eq_val_bool(self, cond: Any, state: ConversionState) -> str:
+        # Rapid7 InsightIDR network flow logs encode direction as OUTBOUND/INBOUND
+        # strings, not boolean true/false.
+        if cond.field == "direction":
+            val = "OUTBOUND" if cond.value.boolean else "INBOUND"
+            return f'direction="{val}"'
+        return cast(str, super().convert_condition_field_eq_val_bool(cond, state))
 
     def finalize_query_default(self, rule: Any, query: str, index: int, state: Any) -> str:
         return f"where({query})"
@@ -633,9 +697,31 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_CROWDSTRIKE:
+            if col.rules:
+                r0 = col.rules[0]
+                if r0.logsource.category == "network_connection" and r0.logsource.product != "windows":
+                    pending = list(r0.detection.detections.values())
+                    while pending:
+                        item = pending.pop()
+                        if hasattr(item, "detection_items"):
+                            pending.extend(item.detection_items)
+                        elif item.field == "Initiated":
+                            raise ValueError(
+                                "CrowdStrike FDR non-Windows pipeline cannot preserve the Initiated predicate; "
+                                "map to #event_simpleName=NetworkConnectIP4 or NetworkReceiveAcceptIP4 explicitly"
+                            )
+
+            def _create_cs_backend() -> Any:
+                # pySigma's LogScaleBackend declares OR tighter than AND, dropping
+                # parentheses around OR branches inside AND expressions.
+                class _CrowdStrikePrecedenceBackend(LogScaleBackend):  # type: ignore[misc, valid-type]
+                    precedence = (ConditionNOT, ConditionAND, ConditionOR)
+
+                return _CrowdStrikePrecedenceBackend(processing_pipeline=build_crowdstrike_pipeline())
+
             cs_backend: Any = _get_or_create_backend(
                 "crowdstrike_cql",
-                lambda: LogScaleBackend(processing_pipeline=crowdstrike_fdr_pipeline()),
+                _create_cs_backend,
             )
             queries = cs_backend.convert(col)
             if not queries:
@@ -700,8 +786,36 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_ELASTIC:
+            _eql_category_map = {
+                "process_creation": "process",
+                "file_event": "file",
+                "file_change": "file",
+                "file_rename": "file",
+                "file_delete": "file",
+                "network_connection": "network",
+                "firewall": "network",
+                "dns_query": "network",
+                "dns": "network",
+                "registry_event": "registry",
+                "registry_add": "registry",
+                "registry_set": "registry",
+                "registry_delete": "registry",
+            }
+
             class _ElasticTypedEqlBackend(EqlBackend):  # type: ignore[misc, valid-type]
-                """Preserve ECS field types that pySigma's generic EQL backend misses."""
+                """Preserve ECS field types, operator precedence, and event categories."""
+
+                precedence = (ConditionNOT, ConditionAND, ConditionOR)
+
+                def finalize_query_default(self, rule: Any, query: str, index: int, state: Any) -> str:
+                    base_fn = getattr(super(), "finalize_query_default")
+                    rendered = cast(str, base_fn(rule, query, index, state))
+                    if rendered.startswith("any where "):
+                        cat = str(getattr(getattr(rule, "logsource", None), "category", "") or "").lower()
+                        ecs_cat = _eql_category_map.get(cat)
+                        if ecs_cat:
+                            return f"{ecs_cat} where {rendered[len('any where '):]}"
+                    return rendered
 
                 def convert_condition_field_eq_val_num(self, cond: Any, state: Any) -> str:
                     return f"{self.escape_and_quote_field(cond.field)}=={cond.value}"
