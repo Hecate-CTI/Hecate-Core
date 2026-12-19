@@ -563,6 +563,11 @@ detection:
         # CrowdStrike non-Windows FDR cannot preserve Initiated and must fail closed
         assert not res_linux[SigmaTranspiler.TARGET_CROWDSTRIKE].success
 
+        win_rule = linux_rule.replace("product: linux", "product: windows")
+        res_win = transpiler.transpile(win_rule, [SigmaTranspiler.TARGET_CROWDSTRIKE])
+        assert not res_win[SigmaTranspiler.TARGET_CROWDSTRIKE].success
+        assert "Initiated predicate" in res_win[SigmaTranspiler.TARGET_CROWDSTRIKE].error_message
+
         macos_rule = """
 title: macOS Outbound Network Connection
 id: 7ad689ca-013c-4b3b-98ee-1a8f34a7e815

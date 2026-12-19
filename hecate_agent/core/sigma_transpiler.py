@@ -781,7 +781,7 @@ class SigmaTranspiler:
                                 "CrowdStrike FDR does not have a combined Hashes field; "
                                 "map SHA256/MD5 to SHA256HashData/MD5HashData explicitly"
                             )
-                if r0.logsource.category == "network_connection" and r0.logsource.product != "windows":
+                if r0.logsource.category == "network_connection":
                     pending = list(r0.detection.detections.values())
                     while pending:
                         item = pending.pop()
@@ -789,7 +789,7 @@ class SigmaTranspiler:
                             pending.extend(item.detection_items)
                         elif item.field == "Initiated":
                             raise ValueError(
-                                "CrowdStrike FDR non-Windows pipeline cannot preserve the Initiated predicate; "
+                                "CrowdStrike FDR pipeline cannot preserve the Initiated predicate; "
                                 "map to #event_simpleName=NetworkConnectIP4 or NetworkReceiveAcceptIP4 explicitly"
                             )
 
