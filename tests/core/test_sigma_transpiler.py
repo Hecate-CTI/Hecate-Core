@@ -769,3 +769,19 @@ detection:
     lib_eql = transpiler.transpile(lib_rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
     assert lib_eql.success, lib_eql.error_message
     assert f'file.hash.sha256=="{sha256}"' in lib_eql.query or f'file.hash.sha256:"{sha256}"' in lib_eql.query
+
+    non_hash_linux = """
+title: Non-hash Linux process rule
+logsource:
+  category: process_creation
+  product: linux
+detection:
+  selection:
+    Image|endswith: '/usr/bin/curl'
+  condition: selection
+"""
+    non_hash_eql = transpiler.transpile(non_hash_linux, [SigmaTranspiler.TARGET_ELASTIC])[
+        SigmaTranspiler.TARGET_ELASTIC
+    ]
+    assert non_hash_eql.success, non_hash_eql.error_message
+    assert "process.executable" in non_hash_eql.query

@@ -178,6 +178,10 @@ def _elastic_hash_items() -> List[Any]:
                 LogsourceCondition(category="image_load"),
             ],
             rule_condition_linking=any,
+            # pySigma 1.4.x lacks field_to_parse filtering inside
+            # HashesFieldsDetectionItemTransformation and parses every field
+            # unless scoped here.
+            field_name_conditions=[IncludeFieldCondition(fields=["Hashes", "Hash"])],
         ),
         ProcessingItem(
             transformation=FieldMappingTransformation(
