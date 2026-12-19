@@ -312,6 +312,7 @@ _POSIX_SHORT_BINARIES = frozenset({
     "cp", "mv", "rm", "ln", "ps", "su", "id", "dd", "nc", "tar",
     "sed", "awk", "cat", "env", "tee", "cut", "top", "vi", "vim", "zip", "at", "who",
     "curl", "wget", "perl", "ruby", "python", "python3", "node", "java", "sudo",
+    "aws", "git", "ssh", "scp", "ftp", "php", "lua", "jq", "dig", "go",
 })
 
 

@@ -1412,6 +1412,69 @@ def test_a_real_cidr_range_is_kept():
     assert rule is not None, reason
 
 
+@pytest.mark.parametrize(
+    "category,detection",
+    [
+        ("network_connection", {"selection": {"DestinationIp": "1.2.3.4"}, "condition": "selection"}),
+        ("proxy", {"selection": {"cs-host": "203.0.113.10", "c-uri|contains": "/x"}, "condition": "selection"}),
+    ],
+)
+def test_ioc_rule_rejects_documentation_and_placeholder_ips(category, detection):
+    rule, reason = _agent()._ioc_rule(
+        _input(),
+        category=category,
+        label="test IOC",
+        title="Test IOC",
+        description="Matches published test indicator.",
+        detection=detection,
+        falsepositives="None",
+    )
+    assert rule is None
+    assert reason is not None and "documentation/example" in reason
+
+
+def test_deterministic_network_ioc_description_matches_actual_fields():
+    inp = _input(
+        indicators={"ipv4": ["217.28.130.150"]},
+        platforms=[],
+    )
+    results = _agent()._ioc_rules(inp)
+    net_rules = [r for r, _ in results if r is not None and r.logsource_category == "network_connection"]
+    assert net_rules
+    desc = net_rules[0].rule_yaml
+    assert "on the ports the source ties to it" not in desc
+    assert "Matches a network connection" in desc
+
+
+def test_drop_model_rule_duplicating_deterministic_ioc_rule():
+    from hecate_agent.agents.llm.sigma_generator import SigmaRule, _drop_model_rules_covered_by_guidance
+
+    det = SigmaRule(
+        logsource_category="network_connection",
+        title="Connection to an address or host named in the source intelligence",
+        rule_yaml="logsource:\n  category: network_connection\ndetection:\n  selection_1_any:\n    DestinationIp: 217.28.130.150\n  condition: 1 of selection_*\n",
+        origin="deterministic",
+    )
+    llm = SigmaRule(
+        logsource_category="network_connection",
+        title="Network Connection to ThreatFox-Listed SmartLoader C2 IP 217.28.130.150",
+        rule_yaml="logsource:\n  category: network_connection\ndetection:\n  selection:\n    DestinationIp: 217.28.130.150\n  condition: selection\n",
+        origin="model",
+    )
+    kept, dropped = _drop_model_rules_covered_by_guidance([llm, det])
+    assert kept == [det]
+    assert len(dropped) == 1
+    assert "duplicates an identical deterministic rule" in dropped[0]
+
+
+@pytest.mark.parametrize("binary", ["/aws", "/git", "/ssh", "/php", "/jq"])
+def test_short_posix_cloud_binaries_are_not_flagged_as_switches(binary):
+    from hecate_agent.agents.llm.sigma.validators import _field_type_problem
+
+    detection = {"filter_legit": {"Image|endswith": [binary]}, "condition": "not filter_legit"}
+    assert _field_type_problem(detection) is None
+
+
 @pytest.mark.parametrize("value", [".ps1", "\\update.vbs", "/tmp/x.sh"])
 def test_a_script_as_process_image_is_rejected(value):
     """H-0018 rerun: `Image|endswith: .ps1` under `ParentImage|contains: teams.exe`."""

@@ -351,6 +351,78 @@ detection:
 """
         assert "product" not in SigmaTranspiler.normalize_rule_for_backends(rule)
 
+    def test_splunk_expands_cidr_instead_of_literal_string(self):
+        rule = """
+title: Outbound non-RFC1918
+id: 9b2f6c11-2a3d-4e5f-8b9c-0d1e2f3a4b5c
+status: experimental
+logsource:
+  category: network_connection
+  product: linux
+detection:
+  selection:
+    Image|endswith: /salt-master
+    Initiated: true
+  filter:
+    DestinationIp|cidr:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 127.0.0.0/8
+  condition: selection and not filter
+"""
+        res = SigmaTranspiler().transpile(rule, targets=[SigmaTranspiler.TARGET_SPLUNK])
+        spl = res[SigmaTranspiler.TARGET_SPLUNK]
+        assert spl.success is True
+        assert spl.query is not None
+        assert "10.0.0.0/8" not in spl.query
+        assert "172.16.0.0/12" not in spl.query
+        assert 'DestinationIp IN ("10.*")' in spl.query
+        assert 'DestinationIp IN ("192.168.*")' in spl.query
+
+    def test_sentinelone_omits_windows_os_for_generic_network_and_dns(self):
+        for category, field, val in [
+            ("network_connection", "DestinationIp", "217.28.130.150"),
+            ("dns_query", "QueryName", "bad.invalid-test.tld"),
+        ]:
+            rule = f"""
+title: Generic {category} IOC
+id: 4a5b6c7d-8e9f-4a0b-8c1d-2e3f4a5b6c7d
+status: experimental
+logsource:
+  category: {category}
+detection:
+  selection:
+    {field}: {val}
+  condition: selection
+"""
+            res = SigmaTranspiler().transpile(rule, targets=[SigmaTranspiler.TARGET_SENTINELONE])
+            s1 = res[SigmaTranspiler.TARGET_SENTINELONE]
+            assert s1.success is True
+            assert s1.query is not None
+            assert 'EndpointOS = "windows"' not in s1.query
+
+    def test_sentinelone_escapes_trailing_windows_backslash(self):
+        rule = """
+title: File Named sys.exe Written Under User AppData Roaming Directory
+id: 594b988e-fce3-47cc-a815-5789738cb2da
+status: experimental
+logsource:
+  category: file_event
+  product: windows
+detection:
+  selection:
+    TargetFilename|contains: \\AppData\\Roaming\\
+    TargetFilename|endswith: \\sys.exe
+  condition: selection
+"""
+        res = SigmaTranspiler().transpile(rule, targets=[SigmaTranspiler.TARGET_SENTINELONE])
+        s1 = res[SigmaTranspiler.TARGET_SENTINELONE]
+        assert s1.success is True, s1.error_message
+        assert s1.query is not None
+        assert r'\\AppData\\Roaming\\' in s1.query
+        assert r'\\sys.exe' in s1.query
+
     def test_format_markdown_queries(self, sample_process_creation_rule):
         transpiler = SigmaTranspiler()
         results = transpiler.transpile(sample_process_creation_rule)

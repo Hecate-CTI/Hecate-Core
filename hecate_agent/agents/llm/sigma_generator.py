@@ -35,6 +35,7 @@ import yaml
 
 from hecate_agent.agents.base import AgentResult, LLMAgent
 from hecate_agent.agents.llm.rule_reviewer import RuleReview, RuleReviewer, review_prompt
+from hecate_agent.core.sigma_quality import documentation_ioc_block_reason
 from hecate_agent.core.sigma_semantics import base_field, blocks, repair_sigma_semantics, semantic_problem
 
 from hecate_agent.agents.llm.sigma.logsources import (
@@ -220,18 +221,47 @@ def _outbound_to_target_port_problem(
     return None
 
 
+def _normalized_detection_key(rule_yaml: str) -> Optional[str]:
+    """Canonical representation of a rule's detection dict, ignoring selection names."""
+    try:
+        parsed = yaml.safe_load(rule_yaml)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    detection = parsed.get("detection")
+    if not isinstance(detection, dict):
+        return None
+    clauses = sorted(
+        json.dumps(val, sort_keys=True)
+        for key, val in detection.items()
+        if str(key).lower() != "condition"
+    )
+    if not clauses:
+        return None
+    return json.dumps(clauses)
+
+
 def _drop_model_rules_covered_by_guidance(rules: List[SigmaRule]) -> Tuple[List[SigmaRule], List[str]]:
-    """Drop a model rule for the same match a source-guidance rule or hunting lead already makes.
+    """Drop model rules that duplicate a deterministic rule (guidance, lead, or IOC).
 
     H-0025 shipped the source's own "Node launching sh" rule beside a model rule
-    for the same behaviour that matched the wrong process, and H-0026 the README's
-    low-severity `POST /flows` lead beside a model copy at high severity.
+    for the same behaviour that matched the wrong process, H-0026 the README's
+    low-severity `POST /flows` lead beside a model copy at high severity, and
+    H-0068 shipped identical model and deterministic IOC rules for the same IP.
     """
     guidance = [
         (r.logsource_category, _value_tokens(r.rule_yaml))
         for r in rules
         if r.origin == "deterministic" and r.title.startswith(("Source guidance ", "Hunting lead: "))
     ]
+    deterministic_exact = {
+        (r.logsource_category, key)
+        for r in rules
+        if r.origin == "deterministic"
+        for key in [_normalized_detection_key(r.rule_yaml)]
+        if key is not None
+    }
     kept: List[SigmaRule] = []
     dropped: List[str] = []
     for rule in rules:
@@ -241,6 +271,12 @@ def _drop_model_rules_covered_by_guidance(rules: List[SigmaRule]) -> Tuple[List[
                 dropped.append(
                     f"{rule.logsource_category}: {rule.title}: duplicates a rule built from the source's own "
                     "detection guidance"
+                )
+                continue
+            det_key = _normalized_detection_key(rule.rule_yaml)
+            if det_key is not None and (rule.logsource_category, det_key) in deterministic_exact:
+                dropped.append(
+                    f"{rule.logsource_category}: {rule.title}: duplicates an identical deterministic rule"
                 )
                 continue
         kept.append(rule)
@@ -816,7 +852,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                     label="network IOC",
                     title="Connection to an address or host named in the source intelligence",
                     description=(
-                        "Matches an outbound connection to an address the source published, "
+                        "Matches a network connection to an address the source published, "
                         "or to a host whose name it published."
                     ),
                     detection=detection,
@@ -974,15 +1010,28 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         network = _network_selections([*values_for("network_connection.DestinationIp"), *names])
         if network:
             network["condition"] = "1 of selection_*"
+            has_port = any(
+                base_field(field) == "DestinationPort"
+                for block in network.values()
+                if isinstance(block, dict)
+                for field in block
+            )
+            has_direction = any(
+                base_field(field) == "Initiated"
+                for block in network.values()
+                if isinstance(block, dict)
+                for field in block
+            )
+            conn_noun = "an outbound connection" if has_direction else "a network connection"
+            port_clause = ", on the ports the source ties to it where it names them" if has_port else ""
             results.append(
                 self._ioc_rule(
                     input_data,
                     category="network_connection",
                     label="network IOC",
                     title="Connection to an address or host named in the source intelligence",
-                    description="Matches an outbound connection to a current address or host the source published, "
-                    "on the ports the source ties to it where it names them. Indicators the source marks "
-                    "historical are excluded.",
+                    description=f"Matches {conn_noun} to a current address or host the source published{port_clause}. "
+                    "Indicators the source marks historical are excluded.",
                     detection=network,
                     falsepositives="Shared hosting or CDN addresses reused by unrelated sites",
                 )
@@ -1120,6 +1169,9 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         problem = semantic_problem(detection, category, description)
         if problem:
             return None, f"{category} ({label}): {problem}"
+        doc_problem = documentation_ioc_block_reason(detection)
+        if doc_problem:
+            return None, f"{category} ({label}): {doc_problem}"
         rule_techniques = techniques if techniques is not None else _behaviour_techniques(behaviour, input_data.techniques)
         if category in HOST_SENSOR_LOGSOURCES and appliance_only(input_data.platforms):
             # Kept, because the artifact is real, but a reviewer must know no
