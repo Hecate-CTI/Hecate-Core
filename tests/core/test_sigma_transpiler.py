@@ -790,3 +790,50 @@ detection:
     ]
     assert non_hash_eql.success, non_hash_eql.error_message
     assert "process.executable" in non_hash_eql.query
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="pySigma not installed")
+def test_windows_complete_hashes_and_dns_answer_use_ecs_with_source_scope():
+    import yaml
+
+    def query(category, selection):
+        rule = {
+            "title": "Windows fixture",
+            "logsource": {"category": category, "product": "windows"},
+            "detection": {"s": selection, "condition": "s"},
+        }
+        result = SigmaTranspiler().transpile(yaml.safe_dump(rule), ["elastic_eql"])["elastic_eql"]
+        assert result.success, result.error_message
+        return result.query
+
+    sha = "a" * 64
+    for category, prefix in [("process_creation", "process"), ("image_load", "file")]:
+        eql = query(category, {"Hashes|contains": [f"SHA256={sha}", f"MD5={'b' * 32}"]})
+        assert f'{prefix}.hash.sha256:"{sha}"' in eql and f"{prefix}.hash.md5" in eql
+        assert 'host.os.type:"windows"' in eql and " or " in eql
+        assert "winlog.event_data.Hashes" in query(category, {"Hashes|contains": [f"SHA256={sha}", "IMPHASH=partial"]})
+    dns = query("dns_query", {"QueryName": "example.test", "QueryResults|contains": "192.0.2.5"})
+    assert 'dns.answers.data:"*192.0.2.5*"' in dns and "dns.question.name" in dns
+    assert "winlog.event_data.QueryResults" in query("dns_query", {"QueryResults|contains": "type:  5 example.test;"})
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="pySigma not installed")
+def test_elastic_audit_fields_keep_dataset_scope_and_conjunctions():
+    import yaml
+
+    def convert(source, selection):
+        rule = {"title": "Audit fixture", "logsource": source, "detection": {"s": selection, "condition": "s"}}
+        return SigmaTranspiler().transpile(yaml.safe_dump(rule), ["elastic_eql"])["elastic_eql"]
+
+    cloud = convert(
+        {"category": "cloud_audit", "product": "aws"},
+        {"eventName": "AssumeRole", "eventSource": "sts.amazonaws.com", "userAgent|contains": "client"},
+    )
+    assert cloud.success and 'event.dataset:"aws.cloudtrail"' in cloud.query
+    assert 'event.action:"AssumeRole"' in cloud.query and 'event.provider:"sts.amazonaws.com"' in cloud.query
+    assert 'user_agent.original:"*client*"' in cloud.query and " or " not in cloud.query
+    identity = convert({"category": "identity_audit"}, {"eventName": "Consent to application"})
+    assert identity.success and "azure.auditlogs" in identity.query and "aws.cloudtrail" not in identity.query
+    assert 'event.action:"Consent to application"' in identity.query
+    native = convert({"category": "cloud_audit", "product": "custom"}, {"custom.operation": "Find"})
+    assert native.success and 'custom.operation:"Find"' in native.query and "event.dataset" not in native.query

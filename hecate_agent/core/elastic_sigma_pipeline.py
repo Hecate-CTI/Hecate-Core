@@ -1,0 +1,114 @@
+"""ECS field and source constraints used by the Elastic Sigma backend."""
+
+import re
+from dataclasses import dataclass
+
+from sigma.modifiers import SigmaContainsModifier
+from sigma.pipelines.elasticsearch import ecs_windows
+from sigma.processing.conditions import (
+    IncludeFieldCondition,
+    LogsourceCondition,
+    MatchStringCondition,
+    RuleContainsFieldCondition,
+)
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.processing.transformations import AddConditionTransformation, FieldMappingTransformation
+from sigma.processing.transformations.base import DetectionItemTransformation
+from sigma.rule import SigmaDetection, SigmaDetectionItem
+from sigma.types import SigmaString
+
+
+@dataclass
+class _WindowsHashes(DetectionItemTransformation):
+    prefix: str
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:
+        # The Sysmon Hashes string can contain several algorithm=value pairs.
+        # Only complete typed digest searches have an exact ECS equivalent.
+        if detection_item.modifiers != [SigmaContainsModifier] or detection_item.negated:
+            return None
+        fields = []
+        for value in detection_item.value:
+            match = re.fullmatch(
+                r"\*(MD5=[0-9a-f]{32}|SHA1=[0-9a-f]{40}|SHA256=[0-9a-f]{64})\*",
+                str(value),
+                re.IGNORECASE,
+            )
+            if not match:
+                return None
+            algo, digest = match[1].split("=")
+            fields.append(SigmaDetectionItem(field=f"{self.prefix}.{algo.lower()}", modifiers=[], value=[SigmaString(digest)]))
+        return SigmaDetection(detection_items=fields, item_linking=detection_item.value_linking) if fields else None
+
+
+def windows_pipeline() -> ProcessingPipeline:
+    hash_items = [
+        ProcessingItem(
+            transformation=_WindowsHashes(prefix),
+            rule_conditions=[LogsourceCondition(product="windows", category=category)],
+            field_name_conditions=[IncludeFieldCondition(fields=["Hashes", "Hash"])],
+        )
+        for category, prefix in [("process_creation", "process.hash"), ("image_load", "file.hash")]
+    ]
+    normalized_fields = [
+        "process.hash.md5",
+        "process.hash.sha1",
+        "process.hash.sha256",
+        "file.hash.md5",
+        "file.hash.sha1",
+        "file.hash.sha256",
+        "dns.answers.data",
+    ]
+    return (
+        ProcessingPipeline(
+            items=[
+                *hash_items,
+                ProcessingItem(
+                    rule_conditions=[LogsourceCondition(product="windows", category="dns_query")],
+                    detection_item_conditions=[
+                        MatchStringCondition(cond="all", pattern=r"^\*(?:[0-9]{1,3}\.){3}[0-9]{1,3}\*\Z")
+                    ],
+                    transformation=FieldMappingTransformation({"QueryResults": "dns.answers.data"}),
+                ),
+                ProcessingItem(
+                    rule_conditions=[RuleContainsFieldCondition(field) for field in normalized_fields],
+                    rule_condition_linking=any,
+                    transformation=AddConditionTransformation({"host.os.type": "windows"}),
+                ),
+            ]
+        )
+        + ecs_windows()
+    )
+
+
+def audit_datasets(category: str | None, product: str | None, service: str | None) -> tuple[str, ...]:
+    """Resolve known integration streams, preserving native mappings for other sources."""
+    if category not in ("cloud_audit", "identity_audit"):
+        return ()
+    datasets = {
+        "aws": ["aws.cloudtrail"],
+        "azure": ["azure.auditlogs"] if category == "identity_audit" else ["azure.auditlogs", "azure.activitylogs"],
+        "m365": ["o365.audit"],
+    }
+    if category == "identity_audit":
+        del datasets["aws"]
+    if product:
+        aliases = {"office365": "m365", "o365": "m365", "azuread": "azure", "entra": "azure"}
+        supported = datasets.get(aliases.get(product, product), [])
+    else:
+        supported = [name for group in datasets.values() for name in group]
+    if service:
+        supported = [name for name in supported if service in (name, name.split(".")[-1])]
+    return tuple(supported)
+
+
+def audit_pipeline(category: str, supported: tuple[str, ...]) -> ProcessingPipeline:
+    mapping = {"eventName": "event.action"}
+    if category == "cloud_audit":
+        mapping.update({"eventSource": "event.provider", "userAgent": "user_agent.original"})
+    return ProcessingPipeline(
+        items=[
+            ProcessingItem(transformation=FieldMappingTransformation(mapping)),
+            ProcessingItem(transformation=AddConditionTransformation({"event.dataset": list(supported)})),
+        ]
+    )
