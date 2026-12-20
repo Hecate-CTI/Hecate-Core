@@ -50,3 +50,12 @@ def test_saved_evidence_agrees_across_views(tmp_path, rows, status, execution, c
     console = Console(record=True, width=120)
     console.print(_hunts_table(tmp_path, HuntsMetrics(total_hunts=1)))
     assert status in console.export_text()
+
+
+def test_missing_fields_preserves_partial_hits_and_distinguishes_missing_index():
+    rows = [{"outcome": "hit", "hits": 2}, {"outcome": "error", "coverage": "missing_fields"}]
+    fm = {"lab_probe": "hit", "lab_probe_provider": "elastic", "lab_probe_results": rows}
+    report = probe_from_frontmatter(fm)
+    assert (report["status"], report["coverage"], report["total_hits"]) == ("incomplete", "missing_fields", 2)
+    rows.append({"outcome": "error", "coverage": "missing_source"})
+    assert probe_from_frontmatter(fm)["coverage"] == "missing_source"

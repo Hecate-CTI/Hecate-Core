@@ -17,7 +17,7 @@ def summarize_probe(probe: dict) -> dict:
     status = str(report.get("status") or "skipped")
     total = _count(report.get("total_hits"))
     rows = report.get("results")
-    missing_source = False
+    gaps = set()
     successful = 0
     if isinstance(rows, list) and rows:
         outcomes = [row.get("outcome") if isinstance(row, dict) else None for row in rows]
@@ -25,7 +25,11 @@ def summarize_probe(probe: dict) -> dict:
         skipped = outcomes.count("skipped")
         errors = len(rows) - successful - skipped
         total = sum(_count(row.get("hits")) for row in rows if isinstance(row, dict))
-        missing_source = any(isinstance(row, dict) and row.get("coverage") == "missing_source" for row in rows)
+        gaps = {
+            row["coverage"]
+            for row in rows
+            if isinstance(row, dict) and row.get("coverage") in ("missing_source", "missing_fields")
+        }
         if skipped == len(rows):
             status = "skipped"
         elif not successful:
@@ -51,6 +55,10 @@ def summarize_probe(probe: dict) -> dict:
         "skipped": "not_run",
     }.get(status, "unknown")
     coverage = "observed_matches" if total and report.get("provider") not in ("mock", "", None) else "unknown"
+    if "missing_source" in gaps:
+        coverage = "missing_source"
+    elif "missing_fields" in gaps:
+        coverage = "missing_fields"
     finding = "unknown"
     if total:
         finding = "matches"
@@ -62,7 +70,7 @@ def summarize_probe(probe: dict) -> dict:
         status=status,
         total_hits=total,
         execution=execution,
-        coverage="missing_source" if missing_source else coverage,
+        coverage=coverage,
         finding=finding,
     )
     return report

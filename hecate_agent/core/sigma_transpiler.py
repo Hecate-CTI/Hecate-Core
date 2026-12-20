@@ -868,6 +868,10 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_ELASTIC:
+            from hecate_agent.core.elastic_sigma_pipeline import audit_datasets, audit_pipeline, windows_pipeline
+
+            source = col.rules[0].logsource if col.rules else None
+            datasets = audit_datasets(source.category, source.product, source.service) if source else ()
             _eql_category_map = {
                 "process_creation": "process",
                 "file_event": "file",
@@ -983,10 +987,18 @@ class SigmaTranspiler:
                         )
                     ),
                 )
-            else:
+            elif datasets and source and source.category:
+                category = source.category
                 es_backend = _get_or_create_backend(
-                    "elastic_windows",
-                    lambda: _ElasticTypedEqlBackend(processing_pipeline=ecs_windows()),
+                    f"elastic_audit:{category}:{','.join(datasets)}",
+                    lambda: _ElasticTypedEqlBackend(processing_pipeline=audit_pipeline(category, datasets)),
+                )
+            else:
+                is_windows = bool(source and source.product == "windows")
+                pipeline = windows_pipeline if is_windows else ecs_windows
+                es_backend = _get_or_create_backend(
+                    "elastic_windows" if is_windows else "elastic_default",
+                    lambda: _ElasticTypedEqlBackend(processing_pipeline=pipeline()),
                 )
             queries = es_backend.convert(col)
             if not queries:
