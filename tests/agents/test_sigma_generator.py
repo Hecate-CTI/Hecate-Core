@@ -1609,6 +1609,10 @@ def test_an_unauthenticated_claim_needs_a_field_that_records_authentication():
     assert _unobservable_auth_claim_problem(detection, "Node-RED flow deployment via the admin API") is None
     with_user = {"selection": {"cs-uri-stem": "/flows", "cs-username": "-"}, "condition": "selection"}
     assert _unobservable_auth_claim_problem(with_user, "Unauthenticated flow deployment") is None
+    with_status_only = {"selection": {"cs-uri-stem": "/vpn/", "sc-status": [500, 503]}, "condition": "selection"}
+    assert "records authentication" in (
+        _unobservable_auth_claim_problem(with_status_only, "Unauthenticated HTTP requests to NetScaler") or ""
+    )
 
 
 def test_an_outbound_connection_to_the_targets_listening_port_is_rejected():

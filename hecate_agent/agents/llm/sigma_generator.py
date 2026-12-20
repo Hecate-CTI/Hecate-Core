@@ -165,7 +165,7 @@ _AUTH_CLAIM_RE = re.compile(
     r"(?i)\bunauthenticated\b|\bwithout (?:auth\w*|credentials)\b|\bno (?:auth\w*|credentials)\b|\bmissing auth\w*"
 )
 #: Fields that can show whether a request or session was authenticated.
-_AUTH_FIELD_RE = re.compile(r"(?i)auth|username|^user$|token|cookie|session|logon|credential|^sc-status$")
+_AUTH_FIELD_RE = re.compile(r"(?i)auth|username|^user$|token|cookie|session|logon|credential")
 
 
 def _unobservable_auth_claim_problem(detection: Dict[str, Any], description: str) -> Optional[str]:
@@ -1065,7 +1065,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                     description="Matches a connection accepted from an address the source published as the "
                     "origin of exploitation or scanning. Indicators the source marks historical are excluded.",
                     detection={
-                        "selection": {"SourceIp": inbound, "Initiated": "false"},
+                        "selection": {"SourceIp": inbound, "Initiated": False},
                         "condition": "selection",
                     },
                     falsepositives="Addresses reassigned since the report, or shared egress (VPN, carrier NAT)",
@@ -1164,9 +1164,21 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
     ) -> Tuple[Optional[SigmaRule], Optional[str]]:
         """Render and validate one deterministic rule: IOC sweeps and the source's own detection guidance."""
         detection, _ = repair_sigma_semantics(detection)
+        source_platforms = input_data.platforms
+        if rule_platform in ("linux", "unix", "windows") and "macos" not in {
+            p.strip().lower() for p in source_platforms
+        }:
+            source_platforms = ["linux" if rule_platform == "unix" else rule_platform]
+        logsource_block = self._logsource_block(category, source_platforms, rule_platform=rule_platform)
         # The same semantic gate as a model rule: a template change that put a
         # field in the wrong category would otherwise ship on every hunt.
-        problem = semantic_problem(detection, category, description)
+        problem = semantic_problem(
+            detection,
+            category,
+            description,
+            product=str(logsource_block.get("product") or ""),
+            title=title,
+        )
         if problem:
             return None, f"{category} ({label}): {problem}"
         doc_problem = documentation_ioc_block_reason(detection)
@@ -1180,25 +1192,19 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 " This hunt is scoped to appliances, which rarely run a host sensor: use this as a forensic "
                 "check on the device, or where file-integrity or EDR coverage exists for it."
             )
-        # Quoted command candidates carry source-derived OS scope, unlike a
-        # model's hint. Preserve the existing Linux-command fallback when feed
-        # metadata wrongly says Windows. Generic Unix paths must still respect
-        # an explicitly scoped macOS hunt.
-        source_platforms = input_data.platforms
-        if rule_platform in ("linux", "unix", "windows") and "macos" not in {
-            p.strip().lower() for p in source_platforms
-        }:
-            source_platforms = ["linux" if rule_platform == "unix" else rule_platform]
+        from hecate_agent.core.sigma_quality import filter_quality_references
+
+        cleaned_refs = filter_quality_references([*input_data.references, *(references or [])])
         document: Dict[str, Any] = {
             "title": title,
             "id": str(uuid.uuid4()),
             "status": "experimental",
             "description": preamble + description,
-            "references": list(dict.fromkeys([*input_data.references, *(references or [])])),
+            "references": cleaned_refs,
             "author": author,
             "date": date.today().isoformat(),
             "tags": [f"attack.{t.lower()}" for t in rule_techniques],
-            "logsource": self._logsource_block(category, source_platforms, rule_platform=rule_platform),
+            "logsource": logsource_block,
             "detection": detection,
             "falsepositives": [falsepositives],
             "level": level,
@@ -1383,6 +1389,23 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             algorithm, _, value = selector.partition("=")
             if value.lower() not in known_hashes:
                 hash_records.append({"value": value, "type": algorithm.lower(), "role": "unknown"})
+        rule_platform: Optional[str] = raw.get("logsource_product")
+        # POSIX paths are shared by Linux and macOS. They cannot select Linux
+        # when macOS is among the explicitly scoped operating systems.
+        if not rule_platform and "macos" not in {p.strip().lower() for p in input_data.platforms}:
+            for _, block in blocks(detection):
+                for k, v in block.items():
+                    if base_field(k).lower() in ("image", "parentimage", "commandline"):
+                        raw_vals = v if isinstance(v, list) else [v]
+                        if any(
+                            str(x).startswith("/") or any(u in str(x) for u in ("/bin/", "/usr/", "nsenter", "bpftool"))
+                            for x in raw_vals
+                        ):
+                            rule_platform = "linux"
+                            break
+                if rule_platform:
+                    break
+        logsource_block = self._logsource_block(category, input_data.platforms, rule_platform=rule_platform)
         # Each check sees a structurally valid rule; the first to object wins.
         checks = (
             lambda d: _placeholder_problem(d, input_data.indicators),
@@ -1422,6 +1445,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                     *(v for values in input_data.indicators.values() for v in values),
                     *(str(r.get("value", "")) for r in input_data.indicator_records),
                 ],
+                product=str(logsource_block.get("product") or ""),
+                title=title,
             ),
         )
         for check in checks:
@@ -1434,22 +1459,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             level = "medium"
 
         techniques = self._rule_techniques(raw, input_data, category)
-        rule_platform: Optional[str] = raw.get("logsource_product")
-        # POSIX paths are shared by Linux and macOS. They cannot select Linux
-        # when macOS is among the explicitly scoped operating systems.
-        if not rule_platform and "macos" not in {p.strip().lower() for p in input_data.platforms}:
-            for _, block in blocks(detection):
-                for k, v in block.items():
-                    if base_field(k).lower() in ("image", "parentimage", "commandline"):
-                        raw_vals = v if isinstance(v, list) else [v]
-                        if any(
-                            str(x).startswith("/") or any(u in str(x) for u in ("/bin/", "/usr/", "nsenter", "bpftool"))
-                            for x in raw_vals
-                        ):
-                            rule_platform = "linux"
-                            break
-                if rule_platform:
-                    break
+        from hecate_agent.core.sigma_quality import filter_quality_references
 
         document: Dict[str, Any] = {
             "title": title[:120],
@@ -1457,11 +1467,11 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             "status": "experimental",
             "description": str(raw.get("description", "")).strip()
             or f"Auto-drafted for hunt {input_data.hunt_id or '(unassigned)'}.",
-            "references": list(input_data.references),
+            "references": filter_quality_references(input_data.references),
             "author": "hecate (auto-generated draft - requires analyst review)",
             "date": date.today().isoformat(),
             "tags": [f"attack.{t.lower()}" for t in techniques],
-            "logsource": self._logsource_block(category, input_data.platforms, rule_platform=rule_platform),
+            "logsource": logsource_block,
             "detection": detection,
             "falsepositives": self._falsepositives(raw),
             "level": level,

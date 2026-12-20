@@ -229,7 +229,7 @@ def test_attack_sources_get_inbound_rules_not_the_outbound_sweep() -> None:
     assert web["logsource"] == {"category": "webserver"}
     assert web["detection"]["selection"] == {"c-ip": ["45.153.212.101"]}
     accepted = rules["Inbound connection from an address the source names as an attack source"]
-    assert accepted["detection"]["selection"] == {"SourceIp": ["45.153.212.101"], "Initiated": "false"}
+    assert accepted["detection"]["selection"] == {"SourceIp": ["45.153.212.101"], "Initiated": False}
     outbound = rules["Connection to an address or host named in the source intelligence"]
     assert "45.153.212.101" not in str(outbound["detection"])
     assert "209.141.43.95" in str(outbound["detection"])

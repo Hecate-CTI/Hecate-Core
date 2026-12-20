@@ -305,6 +305,7 @@ def _complete_indicator_lists(detection: Dict[str, Any], supplied: Dict[str, Lis
 
 _IP_FIELDS = frozenset({"ipaddress", "destinationip", "sourceip", "srcip", "dstip", "clientip", "serverip"})
 _PORT_FIELDS = frozenset({"destinationport", "sourceport", "srcport", "dstport"})
+_BOOLEAN_FIELDS = frozenset({"initiated", "signed", "privileged", "signaturevalid"})
 _FILENAME_FIELDS = frozenset({"targetfilename", "image", "parentimage", "imageloaded", "originalfilename"})
 _SWITCH_RE = re.compile(r"(?:^|\s)(?:--?[A-Za-z][\w-]*|/[A-Za-z]{1,3})(?=\s|$)")
 _POSIX_SHORT_BINARIES = frozenset({
@@ -364,6 +365,13 @@ def _field_type_problem(detection: Dict[str, Any]) -> Optional[str]:
                     )
                 if base in _PORT_FIELDS and not text.strip().lstrip("-").isdigit():
                     return f"{field_name} holds a port number, but the detection matches on {text!r}"
+                if base in _BOOLEAN_FIELDS and not modifiers and isinstance(value, str):
+                    lowered_bool = value.strip().lower()
+                    if lowered_bool in ("true", "false"):
+                        return (
+                            f"{field_name} is a boolean field, but the detection matches on the string {value!r}; "
+                            f"use YAML boolean {lowered_bool} instead"
+                        )
                 if base in _FILENAME_FIELDS and _SWITCH_RE.search(text):
                     stripped = text.strip()
                     is_posix_path = (
@@ -792,6 +800,83 @@ def _blocks_of(detection: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
             if isinstance(item, dict):
                 out.append((str(name), item))
     return out
+
+
+_GENERIC_NET_CLIENT_RE = re.compile(r"(?i)(?:^|[\\/])(?:curl|wget|fetch)(?:\.exe)?$")
+_WEB_WORKER_IMAGE_RE = re.compile(r"(?i)(?:^|[\\/])(?:php-fpm|php-cgi|apache2?|httpd|nginx)(?:\.exe)?$")
+_PRIVATE_NET_MARKERS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
+
+
+def _duplicate_detection_value_problem(
+    detection: Dict[str, Any], *, case_insensitive: bool = False
+) -> Optional[str]:
+    """Reject duplicate scalar entries in a detection field's value list."""
+    for block_name, block in _blocks_of(detection):
+        for field_name, raw_value in block.items():
+            if not isinstance(raw_value, list):
+                continue
+            mods = {p.strip().lower() for p in str(field_name).split("|")[1:]}
+            fold_case = case_insensitive and "cased" not in mods
+            seen: Set[Any] = set()
+            for item in raw_value:
+                if isinstance(item, (dict, list)):
+                    continue
+                if isinstance(item, str):
+                    key: Any = ("str", item.lower() if fold_case else item)
+                elif isinstance(item, bool):
+                    key = ("bool", item)
+                elif item is None:
+                    key = ("none", None)
+                else:
+                    key = ("val", item)
+                if key in seen:
+                    qualifier = "case-insensitive duplicate" if fold_case else "duplicate"
+                    return f"{block_name}.{field_name} contains {qualifier} value {item!r}"
+                seen.add(key)
+    return None
+
+
+def _broad_high_severity_problem(detection: Dict[str, Any], category: str, level: str) -> Optional[str]:
+    """Warn on high/critical network_connection rules that match generic clients or web workers too broadly."""
+    if category != "network_connection" or str(level or "").strip().lower() not in {"high", "critical"}:
+        return None
+    negated = _negated_blocks(detection, str(detection.get("condition", "")))
+    has_private_filter = any(
+        any(marker in str(val) for marker in _PRIVATE_NET_MARKERS)
+        for name, block in _blocks_of(detection)
+        if name in negated
+        for val in _detection_values({name: block})
+    )
+    pos_fields: Set[str] = set()
+    images: List[str] = []
+    for name, block in _blocks_of(detection):
+        if name in negated:
+            continue
+        for field_name, raw_value in block.items():
+            base = str(field_name).split("|")[0].strip().lower()
+            pos_fields.add(base)
+            if base == "image":
+                vals = raw_value if isinstance(raw_value, list) else [raw_value]
+                images.extend(str(v).strip().strip("*") for v in vals)
+    has_dest_indicator = bool(pos_fields & {"destinationip", "destinationhostname"})
+    has_dest_port = "destinationport" in pos_fields
+    has_parent = bool(pos_fields & {"parentimage", "parentcommandline"})
+    if not has_private_filter and not has_dest_indicator and not has_parent:
+        generic = next((img for img in images if _GENERIC_NET_CLIENT_RE.search(img)), None)
+        if generic:
+            return (
+                f"high/critical network_connection rule matches generic client {generic!r} without an RFC1918 "
+                "exclusion, destination indicator, or parent-process scope; lower level to medium or narrow it"
+            )
+    if not has_dest_indicator and not has_dest_port and not has_parent:
+        worker = next((img for img in images if _WEB_WORKER_IMAGE_RE.search(img)), None)
+        if worker:
+            return (
+                f"high/critical network_connection rule matches web worker {worker!r} without a destination "
+                "indicator, port, or parent-process scope; routine outbound traffic will fire, so lower level "
+                "to medium or narrow the rule"
+            )
+    return None
 
 
 def _placeholder_problem(detection: Dict[str, Any], supplied: Dict[str, List[str]]) -> Optional[str]:
