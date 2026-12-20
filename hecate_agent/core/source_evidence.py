@@ -632,12 +632,12 @@ _HASH_ROLE_WORDS = (
 
 def _valid_value(kind: str, value: str) -> bool:
     """The value has the shape its kind requires: an AES key is not an MD5."""
+    import ipaddress
+
     text = value.strip().lower()
     if kind in _HASH_LENGTHS:
         return len(text) == _HASH_LENGTHS[kind] and bool(_HEX.match(text))
     if kind == "ipv4":
-        import ipaddress
-
         host, _ = split_host_port(text)
         try:
             return ipaddress.ip_address(host).version == 4
@@ -647,7 +647,22 @@ def _valid_value(kind: str, value: str) -> bool:
         return bool(_DOMAIN.match(text.rstrip(".")))
     if kind == "url":
         # "http://<c2-host>:10000/ping?h=<hostname>" is the report's template, not a URL.
-        return "/" in text and ("." in text or ":" in text) and not _TEMPLATE_HOST.search(text)
+        # Repo slugs like "Mir2k/Huihui-Qwen3.5-9B-abliterated-GGUF" have "/" and "." (in
+        # "3.5"), not a real URL host; require a domain or IP before the first "/".
+        if "/" not in text or _TEMPLATE_HOST.search(text):
+            return False
+        try:
+            parsed = urlsplit(text if "://" in text else f"http://{text}")
+            host = (parsed.hostname or "").rstrip(".")
+        except ValueError:
+            return False
+        if not host:
+            return False
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            return bool(_DOMAIN.match(host))
     return True
 
 
