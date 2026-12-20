@@ -641,7 +641,7 @@ def synthesize_atomic_telemetry(
                 "DestinationHostname": "example.com",
                 "DestinationPort": 80,
                 "Image": "powershell.exe",
-                "Initiated": "true",
+                "Initiated": True,
             },
         )
     elif tid == "T1543.003":

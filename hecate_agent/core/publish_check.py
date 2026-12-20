@@ -67,6 +67,11 @@ _INCOMPLETE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         re.compile(r"\[Human to draft based on Observe", re.IGNORECASE),
         "Hunting queries were never generated",
     ),
+    (
+        "incomplete_placeholder",
+        re.compile(r"\bAutomated Hunt Draft\b", re.IGNORECASE),
+        "Hunt title is still 'Automated Hunt Draft'",
+    ),
 )
 
 
@@ -173,6 +178,8 @@ def _check_rule(name: str, raw: str) -> list[Finding]:
 
     from hecate_agent.agents.llm.sigma.validators import (
         _breadth_problem,
+        _broad_high_severity_problem,
+        _duplicate_detection_value_problem,
         _field_type_problem,
         _impossible_modifier_problem,
         _library_as_process_problem,
@@ -191,22 +198,37 @@ def _check_rule(name: str, raw: str) -> list[Finding]:
     if not _is_sigma(doc):
         return []
     detection = doc["detection"]
-    category = str((doc.get("logsource") or {}).get("category") or "")
-    description = " ".join(str(doc.get(key) or "") for key in ("title", "description"))
+    logsource = doc.get("logsource") or {}
+    category = str(logsource.get("category") or "")
+    product = str(logsource.get("product") or "")
+    title = str(doc.get("title") or "")
+    raw_description = str(doc.get("description") or "")
+    description = " ".join(part for part in (title, raw_description) if part)
+    level = str(doc.get("level") or "").strip().lower()
     findings: list[Finding] = []
 
     def add(check: str, severity: str, message: str | None) -> None:
         if message:
             findings.append(Finding(check, severity, message[:400], target))
 
-    add("semantics", "block", semantic_problem(detection, category, description))
+    add(
+        "semantics",
+        "block",
+        semantic_problem(detection, category, description, product=product, title=title),
+    )
     add("auth_claim", "block", _unobservable_auth_claim_problem(detection, description))
     add("field_type", "block", _field_type_problem(detection))
+    exact_dup = _duplicate_detection_value_problem(detection)
+    if exact_dup:
+        add("duplicate_values", "block", exact_dup)
+    else:
+        add("duplicate_values", "review", _duplicate_detection_value_problem(detection, case_insensitive=True))
     add("modifier", "block", _modifier_in_value_problem(detection))
     add("modifier", "block", _impossible_modifier_problem(detection))
     add("library_as_process", "block", _library_as_process_problem(detection, category))
     add("breadth", "review", _breadth_problem(detection))
     add("breadth", "review", _or_branch_breadth_problem(detection))
+    add("breadth", "review", _broad_high_severity_problem(detection, category, level))
     add("pysigma", "block", _pysigma_problem(raw))
     try:
         from hecate_agent.core.sigma_transpiler import PYSIGMA_AVAILABLE, SigmaTranspiler
@@ -227,8 +249,9 @@ def _check_rule(name: str, raw: str) -> list[Finding]:
 
     reason = review_block_reason(doc, filename=target)
     if reason:
-        # Echo/docnet quality blocks and hecate_review reject/revise share this path.
-        check = "rule_quality" if "hunt-worthy" in reason or "documentation/example" in reason else "rule_review_rejected"
+        # Quality blocks (echo, docnet, draft title, bad reference) and hecate_review reject/revise share this path.
+        quality_markers = ("hunt-worthy", "documentation/example", "Placeholder draft title", "reference URL")
+        check = "rule_quality" if any(marker in reason for marker in quality_markers) else "rule_review_rejected"
         prefix = "" if check == "rule_quality" else "Rule was rejected during review: "
         add(check, "block", f"{prefix}{reason}")
     if _SECRET_RE.search(raw):

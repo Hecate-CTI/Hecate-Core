@@ -107,12 +107,51 @@ _SINGLE_VALUED = frozenset(
 _SCALAR_FIELDS = _SINGLE_VALUED | frozenset({"ipaddress", "sourcehostname", "sourceport", "user", "username", "computername"})
 
 
+_BOOLEAN_FIELDS = frozenset({"initiated", "signed", "privileged", "signaturevalid"})
+
+
+def _normalize_scalar_value(value: Any, is_bool_field: bool) -> Tuple[Any, bool]:
+    """Normalize string booleans ('true'/'false') on known boolean Sigma fields."""
+    if is_bool_field and isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered == "true":
+            return True, True
+        if lowered == "false":
+            return False, True
+    return value, False
+
+
+def _dedupe_scalar_list(values: List[Any], *, case_sensitive: bool = False) -> Tuple[List[Any], List[Any]]:
+    """Deduplicate scalar entries in a detection list, preserving order."""
+    seen: set[Any] = set()
+    deduped: List[Any] = []
+    removed: List[Any] = []
+    for item in values:
+        if isinstance(item, (dict, list)):
+            deduped.append(item)
+            continue
+        if isinstance(item, str):
+            key: Any = ("str", item if case_sensitive else item.lower())
+        elif isinstance(item, bool):
+            key = ("bool", item)
+        elif item is None:
+            key = ("none", None)
+        else:
+            key = ("val", item)
+        if key in seen:
+            removed.append(item)
+            continue
+        seen.add(key)
+        deduped.append(item)
+    return deduped, removed
+
+
 def repair_sigma_semantics(detection: Any) -> Tuple[Dict[str, Any], List[str]]:
     """Self-healing rewriter for Sigma detection blocks.
 
-    Auto-repairs mathematically impossible modifier combinations, such as '|all'
-    on single-valued scalar fields (e.g. DestinationIp|all, Image|all, CommandLine|all
-    without substring modifiers). Strips '|all' to restore standard Sigma OR-list matching.
+    Auto-repairs mathematically impossible modifier combinations (such as '|all'
+    on single-valued scalar fields), string booleans on boolean Sigma fields
+    (such as ``Initiated: 'true'``), and duplicate scalar entries in lists.
 
     Returns:
         (repaired_detection_dict, list_of_repair_descriptions)
@@ -122,10 +161,10 @@ def repair_sigma_semantics(detection: Any) -> Tuple[Dict[str, Any], List[str]]:
 
     repairs: List[str] = []
 
-    def _repair_block(block: Dict[str, Any]) -> Dict[str, Any]:
+    def _repair_block(block: Dict[Any, Any]) -> Dict[Any, Any]:
         new_block: Dict[str, Any] = {}
         for key, val in block.items():
-            if not isinstance(key, str) or "|" not in key:
+            if not isinstance(key, str):
                 new_block[key] = val
                 continue
 
@@ -133,6 +172,25 @@ def repair_sigma_semantics(detection: Any) -> Tuple[Dict[str, Any], List[str]]:
             base = parts[0]
             base_lower = base.lower()
             modifiers = [m.lower() for m in parts[1:]]
+            is_bool_field = base_lower in _BOOLEAN_FIELDS and not modifiers
+
+            if isinstance(val, list):
+                normalized_list: List[Any] = []
+                bool_fixed = False
+                for item in val:
+                    norm_item, changed = _normalize_scalar_value(item, is_bool_field)
+                    normalized_list.append(norm_item)
+                    bool_fixed = bool_fixed or changed
+                if bool_fixed:
+                    repairs.append(f"Normalized string boolean values on '{key}' to YAML booleans")
+                val, removed = _dedupe_scalar_list(normalized_list, case_sensitive="cased" in modifiers)
+                if removed:
+                    repairs.append(f"Removed duplicate values {removed!r} from '{key}'")
+            else:
+                norm_val, changed = _normalize_scalar_value(val, is_bool_field)
+                if changed:
+                    repairs.append(f"Normalized string boolean {val!r} on '{key}' -> {norm_val!r}")
+                    val = norm_val
 
             if "all" in modifiers:
                 has_sub = any(m in ("contains", "startswith", "endswith", "re") for m in modifiers)
@@ -146,7 +204,11 @@ def repair_sigma_semantics(detection: Any) -> Tuple[Dict[str, Any], List[str]]:
                     repairs.append(f"Stripped impossible '|all' modifier from '{key}' -> '{new_key}' on scalar field {base!r}")
                     if new_key in new_block:
                         existing = new_block[new_key]
-                        combined = _values(existing) + [v for v in _values(val) if v not in _values(existing)]
+                        combined, _ = _dedupe_scalar_list(
+                            (existing if isinstance(existing, list) else [existing])
+                            + (val if isinstance(val, list) else [val]),
+                            case_sensitive="cased" in modifiers,
+                        )
                         new_block[new_key] = combined
                     else:
                         new_block[new_key] = val
@@ -902,8 +964,85 @@ def markdown_or_url_in_command_line(detection: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+_WINDOWS_ONLY_TOOLS_RE = re.compile(
+    r"(?i)(?<!\w)(?:powershell(?:\.exe)?|cmd\.exe|mshta(?:\.exe)?|wscript(?:\.exe)?|"
+    r"cscript(?:\.exe)?|rundll32(?:\.exe)?|regsvr32(?:\.exe)?|certutil(?:\.exe)?|"
+    r"bitsadmin(?:\.exe)?|wmic(?:\.exe)?|schtasks(?:\.exe)?)(?!\w)"
+)
+_MACOS_ONLY_TOOLS_RE = re.compile(
+    r"(?i)(?<!\w)(?:osascript|launchctl|plutil|securityd|pbpaste)(?!\w)"
+)
+_NEGATED_TOOL_PREFIX_RE = re.compile(
+    r"(?i)(?:\bunlike|\bnot|\binstead of|\brather than|\bwithout|\bequivalent of|\bvs\.?|\bversus|\bno)\s+(?:\w+\s+)?$"
+)
+_DELETION_CLAIM_RE = re.compile(r"(?i)\bdelet(?:e|ed|es|ing|ion)\b")
+_AFFIRMATIVE_DELETE_DESC_RE = re.compile(r"(?i)\bdetects?\b[^.]{0,60}\bdelet(?:e|ed|es|ing|ion)\b")
+_FILE_ACTION_FIELD_RE = re.compile(r"(?i)action|eventtype|operation|eventid|event_id")
+
+
+def cross_os_description_mismatch(detection: Dict[str, Any], product: str, description: str) -> Optional[str]:
+    """Reject a rule whose prose names OS-exclusive interpreters that contradict logsource.product."""
+    prod = (product or "").strip().lower()
+    if prod in {"macos", "darwin", "linux", "freebsd"}:
+        pattern = _WINDOWS_ONLY_TOOLS_RE
+        label = "Windows"
+    elif prod == "windows":
+        pattern = _MACOS_ONLY_TOOLS_RE
+        label = "macOS"
+    else:
+        return None
+    det_text = " ".join(
+        v.lower() for _, block in blocks(detection) for raw in block.values() for v in _values(raw)
+    )
+    for match in pattern.finditer(description or ""):
+        prefix = (description or "")[max(0, match.start() - 40) : match.start()]
+        if _NEGATED_TOOL_PREFIX_RE.search(prefix):
+            continue
+        tool = match.group(0)
+        tool_stem = tool.lower().removesuffix(".exe")
+        if tool.lower() in det_text or tool_stem in det_text:
+            continue
+        return (
+            f"the title or description mentions {label}-only tool {tool!r}, "
+            f"which contradicts logsource.product={prod!r} and is absent from detection"
+        )
+    return None
+
+
+def file_event_deletion_mismatch(
+    detection: Dict[str, Any], category: str, description: str, title: str = ""
+) -> Optional[str]:
+    """Reject a file_event rule claiming deletion when no field distinguishes delete from create/modify."""
+    if category != "file_event":
+        return None
+    fields = {base_field(key) for _, block in blocks(detection) for key in block}
+    if any(_FILE_ACTION_FIELD_RE.search(f) for f in fields):
+        return None
+    title_claim = bool(title and _DELETION_CLAIM_RE.search(title) and not re.search(r"(?i)\bnon-?delet", title))
+    desc_claim = False
+    if description:
+        for sentence in re.split(r"(?<=[.!?])\s+", description):
+            if re.search(r"(?i)\b(?:does not|doesn't|cannot|can't)\s+distinguish\b", sentence):
+                continue
+            if _AFFIRMATIVE_DELETE_DESC_RE.search(sentence):
+                desc_claim = True
+                break
+    if title_claim or desc_claim:
+        return (
+            "the title or description claims file deletion, but Sigma file_event does not distinguish "
+            "deletion from creation or modification; rename to file touch/access or use file_delete telemetry"
+        )
+    return None
+
+
 def semantic_problem(
-    detection: Dict[str, Any], category: str, description: str = "", named: Optional[List[str]] = None
+    detection: Dict[str, Any],
+    category: str,
+    description: str = "",
+    named: Optional[List[str]] = None,
+    *,
+    product: str = "",
+    title: str = "",
 ) -> Optional[str]:
     """The first semantic defect in a structurally valid rule, or None.
 
@@ -926,6 +1065,8 @@ def semantic_problem(
         lambda: number_as_path(detection),
         lambda: impossible_conjunction(detection),
         lambda: description_mismatch(detection, description),
+        lambda: cross_os_description_mismatch(detection, product, description),
+        lambda: file_event_deletion_mismatch(detection, category, description, title=title),
         lambda: installer_tampering_without_evidence(detection, category, description),
         lambda: shell_child_in_parent_fields(detection, category, description),
         lambda: filter_cancels_selection(detection),

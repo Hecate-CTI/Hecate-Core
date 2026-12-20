@@ -529,3 +529,134 @@ def test_webserver_and_proxy_http_request_headers_accepted() -> None:
     }
     problem = _problem("webserver", invalid_detection)
     assert problem and "CommandLine is not a webserver field" in problem
+
+
+def test_repair_sigma_semantics_dedupes_lists_and_normalizes_string_booleans() -> None:
+    from hecate_agent.core.sigma_semantics import repair_sigma_semantics
+
+    detection = {
+        "selection": {
+            "Image|endswith": ["\\python.exe", "\\python3.exe", "\\PYTHON.EXE", "\\python3.exe"],
+            "Initiated": "true",
+            "Signed": "False",
+            "Mixed": [True, 1, "a", "A"],
+        },
+        "condition": "selection",
+    }
+    repaired, repairs = repair_sigma_semantics(detection)
+    assert repaired["selection"]["Image|endswith"] == ["\\python.exe", "\\python3.exe"]
+    assert repaired["selection"]["Initiated"] is True
+    assert repaired["selection"]["Signed"] is False
+    assert repaired["selection"]["Mixed"] == [True, 1, "a"]
+    assert any("duplicate" in msg.lower() for msg in repairs)
+    assert any("boolean" in msg.lower() for msg in repairs)
+
+
+def test_cross_os_description_mismatch_catches_wrong_os_tools() -> None:
+    detection = {
+        "selection_parent": {"ParentImage|contains": "Google Chrome"},
+        "selection_child": {"Image|endswith": ["/sh", "/bash", "/osascript"]},
+        "condition": "selection_parent and selection_child",
+    }
+    problem = semantic_problem(
+        detection,
+        "process_creation",
+        "Detects Chrome spawning PowerShell, cmd.exe, mshta, wscript, or cscript.",
+        product="macos",
+    )
+    assert problem is not None and "Windows-only" in problem
+
+    # Clean macOS description passes.
+    assert (
+        semantic_problem(
+            detection,
+            "process_creation",
+            "Detects macOS Chrome spawning /sh, /bash, or /osascript.",
+            product="macos",
+        )
+        is None
+    )
+    # Negated cross-OS comparison is allowed.
+    assert (
+        semantic_problem(
+            detection,
+            "process_creation",
+            "Detects macOS Chrome spawning /sh rather than PowerShell.",
+            product="macos",
+        )
+        is None
+    )
+    # Windows rule mentioning macOS-only tools is rejected.
+    win_det = {
+        "selection": {"Image|endswith": "\\cmd.exe"},
+        "condition": "selection",
+    }
+    win_problem = semantic_problem(
+        win_det,
+        "process_creation",
+        "Detects persistence created via launchctl or osascript.",
+        product="windows",
+    )
+    assert win_problem is not None and "macOS-only" in win_problem
+
+
+def test_file_event_deletion_mismatch_rejects_unconstrained_delete_claims() -> None:
+    detection = {
+        "selection_target": {"TargetFilename|endswith": "/wp-config.php"},
+        "selection_proc": {"Image|endswith": "/php-fpm"},
+        "condition": "selection_target and selection_proc",
+    }
+    title_problem = semantic_problem(
+        detection,
+        "file_event",
+        "Detects events targeting wp-config.php.",
+        title="Web Server Process Deleting Critical WordPress Configuration File",
+    )
+    assert title_problem is not None and "file deletion" in title_problem
+
+    desc_problem = semantic_problem(
+        detection,
+        "file_event",
+        "Detects the deletion of critical WordPress configuration files.",
+        title="Web Server Process Targeting WordPress Config",
+    )
+    assert desc_problem is not None and "file deletion" in desc_problem
+
+    # Honest disclaimer passes.
+    assert (
+        semantic_problem(
+            detection,
+            "file_event",
+            "Detects file events involving wp-config.php. Sigma file_event does not distinguish deletion from creation or modification.",
+            title="Web Server Process Touching Critical WordPress Configuration File",
+        )
+        is None
+    )
+    # Explicit action/EventType field satisfies the claim (checked directly since Sigma file_event omits EventType).
+    from hecate_agent.core.sigma_semantics import file_event_deletion_mismatch
+
+    with_action = {
+        "selection": {"TargetFilename|endswith": "/wp-config.php", "EventType": "FileDelete"},
+        "condition": "selection",
+    }
+    assert (
+        file_event_deletion_mismatch(
+            with_action,
+            "file_event",
+            "Detects deletion of wp-config.php.",
+            title="Web Server Process Deleting WordPress Config",
+        )
+        is None
+    )
+
+
+def test_repair_sigma_semantics_respects_cased_modifier() -> None:
+    from hecate_agent.core.sigma_semantics import repair_sigma_semantics
+
+    detection = {
+        "selection": {"cs-uri-query|contains|cased": ["%3b", "%3B", "%3b"]},
+        "condition": "selection",
+    }
+    repaired, repairs = repair_sigma_semantics(detection)
+    assert repaired["selection"]["cs-uri-query|contains|cased"] == ["%3b", "%3B"]
+    assert repairs

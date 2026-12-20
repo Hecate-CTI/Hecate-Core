@@ -11,6 +11,7 @@ import ipaddress
 import re
 from collections.abc import Mapping
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 #: Auto-generated echo titles that paste source commands or PoC README procedures.
 #: Generic "named in the source intelligence" IOC sweeps are allowed when they
@@ -158,12 +159,70 @@ def documentation_ioc_block_reason(detection: Any) -> Optional[str]:
     return None
 
 
+_DRAFT_TITLE_RE = re.compile(r"(?i)(?:^draft\s*[-:]|\bautomated hunt draft\b)")
+_MEDIA_REF_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".bmp", ".ico")
+
+
+def placeholder_title_block_reason(title: str = "") -> Optional[str]:
+    """Reason to reject a placeholder draft Sigma rule title, or None if fine."""
+    cleaned = str(title or "").strip()
+    if cleaned and _DRAFT_TITLE_RE.search(cleaned):
+        return f"Placeholder draft title {cleaned!r} is not ready for publish; write a specific detection title"
+    return None
+
+
+def bad_reference_reason(url: str) -> Optional[str]:
+    """Return why a reference URL is unsuitable (image asset or bare homepage), or None."""
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        return "empty reference URL"
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return f"malformed reference URL {cleaned!r}"
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    if parsed.path.lower().endswith(_MEDIA_REF_EXTENSIONS):
+        return f"reference URL {cleaned!r} points to an image/media asset instead of an advisory or report"
+    if parsed.path in ("", "/") and not parsed.query and not parsed.fragment:
+        return f"reference URL {cleaned!r} is a bare homepage instead of a specific advisory or report"
+    return None
+
+
+def reference_quality_block_reason(references: Any) -> Optional[str]:
+    """Reject a Sigma rule whose references contain image URLs or bare homepages."""
+    if not isinstance(references, list):
+        return None
+    for ref in references:
+        reason = bad_reference_reason(str(ref))
+        if reason:
+            return reason
+    return None
+
+
+def filter_quality_references(references: Any) -> list[str]:
+    """Drop image/media and bare homepage URLs from feed-supplied references, preserving order."""
+    if not isinstance(references, (list, tuple)):
+        return []
+    kept: list[str] = []
+    for ref in dict.fromkeys(str(r).strip() for r in references if str(r).strip()):
+        if bad_reference_reason(ref) is None:
+            kept.append(ref)
+    return kept
+
+
 def quality_block_reason(document: Any, *, filename: str = "") -> Optional[str]:
     """Combined quality rejection for a parsed Sigma document."""
     if not isinstance(document, Mapping):
         return None
     title = str(document.get("title") or "")
+    draft = placeholder_title_block_reason(title)
+    if draft:
+        return draft
     echo = echo_rule_block_reason(title=title, filename=filename)
     if echo:
         return echo
+    bad_ref = reference_quality_block_reason(document.get("references"))
+    if bad_ref:
+        return bad_ref
     return documentation_ioc_block_reason(document.get("detection"))

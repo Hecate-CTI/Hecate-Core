@@ -180,3 +180,182 @@ Clean miss verified.
 """
     report = evaluate_hunt(hunt, [("powershell", _CLEAN)])
     assert report.verdict == "pass"
+
+
+def test_duplicate_values_and_string_boolean_block() -> None:
+    dup_rule = """
+title: Duplicate Child Executables
+description: Detects suspicious child processes.
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    ParentImage|endswith: '\\FortiVRS.exe'
+    Image|endswith:
+      - '\\python.exe'
+      - '\\python3.exe'
+      - '\\python.exe'
+  condition: selection
+"""
+    report = evaluate_hunt("", [("dup.yml", dup_rule)])
+    assert report.verdict == "block"
+    assert any(item.check == "duplicate_values" for item in report.blocking())
+
+    str_bool_rule = """
+title: WSL Container Outbound Connection
+description: Detects outbound connections from wslc.exe.
+logsource:
+  category: network_connection
+  product: windows
+detection:
+  selection:
+    Image|endswith: '\\wslc.exe'
+    Initiated: 'true'
+  condition: selection
+"""
+    report = evaluate_hunt("", [("bool.yml", str_bool_rule)])
+    assert report.verdict == "block"
+    assert any(item.check == "field_type" and "boolean" in item.message for item in report.blocking())
+
+    case_dup = dup_rule.replace("'\\python.exe'\n      - '\\python3.exe'\n      - '\\python.exe'", "'%3b'\n      - '%3B'")
+    r_case = evaluate_hunt("", [("casedup.yml", case_dup)])
+    assert r_case.verdict == "review"
+    assert any(item.check == "duplicate_values" and "case-insensitive" in item.message for item in r_case.findings)
+
+    cased = case_dup.replace("Image|endswith:", "Image|endswith|cased:")
+    assert evaluate_hunt("", [("cased.yml", cased)]).verdict == "pass"
+
+
+def test_sc_status_alone_does_not_satisfy_unauthenticated_claim() -> None:
+    rule = """
+title: Unauthenticated HTTP Requests to NetScaler Gateway
+description: Detects unauthenticated requests resulting in server errors.
+logsource:
+  category: webserver
+detection:
+  selection_uri:
+    cs-uri-stem|contains: /vpn/
+  selection_status:
+    sc-status:
+      - 500
+      - 503
+  condition: selection_uri and selection_status
+"""
+    report = evaluate_hunt("", [("netscaler.yml", rule)])
+    assert report.verdict == "block"
+    assert any(item.check == "auth_claim" for item in report.blocking())
+
+
+def test_bad_reference_draft_title_cross_os_and_file_delete_block() -> None:
+    bad_ref = """
+title: Browser Spawning Shell Utilities
+description: Detects macOS Chrome spawning shell utilities.
+references:
+  - https://unit42.paloaltonetworks.com/wp-content/uploads/2026/11/06_Malware_Category_1920x900-8.jpg
+logsource:
+  category: process_creation
+  product: macos
+detection:
+  selection:
+    ParentImage|contains: Google Chrome
+    Image|endswith: /sh
+  condition: selection
+"""
+    r_ref = evaluate_hunt("", [("ref.yml", bad_ref)])
+    assert r_ref.verdict == "block"
+    assert any(item.check == "rule_quality" and "image/media" in item.message for item in r_ref.blocking())
+
+    cross_os = """
+title: Browser Spawning Scripting Interpreter
+description: Detects Chrome spawning PowerShell or wscript as child processes.
+references:
+  - https://unit42.paloaltonetworks.com/falcon-c2-browser-compromise/
+logsource:
+  category: process_creation
+  product: macos
+detection:
+  selection:
+    ParentImage|contains: Google Chrome
+    Image|endswith: /sh
+  condition: selection
+"""
+    r_os = evaluate_hunt("", [("os.yml", cross_os)])
+    assert r_os.verdict == "block"
+    assert any(item.check == "semantics" and "Windows-only" in item.message for item in r_os.blocking())
+
+    file_del = """
+title: Web Server Process Deleting WordPress Config
+description: Detects deletion of wp-config.php.
+logsource:
+  category: file_event
+  product: linux
+detection:
+  selection:
+    Image|endswith: /php-fpm
+    TargetFilename|endswith: /wp-config.php
+  condition: selection
+"""
+    r_del = evaluate_hunt("", [("del.yml", file_del)])
+    assert r_del.verdict == "block"
+    assert any(item.check == "semantics" and "file deletion" in item.message for item in r_del.blocking())
+
+    draft_hunt = "# H-0048: DRAFT - Automated Hunt Draft\n## CHECK:\nDone.\n## KEEP:\nDone.\n"
+    r_draft = evaluate_hunt(draft_hunt, [])
+    assert r_draft.verdict == "block"
+    assert any("Automated Hunt Draft" in item.message for item in r_draft.blocking())
+
+
+def test_broad_high_severity_network_rules_warn_review_while_medium_passes() -> None:
+    broad_curl = """
+title: NetScaler Outbound Utility Connection
+description: Detects outbound connections from curl or fetch.
+logsource:
+  category: network_connection
+  product: freebsd
+detection:
+  selection_proc:
+    Image|endswith:
+      - /nsppe
+      - /curl
+      - /fetch
+    Initiated: true
+  selection_port:
+    DestinationPort:
+      - 80
+      - 443
+  condition: selection_proc and selection_port
+level: high
+"""
+    report = evaluate_hunt("", [("curl.yml", broad_curl)])
+    assert report.verdict == "review"
+    assert any(item.check == "breadth" and "generic client" in item.message for item in report.findings)
+
+    medium_curl = broad_curl.replace("level: high", "level: medium")
+    assert evaluate_hunt("", [("curl.yml", medium_curl)]).verdict == "pass"
+
+    broad_worker = """
+title: Outbound Connection From Web Server Worker
+description: Detects outbound traffic from web workers.
+logsource:
+  category: network_connection
+  product: linux
+detection:
+  selection_proc:
+    Image|contains:
+      - /php-fpm
+      - /wp-content/upgrade/
+    Initiated: true
+  filter_internal:
+    DestinationIp|cidr:
+      - 10.0.0.0/8
+      - 192.168.0.0/16
+  condition: selection_proc and not filter_internal
+level: high
+"""
+    report_w = evaluate_hunt("", [("worker.yml", broad_worker)])
+    assert report_w.verdict == "review"
+    assert any(item.check == "breadth" and "web worker" in item.message for item in report_w.findings)
+
+    medium_worker = broad_worker.replace("level: high", "level: medium")
+    assert evaluate_hunt("", [("worker.yml", medium_worker)]).verdict == "pass"
