@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import logging
+import re
 import stat
 import threading
 from collections import OrderedDict
@@ -166,6 +167,50 @@ def _is_hashes_only(detection: Any) -> bool:
     return saw_field
 
 
+_HEX_DIGEST_RE = re.compile(r"^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$", re.IGNORECASE)
+
+
+def _strip_hash_wildcards_item() -> Any:
+    """Strip stray leading/trailing wildcards left by pySigma 1.4 HashesFieldsDetectionItemTransformation."""
+    from sigma.processing.transformations.base import DetectionItemTransformation
+    from sigma.rule import SigmaDetection, SigmaDetectionItem
+    from sigma.types import SigmaString
+
+    class _StripHashWildcards(DetectionItemTransformation):
+        def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:
+            cleaned: List[Any] = []
+            changed = False
+            for val in detection_item.value:
+                core = str(val).strip("*")
+                if core != str(val) and _HEX_DIGEST_RE.match(core):
+                    cleaned.append(SigmaString(core))
+                    changed = True
+                else:
+                    cleaned.append(val)
+            if not changed:
+                return None
+            return SigmaDetection(
+                detection_items=[
+                    SigmaDetectionItem(
+                        field=detection_item.field,
+                        modifiers=[],
+                        value=cleaned,
+                        value_linking=detection_item.value_linking,
+                    )
+                ]
+            )
+
+    return ProcessingItem(
+        transformation=_StripHashWildcards(),
+        rule_conditions=[
+            LogsourceCondition(category="process_creation"),
+            LogsourceCondition(category="image_load"),
+        ],
+        rule_condition_linking=any,
+        field_name_conditions=[IncludeFieldCondition(fields=["MD5", "SHA1", "SHA256"])],
+    )
+
+
 def _elastic_hash_items() -> List[Any]:
     """Split Sigma ``Hashes`` values into typed ECS hash fields."""
     return [
@@ -183,6 +228,7 @@ def _elastic_hash_items() -> List[Any]:
             # unless scoped here.
             field_name_conditions=[IncludeFieldCondition(fields=["Hashes", "Hash"])],
         ),
+        _strip_hash_wildcards_item(),
         ProcessingItem(
             transformation=FieldMappingTransformation(
                 {
