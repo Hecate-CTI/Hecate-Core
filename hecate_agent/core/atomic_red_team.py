@@ -466,9 +466,19 @@ def load_custom_atomic_tests(
 
 
 _WINDOWS_INDICATORS = re.compile(
-    r"\.exe\b|\.dll\b|\.sys\b|powershell|cmd\.exe|c:\\|schtasks|wmic|systeminfo|ipconfig|net\s+use|net\s+user|rubeus|certutil|rundll32|reg\.exe|windows event id|sysmon event id",
+    r"\.exe\b|\.dll\b|\.sys\b|powershell|cmd\.exe|c:\\|schtasks|wmic|systeminfo|ipconfig|"
+    r"net\s+use|net\s+user|rubeus|certutil|rundll32|reg\.exe|invoke-restmethod|"
+    r"invoke-webrequest|set-mppreference|windows event id",
     re.IGNORECASE,
 )
+
+_LINUX_ONLY_INDICATORS = re.compile(
+    r"\bon linux\b|\blinux\b|\bauditd\b|/etc/cron\.d|/dev/shm|\bsysmon linux\b|\bsystemctl\b",
+    re.IGNORECASE,
+)
+
+_SYSMON_EVENT_ID_RE = re.compile(r"sysmon event id", re.IGNORECASE)
+_LINUX_TELEMETRY_CONTEXT_RE = re.compile(r"\b(linux|auditd)\b", re.IGNORECASE)
 
 
 def _is_test_compatible_with_platforms(test: Dict[str, str], platforms: Optional[List[str]]) -> bool:
@@ -476,13 +486,19 @@ def _is_test_compatible_with_platforms(test: Dict[str, str], platforms: Optional
         return True
     plats = [str(p).lower() for p in platforms]
     is_windows = any("win" in p for p in plats)
-    if is_windows:
-        return True
-    cmd = test.get("command", "")
-    name = test.get("name", "")
+    is_linux = any("linux" in p or "container" in p for p in plats)
+    is_macos = any("mac" in p or "darwin" in p for p in plats)
+    cmd_name = f"{test.get('command', '')} {test.get('name', '')}"
     telemetry = test.get("telemetry", "")
-    combined = f"{cmd} {name} {telemetry}"
-    return not bool(_WINDOWS_INDICATORS.search(combined))
+    if not is_windows:
+        if _WINDOWS_INDICATORS.search(cmd_name) or re.search(r"windows event id", telemetry, re.IGNORECASE):
+            return False
+        if _SYSMON_EVENT_ID_RE.search(telemetry) and not _LINUX_TELEMETRY_CONTEXT_RE.search(telemetry):
+            return False
+    if is_macos and not is_linux and not is_windows:
+        if _LINUX_ONLY_INDICATORS.search(f"{cmd_name} {telemetry}"):
+            return False
+    return True
 
 
 def get_atomic_tests(

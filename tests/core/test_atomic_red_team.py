@@ -35,6 +35,20 @@ class TestAtomicRedTeam:
     def test_get_atomic_tests_unmapped_technique(self):
         assert get_atomic_tests("T9999.001") == []
 
+    def test_linux_cron_test_is_not_filtered_by_sysmon_telemetry_text(self):
+        tests = get_atomic_tests("T1053.003", platforms=["Linux"])
+        assert len(tests) == 1
+        assert tests[0]["test_id"] == "ART T1053.003 #1"
+        assert "/etc/cron.d" in tests[0]["command"]
+
+    def test_macos_only_filters_out_linux_only_art_tests(self):
+        for tid in ("T1033", "T1053.003", "T1059.004", "T1059.006", "T1090", "T1095", "T1105"):
+            assert get_atomic_tests(tid, platforms=["macOS"]) == [], tid
+        assert [t["test_id"] for t in get_atomic_tests("T1190", platforms=["macOS"])] == ["ART T1190 #1"]
+
+    def test_windows_powershell_cmdlet_filtered_on_linux(self):
+        assert get_atomic_tests("T1071.001", platforms=["Linux"]) == []
+
     def test_an_unmapped_technique_is_named_not_given_a_placeholder_step(self):
         """H-0021 listed "# Execute controlled simulation of ..." as a test to run."""
         md = format_atomic_tests_markdown(["T9999.001"], platforms=["Containers", "Linux"])
