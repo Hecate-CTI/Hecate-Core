@@ -161,7 +161,7 @@ def repair_sigma_semantics(detection: Any) -> Tuple[Dict[str, Any], List[str]]:
 
     repairs: List[str] = []
 
-    def _repair_block(block: Dict[str, Any]) -> Dict[str, Any]:
+    def _repair_block(block: Dict[Any, Any]) -> Dict[Any, Any]:
         new_block: Dict[str, Any] = {}
         for key, val in block.items():
             if not isinstance(key, str):
