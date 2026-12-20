@@ -518,6 +518,25 @@ def test_reference_urls_and_domains_are_excluded_from_indicators() -> None:
     assert "reference/documentation URL" in problem
 
 
+def test_url_validator_rejects_repo_slugs_and_paths_but_accepts_real_urls() -> None:
+    for bad in (
+        "Mir2k/Huihui-Qwen3.5-9B-abliterated-GGUF",
+        "timdedid/qwen3.8-cyber-uncensored",
+        "/etc/cron.d/backdoor",
+        "http://<c2-host>:10000/ping?h=<hostname>",
+        "http://[broken/path",
+    ):
+        assert se._valid_value("url", bad) is False, bad
+    for good in (
+        "http://x.example/a.txt",
+        "https://evil.example:8443/stage",
+        "http://198.51.100.9:50813/MySQL_LOG.txt",
+        "http://[2001:db8::1]:8080/beacon",
+        "evil.example/payload.sh",
+    ):
+        assert se._valid_value("url", good) is True, good
+
+
 def test_assert_safe_fetch_url_rejects_private_and_metadata_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert se.is_safe_report_url("http://127.0.0.1/report") is False
     assert se.is_safe_report_url("http://169.254.169.254/latest/meta-data/") is False
