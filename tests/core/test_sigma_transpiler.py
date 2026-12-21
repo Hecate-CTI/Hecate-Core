@@ -910,3 +910,70 @@ detection:
 """
     out = SigmaTranspiler().transpile(rule, ["crowdstrike_cql"])
     assert r"/^a\/b$/" in (out["crowdstrike_cql"].query or "")
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+@pytest.mark.parametrize("cidrs", [["0.0.0.0/0"], ["::/0"], ["0.0.0.0/0", "::/0"]])
+def test_zero_prefix_means_an_address_not_a_wildcard(cidrs: list[str]) -> None:
+    import ipaddress
+    import re
+
+    import yaml
+
+    raw = yaml.safe_dump({
+        "title": "Egress to an address",
+        "logsource": {"category": "network_connection", "product": "linux"},
+        "detection": {
+            "proc": {"Initiated": True},
+            "valid": {"DestinationIp|cidr": cidrs},
+            "internal": {"DestinationIp|cidr": "10.0.0.0/8"},
+            "condition": "proc and valid and not internal",
+        },
+    })
+    rendered = SigmaTranspiler().transpile(raw, ["elastic_eql", "rapid7_leql", "splunk_spl"])
+    assert all(result.success for result in rendered.values())
+    eql = rendered["elastic_eql"].query or ""
+    for cidr in cidrs:
+        assert f'cidrMatch(destination.ip, "{cidr}")' in eql
+    spl = rendered["splunk_spl"].query or ""
+    leql = rendered["rapid7_leql"].query or ""
+    assert 'NOT (DestinationIp IN ("10.*"))' in spl or 'NOT DestinationIp IN ("10.*")' in spl
+    for query, extractor in [(spl, r'\| regex DestinationIp="([^"]+)"'), (leql, r'destination_address=/([^/]+)/i')]:
+        pattern = re.search(extractor, query)
+        assert pattern and pattern[1].startswith("^") and pattern[1].endswith("$")
+        for address in (
+            "198.51.100.13", "0.0.0.0", "255.255.255.255", "2001:db8::2", "::", "1::", "::1",
+            "::ffff:192.0.2.2", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:192.0.2.2", "1::5:6:192.0.2.2",
+            "1:2:3:4:5:6:7::", "", "300.1.1.1", "010.2.3.4", "192.0.2", "not-an-ip",
+            "2001:::2", "2001:db8::1::", "1:2:3:4:5:6:7:8::", "1:2:3:4:5:6:7", ":::",
+            "1.2.3.4:80", "2001:db8::/32", "::ffff:300.1.1.1", "1:2:3:4:5:6::1.2.3.4",
+        ):
+            try:
+                ip = ipaddress.ip_address(address)
+            except ValueError:
+                expected = False
+            else:
+                expected = any(ip in ipaddress.ip_network(cidr) for cidr in cidrs)
+            assert bool(re.search(pattern[1], address)) == expected, address
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+def test_linux_file_query_preserves_target_and_writer_basenames() -> None:
+    raw = """
+title: Written script
+logsource:
+  category: file_event
+  product: linux
+detection:
+  write:
+    TargetFilename|endswith: .sh
+    Image|endswith: /bash
+  condition: write
+"""
+    result = SigmaTranspiler().transpile(raw, ["sentinel_kql"])["sentinel_kql"]
+    assert result.success and result.query
+    assert result.query.startswith("DeviceFileEvents\n")
+    for prefix, alias in [("", "HecateTargetPath"), ("InitiatingProcess", "HecateWriterPath")]:
+        assert f'{prefix}FolderPath endswith_cs strcat("/", {prefix}FileName)' in result.query
+        assert f'strcat(trim_end("/+", {prefix}FolderPath), "/", {prefix}FileName)' in result.query
+        assert f"{alias} endswith " in result.query
