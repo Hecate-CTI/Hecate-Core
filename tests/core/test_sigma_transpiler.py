@@ -837,3 +837,76 @@ def test_elastic_audit_fields_keep_dataset_scope_and_conjunctions():
     assert 'event.action:"Consent to application"' in identity.query
     native = convert({"category": "cloud_audit", "product": "custom"}, {"custom.operation": "Find"})
     assert native.success and 'custom.operation:"Find"' in native.query and "event.dataset" not in native.query
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("^(.*; *)?SESSID=[^;]*%60.*$", "(.*; *)?SESSID=[^;]*%60.*"),
+        ("^[^;]*[$]$", "[^;]*[$]"),
+        (r"cost\$", r"cost\\$"),
+    ],
+)
+def test_elastic_full_field_regex_anchors(pattern: str, expected: str) -> None:
+    rule = f"""title: Cookie test
+logsource:
+  category: webserver
+detection:
+  selection:
+    cs-cookie|re: '{pattern}'
+  condition: selection
+"""
+    out = SigmaTranspiler().transpile(rule, ["elastic_eql", "splunk_spl"])
+    assert out["elastic_eql"].success
+    assert out["elastic_eql"].query == f'any where http.request.headers.cookie regex~ "{expected}"'
+    if pattern.startswith("^"):
+        assert pattern in (out["splunk_spl"].query or "")
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+def test_regex_delimiters_follow_target_literal_syntax() -> None:
+    rule = """title: Cookie path
+logsource:
+  category: webserver
+detection:
+  selection:
+    cs-cookie|re: '^SESSID=[^;]*[.][.][/].*$'
+  condition: selection
+"""
+    out = SigmaTranspiler().transpile(rule, ["elastic_eql", "crowdstrike_cql"])
+    assert out["crowdstrike_cql"].success
+    assert r"[\/]" in (out["crowdstrike_cql"].query or "")
+    assert 'regex~ "SESSID=[^;]*[.][.][/].*"' in (out["elastic_eql"].query or "")
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+def test_splunk_grouped_conjunction_inside_disjunction() -> None:
+    rule = """title: Grouping
+logsource:
+  category: process_creation
+  product: linux
+detection:
+  service:
+    Image: worker
+    ParentImage: daemon
+  other:
+    Image: helper
+  condition: service or other
+"""
+    result = SigmaTranspiler().transpile(rule, ["splunk_spl"])["splunk_spl"]
+    assert '(Image="worker" ParentImage="daemon") OR Image="helper"' in (result.query or "")
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+def test_cql_preserves_already_escaped_regex_slash() -> None:
+    rule = r"""title: Cookie path
+logsource:
+  category: webserver
+detection:
+  selection:
+    cs-cookie|re: '^a\/b$'
+  condition: selection
+"""
+    out = SigmaTranspiler().transpile(rule, ["crowdstrike_cql"])
+    assert r"/^a\/b$/" in (out["crowdstrike_cql"].query or "")

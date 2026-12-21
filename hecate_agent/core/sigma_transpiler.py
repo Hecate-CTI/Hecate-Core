@@ -845,6 +845,12 @@ class SigmaTranspiler:
                 class _CrowdStrikePrecedenceBackend(LogScaleBackend):  # type: ignore[misc, valid-type]
                     precedence = (ConditionNOT, ConditionAND, ConditionOR)
 
+                    # Delimiters in regex values must not end the CQL literal.
+                    def convert_value_re(self, value: Any, state: Any) -> str:
+                        pattern = cast(str, super().convert_value_re(value, state))
+                        # Preserve already escaped slashes and pairs of backslashes.
+                        return re.sub(r"(?<!\\)((?:\\\\)*)/", lambda m: m[1] + r"\/", pattern)
+
                 return _CrowdStrikePrecedenceBackend(processing_pipeline=build_crowdstrike_pipeline())
 
             cs_backend: Any = _get_or_create_backend(
@@ -892,11 +898,15 @@ class SigmaTranspiler:
 
         if target == self.TARGET_SPLUNK:
             def _create_splunk_backend() -> Any:
-                # pySigma's SplunkBackend declares OR tighter than AND, omitting
-                # parentheses for `(A OR B) AND C` and producing `A OR B C` which
-                # Splunk evaluates as `A OR (B AND C)`. Enforce SPL's true precedence.
+                # Group mixed Boolean operations explicitly in SPL base searches.
                 class _SplunkPrecedenceBackend(SplunkBackend):  # type: ignore[misc, valid-type]
                     precedence = (ConditionNOT, ConditionAND, ConditionOR)
+
+                    def compare_precedence(self, outer: Any, inner: Any) -> bool:
+                        if isinstance(outer, ConditionOR) and isinstance(inner, ConditionAND):
+                            return False
+                        return cast(bool, super().compare_precedence(outer, inner))
+
                     # pySigma's default emits literal DestinationIp="10.0.0.0/8",
                     # which never CIDR-matches in Splunk base search. Setting None
                     # expands CIDRs into valid wildcard prefix matches.
@@ -948,6 +958,20 @@ class SigmaTranspiler:
                         if ecs_cat:
                             return f"{ecs_cat} where {rendered[len('any where '):]}"
                     return rendered
+
+                # EQL uses quoted strings, not slash-delimited regexes.
+                re_escape = ('"',)
+
+                def convert_value_re(self, value: Any, state: Any) -> str:
+                    # Lucene matches the entire field. PCRE outer anchors would
+                    # otherwise be interpreted as literal characters in EQL.
+                    pattern = cast(str, super().convert_value_re(value, state))
+                    raw = str(value.regexp)
+                    if raw.startswith("^") and raw.endswith("$"):
+                        prefix = raw[:-1]
+                        if (len(prefix) - len(prefix.rstrip("\\"))) % 2 == 0:
+                            return pattern.removeprefix("^").removesuffix("$")
+                    return pattern
 
                 def convert_condition_field_eq_val_num(self, cond: Any, state: Any) -> str:
                     return f"{self.escape_and_quote_field(cond.field)}=={cond.value}"
