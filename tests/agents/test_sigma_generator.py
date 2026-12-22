@@ -1402,12 +1402,16 @@ def test_a_documentation_range_is_a_placeholder(value):
     assert reason is not None and "documentation" in reason
 
 
-def test_a_real_cidr_range_is_kept():
+def test_a_real_cidr_exclusion_requires_a_valid_destination():
     detection = {
         "selection": {"Image|endswith": "\\rundll32.exe"},
         "filter": {"DestinationIp|cidr": "10.0.0.0/8"},
         "condition": "selection and not filter",
     }
+    rule, reason = _agent()._build_rule(_rule(logsource_category="network_connection", detection=detection), _input())
+    assert rule is None and "DestinationIp" in reason
+    detection["address"] = {"DestinationIp|cidr": ["0.0.0.0/0", "::/0"]}
+    detection["condition"] = "selection and address and not filter"
     rule, reason = _agent()._build_rule(_rule(logsource_category="network_connection", detection=detection), _input())
     assert rule is not None, reason
 

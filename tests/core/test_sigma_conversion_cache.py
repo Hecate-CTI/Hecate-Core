@@ -149,3 +149,62 @@ def test_partial_artifact_write_keeps_already_returned_paths(tmp_path, monkeypat
     with pytest.raises(PermissionError):
         paths.extend(st.write_transpiled_queries(tmp_path / "rule.yml", results))
     assert paths == [tmp_path / "rule.spl"]
+
+
+def test_generated_revision_prunes_only_its_stale_formats(tmp_path):
+    path = tmp_path / "service.yml"
+    path.write_text("before\n")
+    path.with_suffix(".kql").write_text("stale\n")
+    untouched = tmp_path / "other.kql"
+    untouched.write_text("owned by another rule\n")
+    results = {
+        "splunk_spl": SimpleNamespace(success=True, query="new", file_extension=".spl"),
+        "sentinel_kql": SimpleNamespace(success=False, query=None, file_extension=".kql"),
+    }
+    assert st.write_generated_rule(path, "after\n", results) == [path, path.with_suffix(".spl")]
+    assert path.read_text() == "after\n"
+    assert path.with_suffix(".spl").read_text() == "new\n"
+    assert not path.with_suffix(".kql").exists()
+    assert untouched.read_text() == "owned by another rule\n"
+
+
+def test_generated_revision_failure_restores_previous_set(tmp_path, monkeypatch):
+    path = tmp_path / "service.yml"
+    path.write_text("prior\n")
+    path.with_suffix(".eql").write_text("old eql\n")
+    path.with_suffix(".spl").write_text("old spl\n")
+    previous = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    with pytest.raises(ValueError, match="No native query"):
+        st.write_generated_rule(path, "after", {})
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == previous
+
+    results = {
+        "splunk_spl": SimpleNamespace(success=True, query="new", file_extension=".spl"),
+        "sentinel_kql": SimpleNamespace(success=True, query="new", file_extension=".kql"),
+    }
+    with pytest.raises(ValueError, match="Incomplete conversion"):
+        st.write_generated_rule(path, "new YAML", results)
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == previous
+    results["elastic_eql"] = SimpleNamespace(success=False, query=None, file_extension=".eql")
+    write = st.atomic_write_text
+
+    def fail_yaml(destination, content, **kwargs):
+        if destination == path:
+            raise PermissionError("failed YAML write")
+        return write(destination, content, **kwargs)
+
+    monkeypatch.setattr(st, "atomic_write_text", fail_yaml)
+    with pytest.raises(PermissionError, match="failed YAML write"):
+        st.write_generated_rule(path, "new YAML\n", results)
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == previous
+
+
+def test_generated_revision_refuses_collisions_and_invalid_extensions(tmp_path):
+    path = tmp_path / "service.yml"
+    results = {"splunk_spl": SimpleNamespace(success=True, query="new", file_extension=".md")}
+    with pytest.raises(ValueError, match="extension"):
+        st.write_generated_rule(path, "new", results)
+    path.with_suffix(".yaml").write_text("other\n")
+    with pytest.raises(ValueError, match="same native filenames"):
+        st.write_generated_rule(path, "new", {})
+    assert not path.exists()

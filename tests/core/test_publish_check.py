@@ -354,8 +354,13 @@ detection:
 level: high
 """
     report_w = evaluate_hunt("", [("worker.yml", broad_worker)])
-    assert report_w.verdict == "review"
+    assert report_w.verdict == "block"
+    assert any("DestinationIp" in item.message for item in report_w.blocking())
     assert any(item.check == "breadth" and "web worker" in item.message for item in report_w.findings)
 
     medium_worker = broad_worker.replace("level: high", "level: medium")
-    assert evaluate_hunt("", [("worker.yml", medium_worker)]).verdict == "pass"
+    assert evaluate_hunt("", [("worker.yml", medium_worker)]).verdict == "block"
+    guarded = medium_worker.replace("condition: selection_proc and not filter_internal",
+                                     "address:\n    DestinationIp|cidr: ['0.0.0.0/0', '::/0']\n"
+                                     "  condition: selection_proc and address and not filter_internal")
+    assert evaluate_hunt("", [("worker.yml", guarded)]).verdict == "pass"

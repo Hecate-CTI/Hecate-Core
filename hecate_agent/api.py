@@ -229,15 +229,10 @@ def generate_sigma_with_metrics(
 
         for rule, filename in zip(output.rules, rule_filenames(output.rules)):
             path = target / filename
-            path.write_text(rule.rule_yaml, encoding="utf-8")
-            written_paths.append(path)
-            try:
-                trans_queries = transpile_sigma_rule(rule.rule_yaml)
-                from hecate_agent.core.sigma_transpiler import write_transpiled_queries
+            from hecate_agent.core.sigma_transpiler import write_generated_rule
 
-                written_paths.extend(write_transpiled_queries(path, trans_queries))
-            except Exception:
-                pass
+            trans_queries = transpile_sigma_rule(rule.rule_yaml)
+            written_paths.extend(write_generated_rule(path, rule.rule_yaml, trans_queries))
 
     success = result.success and result.data is not None
     metadata = dict(result.metadata)

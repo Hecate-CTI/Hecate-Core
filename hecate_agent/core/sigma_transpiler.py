@@ -310,6 +310,74 @@ def write_transpiled_queries(
                     stale.unlink()
 
 
+def write_generated_rule(
+    rule_path: Path,
+    rule_yaml: str,
+    results: Dict[str, Any],
+    *,
+    read: Callable[[Path], str] | None = None,
+    write: Callable[[Path, str], None] | None = None,
+    remove: Callable[[Path], None] | None = None,
+) -> List[Path]:
+    """Refresh a rule from a full conversion, rolling back completed writes on error.
+
+    Workspace callers can supply their own descriptor-based file operations.
+    Only an explicitly failed target can retire an existing translation.
+    """
+    if rule_path.suffix not in {".yml", ".yaml"} or rule_path.parent.is_symlink():
+        raise ValueError("Expected a Sigma YAML file in a regular directory")
+    other = rule_path.with_suffix(".yaml" if rule_path.suffix == ".yml" else ".yml")
+    if other.exists() or other.is_symlink():
+        raise ValueError("Two Sigma rules would share the same native filenames")
+    targets = SigmaTranspiler.TARGET_METADATA
+    desired: Dict[Path, str | None] = {}
+    for target, result in results.items():
+        if target not in targets or result.file_extension != targets[target]["extension"]:
+            raise ValueError("Unexpected native query target or extension")
+        query = (result.query or "").strip()
+        if result.success and not query:
+            raise ValueError("Empty native query reported as successful")
+        desired[rule_path.with_suffix(result.file_extension)] = query + "\n" if result.success else None
+    existing = [rule_path.with_suffix(meta["extension"]) for meta in targets.values()]
+    if any(path.exists() for path in existing) and not any(desired.values()):
+        raise ValueError("No native query compiled. Retaining the previous revision.")
+    if any(path not in desired and (path.exists() or path.is_symlink()) for path in existing):
+        raise ValueError("Incomplete conversion would leave stale native queries")
+    desired[rule_path] = rule_yaml
+    original: Dict[Path, str | None] = {}
+    modes: Dict[Path, int] = {}
+    for path in desired:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"Unsafe generated artifact: {path.name}")
+        original[path] = None
+        if path.exists():
+            original[path] = read(path) if read else path.read_bytes().decode("utf-8")
+            modes[path] = stat.S_IMODE(path.stat().st_mode)
+
+    def replace(path: Path, content: str | None) -> None:
+        if content is None:
+            if remove:
+                remove(path)
+            else:
+                path.unlink(missing_ok=True)
+        elif write:
+            write(path, content)
+        else:
+            atomic_write_text(path, content, mode=modes.get(path, DEFAULT_FILE_MODE))
+
+    changed: List[Path] = []
+    try:
+        for path, content in desired.items():
+            if original[path] != content:
+                replace(path, content)
+                changed.append(path)
+    except Exception:
+        for path in reversed(changed):
+            replace(path, original[path])
+        raise
+    return [rule_path, *(p for p in desired if p != rule_path and desired[p] is not None)]
+
+
 def build_insight_idr_pipeline() -> Optional[Any]:
     """Build a comprehensive, modern pySigma processing pipeline for Rapid7 InsightIDR LEQL."""
     if not PYSIGMA_AVAILABLE:

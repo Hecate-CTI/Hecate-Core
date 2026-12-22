@@ -27,6 +27,7 @@ import yaml
 from hecate_agent.core.emulation_runner import EmulationResult
 from hecate_agent.core.llm_provider import LLMProvider
 from hecate_agent.core.sigma_evaluator import EvaluationReport, SigmaEvaluator
+from hecate_agent.core.sigma_precision import precision_problem
 from hecate_agent.core.sigma_semantics import semantic_problem
 
 logger = logging.getLogger(__name__)
@@ -322,7 +323,13 @@ class SigmaSelfTuner:
             # Check semantic validity
             if self.strict_semantics:
                 category = refined_dict.get("logsource", {}).get("category", "")
-                sem_err = semantic_problem(refined_dict.get("detection", {}), category)
+                detection = refined_dict.get("detection", {})
+                description = f"{refined_dict.get('title', '')} {refined_dict.get('description', '')}"
+                problem = precision_problem(detection, category, description)
+                if problem:
+                    logger.warning("Refinement rejected: %s", problem)
+                    break
+                sem_err = semantic_problem(detection, category, description)
                 if sem_err:
                     logger.warning("Refined rule failed semantic validation: %s", sem_err)
                     actions.append(f"Semantic validation warning: {sem_err}")
