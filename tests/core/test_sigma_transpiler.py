@@ -331,6 +331,14 @@ detection:
 """
         normalized = SigmaTranspiler.normalize_rule_for_backends(rule_without_product)
         assert "product: linux" in normalized
+        eql = SigmaTranspiler().transpile(rule_without_product, ["elastic_eql"])["elastic_eql"]
+        assert eql.success and "process.parent.executable" in eql.query
+        assert "host.os.type" not in eql.query
+        file_rule = rule_without_product.replace("process_creation", "file_event").replace(
+            "    Image|endswith: /sh", "    TargetFilename|endswith: /sample"
+        )
+        file_eql = SigmaTranspiler().transpile(file_rule, ["elastic_eql"])["elastic_eql"]
+        assert file_eql.success and "file.path" in file_eql.query and "host.os.type" not in file_eql.query
 
         s1 = SigmaTranspiler().transpile(rule_without_product).get(SigmaTranspiler.TARGET_SENTINELONE)
         if s1 is not None and s1.success:
@@ -653,7 +661,7 @@ detection:
 """
             res = t.transpile(rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
             assert res.success, res.error_message
-            assert res.query.startswith(prefix), (cat, res.query)
+            assert res.query.startswith(prefix + f'host.os.type:"{prod}" and '), (cat, res.query)
 
     def test_splunk_parenthesizes_or_inside_and(self):
         rule = """
@@ -749,6 +757,7 @@ detection:
     eql = res[SigmaTranspiler.TARGET_ELASTIC]
     assert eql.success, eql.error_message
     assert eql.query.startswith("process where ")
+    assert "host.os.type" not in eql.query
     assert "winlog.event_data.Hashes" not in eql.query
     assert f'process.hash.sha256=="{sha256}"' in eql.query or f'process.hash.sha256:"{sha256}"' in eql.query
     assert f'process.hash.md5=="{md5}"' in eql.query or f'process.hash.md5:"{md5}"' in eql.query
@@ -859,7 +868,7 @@ detection:
 """
     out = SigmaTranspiler().transpile(rule, ["elastic_eql", "splunk_spl"])
     assert out["elastic_eql"].success
-    assert out["elastic_eql"].query == f'any where http.request.headers.cookie regex~ "{expected}"'
+    assert out["elastic_eql"].query == f'web where http.request.headers.cookie regex "{expected}"'
     if pattern.startswith("^"):
         assert pattern in (out["splunk_spl"].query or "")
 
@@ -877,7 +886,7 @@ detection:
     out = SigmaTranspiler().transpile(rule, ["elastic_eql", "crowdstrike_cql"])
     assert out["crowdstrike_cql"].success
     assert r"[\/]" in (out["crowdstrike_cql"].query or "")
-    assert 'regex~ "SESSID=[^;]*[.][.][/].*"' in (out["elastic_eql"].query or "")
+    assert 'regex "SESSID=[^;]*[.][.][/].*"' in (out["elastic_eql"].query or "")
 
 
 @pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
@@ -938,7 +947,7 @@ def test_zero_prefix_means_an_address_not_a_wildcard(cidrs: list[str]) -> None:
     spl = rendered["splunk_spl"].query or ""
     leql = rendered["rapid7_leql"].query or ""
     assert 'NOT (DestinationIp IN ("10.*"))' in spl or 'NOT DestinationIp IN ("10.*")' in spl
-    for query, extractor in [(spl, r'\| regex DestinationIp="([^"]+)"'), (leql, r'destination_address=/([^/]+)/i')]:
+    for query, extractor in [(spl, r'\| regex DestinationIp="([^"]+)"'), (leql, r'destination_address=/([^/]+)/')]:
         pattern = re.search(extractor, query)
         assert pattern and pattern[1].startswith("^") and pattern[1].endswith("$")
         for address in (
@@ -977,3 +986,93 @@ detection:
         assert f'{prefix}FolderPath endswith_cs strcat("/", {prefix}FileName)' in result.query
         assert f'strcat(trim_end("/+", {prefix}FolderPath), "/", {prefix}FileName)' in result.query
         assert f"{alias} endswith " in result.query
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+@pytest.mark.parametrize("product", ["linux", "macos", "osx"])
+def test_unix_process_paths_and_platform_scope(product: str) -> None:
+    raw = f"""title: Service alternatives
+logsource: {{category: process_creation, product: {product}}}
+detection:
+  direct:
+    ParentImage|endswith: /daemon
+  interpreter:
+    ParentImage|contains: /python
+    ParentCommandLine|contains: ' -m service'
+  child:
+    Image|endswith: /bin/sh
+  condition: (direct or interpreter) and child
+"""
+    results = SigmaTranspiler().transpile(raw, ["elastic_eql", "sentinel_kql", "crowdstrike_cql"])
+    platform = "macos" if product == "osx" else product
+    eql = results["elastic_eql"].query or ""
+    assert eql.startswith(f'process where host.os.type:"{platform}" and (')
+    assert " or " in eql and eql.endswith(")")
+    kql = results["sentinel_kql"].query or ""
+    assert kql.startswith("DeviceProcessEvents\n")
+    for alias, prefix in [("HecateProcessPath", ""), ("HecateParentPath", "InitiatingProcess")]:
+        assert f'extend {alias} = iff(isempty({prefix}FolderPath)' in kql
+        assert f'{prefix}FolderPath endswith_cs strcat("/", {prefix}FileName)' in kql
+        assert f'strcat(trim_end("/+", {prefix}FolderPath), "/", {prefix}FileName)' in kql
+    assert 'HecateProcessPath endswith "/bin/sh"' in kql
+    assert 'HecateParentPath endswith "/daemon"' in kql
+    cql = results["crowdstrike_cql"].query or ""
+    assert "(ParentBaseFileName=/^daemon$/i or (ParentBaseFileName=/^python/i ParentCommandLine=" in cql
+    assert r"ImageFileName=/\/bin\/sh$/i" in cql
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+def test_cql_rejects_parent_directory_constraints() -> None:
+    raw = """title: Parent directory
+logsource: {category: process_creation, product: linux}
+detection:
+  parent:
+    ParentImage|endswith: /opt/daemon
+  condition: parent
+"""
+    result = SigmaTranspiler().transpile(raw, ["crowdstrike_cql"])["crowdstrike_cql"]
+    assert not result.success and "parent directory" in result.error_message
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+def test_ip_lists_keep_exact_matching_and_port_scope() -> None:
+    raw = """title: Address alternatives
+logsource: {category: network_connection, product: macos}
+detection:
+  hosts:
+    DestinationIp: ['192.0.2.1', '192.0.2.2']
+  restricted:
+    DestinationIp: '192.0.2.3'
+    DestinationPort: 443
+  condition: hosts or restricted
+"""
+    results = SigmaTranspiler().transpile(raw, ["crowdstrike_cql", "sentinelone_s1ql", "elastic_eql"])
+    s1 = results["sentinelone_s1ql"].query or ""
+    assert 'DstIP = "192.0.2.1" OR DstIP = "192.0.2.2"' in s1
+    assert "DstIP In Contains" not in s1
+    assert 'ObjectType In (' in s1
+    cql = results["crowdstrike_cql"].query or ""
+    assert r"or (RemoteAddressIP4=/^192\.0\.2\.3$/i RemotePort=443)" in cql
+    eql = results["elastic_eql"].query or ""
+    assert eql.startswith('network where host.os.type:"macos" and (')
+    assert ' or (cidrMatch(destination.ip, "192.0.2.3/32") and destination.port==443))' in eql
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+@pytest.mark.parametrize("flag", ["", "i"])
+def test_explicit_regex_case_matches_sigma_across_web_targets(flag: str) -> None:
+    modifier = "|i" if flag else ""
+    raw = f"""title: Cookie key
+logsource: {{category: webserver}}
+detection:
+  selection:
+    cs-cookie|re{modifier}: '^Token$'
+  condition: selection
+"""
+    results = SigmaTranspiler().transpile(raw)
+    op = "regex~" if flag else "regex"
+    assert results["elastic_eql"].query == f'web where http.request.headers.cookie {op} "Token"'
+    assert results["rapid7_leql"].query == f"where(cookie=/^Token$/{flag})"
+    assert results["crowdstrike_cql"].query == f'"cs-cookie"=/^Token$/{flag}'
+    prefix = "(?i)" if flag else ""
+    assert f'regex cs-cookie="{prefix}^Token$"' in (results["splunk_spl"].query or "")
