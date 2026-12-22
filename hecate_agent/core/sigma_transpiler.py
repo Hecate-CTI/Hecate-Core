@@ -432,6 +432,49 @@ def build_crowdstrike_pipeline() -> Optional[Any]:
     return fdr + extra
 
 
+def _ip_literal_pattern(versions: set[int]) -> str:
+    """Match plain address literals on text backends where /0 expands to '*'."""
+    octet = "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+    ipv4 = f"({octet}[.]){{3}}{octet}"
+    alternatives = [ipv4] if 4 in versions else []
+    if 6 in versions:
+        # A dotted tail replaces two hextets. For compressed forms reserve
+        # at least one hextet for :: and bound the groups on either side.
+        group = "[0-9a-fA-F]{1,4}"
+        for count, tail in ((8, ""), (6, ipv4)):
+            alternatives.append(f"({group}:){{{count - 1}}}{group}" + (":" + tail if tail else ""))
+            for left in range(count):
+                prefix = f"({group}:){{{left}}}:" if left else "::"
+                remaining = count - left - 1
+                if tail:
+                    suffix = f"({group}:){{0,{remaining}}}{tail}"
+                elif remaining:
+                    suffix = f"({group}(:{group}){{0,{remaining - 1}}})?"
+                else:
+                    suffix = ""
+                alternatives.append(prefix + suffix)
+    return "^(" + "|".join(alternatives) + ")$"
+
+
+def _preserve_ip_guards(collection: Any) -> None:
+    """Handle universal CIDRs before pySigma expands text prefixes."""
+    from sigma.types import SigmaCIDRExpression, SigmaRegularExpression
+
+    for rule in collection.rules:
+        pending = list(rule.detection.detections.values())
+        while pending:
+            item = pending.pop()
+            if hasattr(item, "detection_items"):
+                pending.extend(item.detection_items)
+                continue
+            guards = [v for v in item.value if isinstance(v, SigmaCIDRExpression) and v.network.prefixlen == 0]
+            if not guards:
+                continue
+            if len(guards) != len(item.value) or (len(guards) > 1 and item.value_linking != ConditionOR):
+                raise ValueError("Use a separate OR selection for address-family /0 CIDRs")
+            item.value = [SigmaRegularExpression(_ip_literal_pattern({v.network.version for v in guards}))]
+
+
 class InsightIDRBackend(TextQueryBackend):
     """Native Rapid7 InsightIDR Log Entry Query Language (LEQL) Backend."""
 
@@ -726,14 +769,21 @@ class SigmaTranspiler:
         """Internal helper to convert a Sigma rule for a specific backend."""
         # Always parse a fresh collection to avoid in-place pipeline AST mutation
         col = SigmaCollection.from_yaml(rule_yaml)
+        if target in {self.TARGET_SPLUNK, self.TARGET_RAPID7}:
+            _preserve_ip_guards(col)
 
         if target == self.TARGET_MDE:
+            from sigma.modifiers import SigmaEndswithModifier
+
+            file_suffix = False
             for rule in col.rules:
                 pending = list(rule.detection.detections.values())
                 while pending:
                     item = pending.pop()
                     if hasattr(item, "detection_items"):
                         pending.extend(item.detection_items)
+                    elif item.field in {"Image", "TargetFilename"} and SigmaEndswithModifier in item.modifiers:
+                        file_suffix = True
                     elif item.field == "Initiated":
                         raise ValueError(
                             "MDE mapping cannot preserve the Initiated direction predicate; "
@@ -770,6 +820,40 @@ class SigmaTranspiler:
                 if not queries:
                     raise ValueError("No query returned from Sentinel ASIM DNS backend")
                 return "\n\n".join(f"_Im_Dns | where {query}" for query in queries)
+
+            # DeviceFileEvents can split the name from the directory. A
+            # suffix test on FolderPath alone loses both writer and file names.
+            if file_suffix and all(r.logsource.category == "file_event" and r.logsource.product == "linux" for r in col.rules):
+                class _LinuxFileBackend(KustoBackend):  # type: ignore[misc, valid-type]
+                    def escape_and_quote_field(self, field_name: str) -> str:
+                        if field_name == "FolderPath":
+                            return "HecateTargetPath"
+                        if field_name == "InitiatingProcessFolderPath":
+                            return "HecateWriterPath"
+                        return cast(str, super().escape_and_quote_field(field_name))
+
+                files_backend = _get_or_create_backend(
+                    "mde_linux_files", lambda: _LinuxFileBackend(processing_pipeline=microsoft_365_defender_pipeline())
+                )
+                queries = files_backend.convert(col)
+                if not queries:
+                    raise ValueError("No Linux file query returned from Kusto/MDE backend")
+                rendered = []
+                for query in queries:
+                    table, sep, predicate = query.partition("\n")
+                    if table.strip() != "DeviceFileEvents" or not sep:
+                        raise ValueError("Expected DeviceFileEvents for a Linux file event")
+                    lines = [table]
+                    for alias, prefix in (("HecateTargetPath", ""), ("HecateWriterPath", "InitiatingProcess")):
+                        if alias in predicate:
+                            folder, name = prefix + "FolderPath", prefix + "FileName"
+                            lines.append(
+                                f'| extend {alias} = iff(isempty({folder}) or isempty({name}) or '
+                                f'{folder} endswith_cs strcat("/", {name}), {folder}, '
+                                f'strcat(trim_end("/+", {folder}), "/", {name}))'
+                            )
+                    rendered.append("\n".join([*lines, predicate]))
+                return "\n\n".join(rendered)
 
             query_table: Optional[str] = None
             try:

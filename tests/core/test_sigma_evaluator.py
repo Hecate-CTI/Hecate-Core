@@ -667,3 +667,19 @@ def test_temporal_rules_fail_closed(extra):
     evaluator = SigmaEvaluator(rule)
     assert evaluator.errors
     assert not evaluator.matches({"Image": "whoami"})
+
+
+def test_ip_guard_does_not_search_unrelated_values_in_objects() -> None:
+    evaluator = SigmaEvaluator("""
+title: IP guard
+logsource:
+  category: network_connection
+detection:
+  address:
+    DestinationIp|cidr: ['0.0.0.0/0', '::/0']
+  condition: address
+""")
+    assert evaluator.matches({"DestinationIp": "2001:db8::21"})
+    assert evaluator.matches({"DestinationIp": "192.0.2.2"})
+    assert not evaluator.matches({"DestinationIp": {"previous": "192.0.2.2"}})
+    assert not evaluator.matches({"DestinationIp": {"unrelated": "2001:db8::21"}})

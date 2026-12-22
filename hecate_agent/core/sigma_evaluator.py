@@ -449,6 +449,10 @@ def match_field_value(raw_val: Any, event_val: Any, modifiers: List[str]) -> boo
         if isinstance(event_val, (list, tuple, set)):
             return any(_match_scalar_value(needle, item, mods_no_all) for item in event_val)
         if isinstance(event_val, dict):
+            # A nested metadata object is not an IP address. Dotted address
+            # lookups have already resolved the intended leaf field.
+            if "cidr" in modifiers:
+                return False
             return any(_match_scalar_value(needle, v, mods_no_all) for v in event_val.values())
         return _match_scalar_value(needle, event_val, mods_no_all)
 
