@@ -495,7 +495,9 @@ class InsightIDRBackend(TextQueryBackend):
     str_double_quote: ClassVar[str] = '"'
     wildcard_multi: ClassVar[str] = "*"
     wildcard_single: ClassVar[str] = "*"
-    re_expression: ClassVar[str] = "{field}=/{regex}/i"
+    # Explicit Sigma regexes are case-sensitive unless the rule sets |re|i.
+    re_flag_prefix = False
+    re_expression: ClassVar[str] = "{field}=/{regex}/{flag_i}{flag_m}{flag_s}"
     re_escape_char: ClassVar[str] = "\\"
     re_escape: ClassVar[List[str]] = ["/"]
     bool_values: ClassVar[Dict[bool, Optional[str]]] = {True: "true", False: "false"}
@@ -629,6 +631,10 @@ class SigmaTranspiler:
             product = logsource.get("product")
             service = logsource.get("service")
 
+            # The FDR pipeline recognizes the macOS product only as macos.
+            if target == cls.TARGET_CROWDSTRIKE and product == "osx":
+                logsource["product"] = "macos"
+
             # General Windows normalization for endpoint events
             if not product and not service:
                 endpoint_cats = {
@@ -642,8 +648,11 @@ class SigmaTranspiler:
                 detection_str = str(parsed.get("detection", ""))
                 windows_values = "\\" in detection_str or ".exe" in detection_str.lower()
                 if category in endpoint_cats and not windows_values and _has_unix_path(parsed.get("detection")):
-                    logsource["product"] = "linux"
-                    parsed["logsource"] = logsource
+                    # Unix paths alone cannot justify an ECS Linux-only filter.
+                    # Use the same Unix field mappings without inventing an OS.
+                    if target != cls.TARGET_ELASTIC:
+                        logsource["product"] = "linux"
+                        parsed["logsource"] = logsource
                 elif (
                     target == cls.TARGET_SENTINELONE
                     and category in {"network_connection", "dns_query"}
@@ -773,17 +782,15 @@ class SigmaTranspiler:
             _preserve_ip_guards(col)
 
         if target == self.TARGET_MDE:
-            from sigma.modifiers import SigmaEndswithModifier
-
-            file_suffix = False
+            path_predicate = False
             for rule in col.rules:
                 pending = list(rule.detection.detections.values())
                 while pending:
                     item = pending.pop()
                     if hasattr(item, "detection_items"):
                         pending.extend(item.detection_items)
-                    elif item.field in {"Image", "TargetFilename"} and SigmaEndswithModifier in item.modifiers:
-                        file_suffix = True
+                    elif item.field in {"Image", "ParentImage", "TargetFilename"}:
+                        path_predicate = True
                     elif item.field == "Initiated":
                         raise ValueError(
                             "MDE mapping cannot preserve the Initiated direction predicate; "
@@ -821,30 +828,39 @@ class SigmaTranspiler:
                     raise ValueError("No query returned from Sentinel ASIM DNS backend")
                 return "\n\n".join(f"_Im_Dns | where {query}" for query in queries)
 
-            # DeviceFileEvents can split the name from the directory. A
-            # suffix test on FolderPath alone loses both writer and file names.
-            if file_suffix and all(r.logsource.category == "file_event" and r.logsource.product == "linux" for r in col.rules):
-                class _LinuxFileBackend(KustoBackend):  # type: ignore[misc, valid-type]
+            # Defender may supply a directory and a separate filename or an
+            # already joined path. Compare Unix paths consistently in both tables.
+            category = col.rules[0].logsource.category if col.rules else None
+            if path_predicate and category in {"file_event", "process_creation"} and all(
+                r.logsource.category == category and r.logsource.product in {"linux", "macos", "osx"}
+                for r in col.rules
+            ):
+                is_file = category == "file_event"
+                expected_table = "DeviceFileEvents" if is_file else "DeviceProcessEvents"
+                target_path = "HecateTargetPath" if is_file else "HecateProcessPath"
+                initiator = "HecateWriterPath" if is_file else "HecateParentPath"
+
+                class _UnixPathBackend(KustoBackend):  # type: ignore[misc, valid-type]
                     def escape_and_quote_field(self, field_name: str) -> str:
                         if field_name == "FolderPath":
-                            return "HecateTargetPath"
+                            return target_path
                         if field_name == "InitiatingProcessFolderPath":
-                            return "HecateWriterPath"
+                            return initiator
                         return cast(str, super().escape_and_quote_field(field_name))
 
-                files_backend = _get_or_create_backend(
-                    "mde_linux_files", lambda: _LinuxFileBackend(processing_pipeline=microsoft_365_defender_pipeline())
+                path_backend = _get_or_create_backend(
+                    f"mde_unix_{category}", lambda: _UnixPathBackend(processing_pipeline=microsoft_365_defender_pipeline())
                 )
-                queries = files_backend.convert(col)
+                queries = path_backend.convert(col)
                 if not queries:
-                    raise ValueError("No Linux file query returned from Kusto/MDE backend")
+                    raise ValueError("No Unix path query returned from Kusto/MDE backend")
                 rendered = []
                 for query in queries:
                     table, sep, predicate = query.partition("\n")
-                    if table.strip() != "DeviceFileEvents" or not sep:
-                        raise ValueError("Expected DeviceFileEvents for a Linux file event")
+                    if table.strip() != expected_table or not sep:
+                        raise ValueError(f"Expected {expected_table} for {category}")
                     lines = [table]
-                    for alias, prefix in (("HecateTargetPath", ""), ("HecateWriterPath", "InitiatingProcess")):
+                    for alias, prefix in ((target_path, ""), (initiator, "InitiatingProcess")):
                         if alias in predicate:
                             folder, name = prefix + "FolderPath", prefix + "FileName"
                             lines.append(
@@ -924,10 +940,29 @@ class SigmaTranspiler:
                             )
 
             def _create_cs_backend() -> Any:
-                # pySigma's LogScaleBackend declares OR tighter than AND, dropping
-                # parentheses around OR branches inside AND expressions.
+                # CQL evaluates OR before implicit AND. Group both mixed
+                # directions explicitly so the Sigma tree survives rendering.
                 class _CrowdStrikePrecedenceBackend(LogScaleBackend):  # type: ignore[misc, valid-type]
                     precedence = (ConditionNOT, ConditionAND, ConditionOR)
+
+                    def compare_precedence(self, outer: Any, inner: Any) -> bool:
+                        if isinstance(outer, ConditionOR) and isinstance(inner, ConditionAND):
+                            return False
+                        return cast(bool, super().compare_precedence(outer, inner))
+
+                    def convert_condition_field_eq_val_str(self, cond: Any, state: Any) -> str:
+                        # FDR maps ParentImage to a basename. A Unix suffix
+                        # */name is exact there and */name* becomes a prefix.
+                        if cond.field == "ParentBaseFileName" and "/" in str(cond.value):
+                            from dataclasses import replace
+
+                            if not str(cond.value).startswith("*/") or "/" in str(cond.value)[2:]:
+                                raise ValueError("ParentBaseFileName cannot preserve a parent directory constraint")
+                            basename = cond.value[2:]
+                            if not str(basename) or str(basename).startswith("*"):
+                                raise ValueError("Expected a parent executable basename")
+                            cond = replace(cond, value=basename)
+                        return cast(str, super().convert_condition_field_eq_val_str(cond, state))
 
                     # Delimiters in regex values must not end the CQL literal.
                     def convert_value_re(self, value: Any, state: Any) -> str:
@@ -964,6 +999,12 @@ class SigmaTranspiler:
                 # closing quote and produce invalid S1QL.
                 class _EscapedSentinelOneBackend(SentinelOneBackend):  # type: ignore[misc, valid-type]
                     add_escaped = "\\"
+
+                    def decide_convert_condition_as_in_expression(self, cond: Any, state: Any) -> bool:
+                        # The backend renders lists as substring searches.
+                        if cond.args and getattr(cond.args[0], "field", "") in {"DstIP", "SrcIP"}:
+                            return False
+                        return cast(bool, super().decide_convert_condition_as_in_expression(cond, state))
 
                 b = _EscapedSentinelOneBackend()
                 pipe = build_sentinelone_pipeline()
@@ -1008,6 +1049,8 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_ELASTIC:
+            from sigma.types import SigmaRegularExpressionFlag
+
             from hecate_agent.core.elastic_sigma_pipeline import audit_datasets, audit_pipeline, windows_pipeline
 
             source = col.rules[0].logsource if col.rules else None
@@ -1020,6 +1063,7 @@ class SigmaTranspiler:
                 "file_delete": "file",
                 "network_connection": "network",
                 "firewall": "network",
+                "webserver": "web",
                 "dns_query": "network",
                 "dns": "network",
                 "registry_event": "registry",
@@ -1043,7 +1087,12 @@ class SigmaTranspiler:
                             return f"{ecs_cat} where {rendered[len('any where '):]}"
                     return rendered
 
-                # EQL uses quoted strings, not slash-delimited regexes.
+                # EQL encodes case folding in the operator. Do not insert
+                # inline PCRE flags into Lucene patterns.
+                re_flag_prefix = False
+                re_flags = {SigmaRegularExpressionFlag.IGNORECASE: "~"}
+                re_expression = '{field} regex{flag_i} "{regex}"'
+
                 re_escape = ('"',)
 
                 def convert_value_re(self, value: Any, state: Any) -> str:
@@ -1111,7 +1160,15 @@ class SigmaTranspiler:
                 col.rules[0].logsource.product in {"linux", "macos", "osx"}
                 or (
                     not col.rules[0].logsource.product
-                    and col.rules[0].logsource.category in {"process_creation", "image_load"}
+                    and (
+                        col.rules[0].logsource.category in {"process_creation", "image_load"}
+                        or (
+                            not col.rules[0].logsource.service
+                            and col.rules[0].logsource.category in {
+                                "file_event", "registry_event", "network_connection", "dns_query"
+                            }
+                        )
+                    )
                 )
             ):
                 # ecs_windows() leaves non-Windows Sigma fields unchanged and turns
@@ -1136,6 +1193,13 @@ class SigmaTranspiler:
                         processing_pipeline=ProcessingPipeline(
                             items=[
                                 *_elastic_hash_items(),
+                                *[
+                                    ProcessingItem(
+                                        rule_conditions=[LogsourceCondition(product=product)],
+                                        transformation=AddConditionTransformation({"host.os.type": os_type}),
+                                    )
+                                    for product, os_type in (("linux", "linux"), ("macos", "macos"), ("osx", "macos"))
+                                ],
                                 ProcessingItem(transformation=FieldMappingTransformation(_ELASTIC_LINUX_MAPPING)),
                             ]
                         )

@@ -155,6 +155,7 @@ class QueryValidator:
         "any",
         "process",
         "network",
+        "web",
         "file",
         "registry",
         "dns",
