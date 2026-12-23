@@ -16,12 +16,34 @@ package version, run tests and rebuild the isolated service runtime from the
 updated Runner production lock. Updating source checkouts alone does not update
 services installed under `/opt/hecate`.
 
-## Remaining upstream advisory
+## December 2026 runtime changes
+
+Core no longer requires LangChain Core. No Hecate code uses its API. Removing
+that dependency also removes LangSmith and orjson from the lock. When changing
+this dependency graph, check downstream imports in Runner as well.
+
+The [critical orjson advisory](https://github.com/advisories/GHSA-x24x-6cph-g679)
+lists no patched version. Check the built environment as well as the lock before
+installing a new runtime. An existing installation retains its old packages.
+
+## Remaining upstream advisories
+
+**Pillow.** The ATT&CK library requires Pillow. Its use of version metadata and
+font handling does not require [ImageMath](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9).
+Keep untrusted images out of ImageMath operations. Recheck this constraint when
+adding image processing or upgrading the ATT&CK library. No patch is listed
+for CVE-2026-137940. Keep the advisory visible until it can be resolved.
+
+**DiskCache.** Version 5.6.4 has the same `diskcache/core.py` as 5.6.3.
+The [upstream changes](https://github.com/grantjenks/python-diskcache/compare/v5.6.3...v5.6.4)
+affect publishing and version metadata. Keep pySigma caches under private
+service homes. Never share or restore cache state across trust boundaries.
+
 
 DiskCache 5.6.3 remains affected by unsafe pickle deserialization:
 [GHSA-w8v5-vhqr-4h9v](https://github.com/advisories/GHSA-w8v5-vhqr-4h9v)
 (`PYSEC-2026-2447`).
-There is no patched release of the `diskcache` distribution in the package index.
+The advisory lists no patched release.
 Current pySigma 1.x requires it for ATT&CK/D3FEND caching. pySigma 2 uses the
 separate `diskcache-community` distribution, but the current Kusto and CrowdStrike
 backends still require pySigma below 2. Forcing incompatible dependencies would
