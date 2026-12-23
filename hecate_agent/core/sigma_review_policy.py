@@ -19,6 +19,17 @@ def review_block_reason(document: Any, *, filename: str = "") -> Optional[str]:
     quality = quality_block_reason(document, filename=filename)
     if quality:
         return quality
+    from hecate_agent.core.sigma_precision import precision_problem
+
+    source = document.get("logsource")
+    detection = document.get("detection")
+    if isinstance(source, Mapping) and isinstance(detection, dict):
+        problem = precision_problem(
+            detection, str(source.get("category") or ""),
+            f"{document.get('title', '')} {document.get('description', '')}",
+        )
+        if problem:
+            return problem
     review = document.get("hecate_review")
     if not isinstance(review, Mapping) or str(review.get("verdict", "")).strip().lower() not in {"reject", "revise"}:
         return None

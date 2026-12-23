@@ -1049,8 +1049,11 @@ def semantic_problem(
     ``named`` is what the hunt names as the threat's (observables and
     indicators); a filter may not exclude any of it.
     """
+    from hecate_agent.core.sigma_precision import precision_problem
+
     checks = (
         lambda: condition_names_missing_selection(detection),
+        lambda: precision_problem(detection, category, description),
         lambda: field_outside_category(detection, category),
         lambda: non_executable_image(detection),
         lambda: non_deployable_source_values(detection, category),

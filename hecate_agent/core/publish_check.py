@@ -188,6 +188,7 @@ def _check_rule(name: str, raw: str) -> list[Finding]:
         _pysigma_problem,
     )
     from hecate_agent.agents.llm.sigma_generator import _unobservable_auth_claim_problem
+    from hecate_agent.core.sigma_precision import context_review
     from hecate_agent.core.sigma_semantics import semantic_problem
 
     target = name or "rule"
@@ -226,6 +227,7 @@ def _check_rule(name: str, raw: str) -> list[Finding]:
     add("modifier", "block", _modifier_in_value_problem(detection))
     add("modifier", "block", _impossible_modifier_problem(detection))
     add("library_as_process", "block", _library_as_process_problem(detection, category))
+    add("context", "review", context_review(detection, category, level))
     add("breadth", "review", _breadth_problem(detection))
     add("breadth", "review", _or_branch_breadth_problem(detection))
     add("breadth", "review", _broad_high_severity_problem(detection, category, level))
@@ -248,7 +250,7 @@ def _check_rule(name: str, raw: str) -> list[Finding]:
     from hecate_agent.core.sigma_review_policy import review_block_reason
 
     reason = review_block_reason(doc, filename=target)
-    if reason:
+    if reason and not any(f.message == reason for f in findings):
         # Quality blocks (echo, docnet, draft title, bad reference) and hecate_review reject/revise share this path.
         quality_markers = ("hunt-worthy", "documentation/example", "Placeholder draft title", "reference URL")
         check = "rule_quality" if any(marker in reason for marker in quality_markers) else "rule_review_rejected"
