@@ -28,17 +28,20 @@ def default_file_mode() -> int:
 DEFAULT_FILE_MODE = default_file_mode()
 
 
-def atomic_write_text(path: Path, content: str, mode: int = DEFAULT_FILE_MODE) -> None:
+def atomic_write_text(
+    path: Path, content: str, mode: int = DEFAULT_FILE_MODE, *, newline: str | None = None
+) -> None:
     """Write `content` to `path` atomically (write to a temp file in the same
     directory, then rename over the destination).
 
     `mode` is applied to the temp file before the rename, defaulting to what a
-    plain write_text() would produce.
+    plain write_text() would produce. Pass newline="" to preserve line endings
+    exactly, including CRLF in a restored snapshot.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as f:
             f.write(content)
         os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)

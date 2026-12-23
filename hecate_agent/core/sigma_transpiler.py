@@ -363,7 +363,7 @@ def write_generated_rule(
         elif write:
             write(path, content)
         else:
-            atomic_write_text(path, content, mode=modes.get(path, DEFAULT_FILE_MODE))
+            atomic_write_text(path, content, mode=modes.get(path, DEFAULT_FILE_MODE), newline="")
 
     changed: List[Path] = []
     try:

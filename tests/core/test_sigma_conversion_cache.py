@@ -171,8 +171,8 @@ def test_generated_revision_prunes_only_its_stale_formats(tmp_path):
 def test_generated_revision_failure_restores_previous_set(tmp_path, monkeypatch):
     path = tmp_path / "service.yml"
     path.write_text("prior\n")
-    path.with_suffix(".eql").write_text("old eql\n")
-    path.with_suffix(".spl").write_text("old spl\n")
+    path.with_suffix(".eql").write_bytes(b"old eql\r\n")
+    path.with_suffix(".spl").write_bytes(b"old spl\n")
     previous = {p: p.read_bytes() for p in tmp_path.iterdir()}
     with pytest.raises(ValueError, match="No native query"):
         st.write_generated_rule(path, "after", {})
@@ -208,3 +208,12 @@ def test_generated_revision_refuses_collisions_and_invalid_extensions(tmp_path):
     with pytest.raises(ValueError, match="same native filenames"):
         st.write_generated_rule(path, "new", {})
     assert not path.exists()
+
+
+def test_generated_revision_keeps_explicit_line_endings(tmp_path):
+    path = tmp_path / "service.yml"
+    rule = "title: Service\r\nstatus: test\n"
+    results = {"splunk_spl": SimpleNamespace(success=True, query="index=test", file_extension=".spl")}
+    st.write_generated_rule(path, rule, results)
+    assert path.read_bytes() == rule.encode("utf-8")
+    assert path.with_suffix(".spl").read_bytes() == b"index=test\n"
