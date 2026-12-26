@@ -518,6 +518,8 @@ class QueryValidator:
                         )
                     )
                     continue
+                if re.match(r"(?i)^search\s+(?:or|and)\b", stage.strip()):
+                    issues.append(ValidationIssue("error", "SPL_MISSING_OPERAND", "SPL search starts with a binary operator"))
                 cmd = stage.split()[0].lower()
                 if cmd not in self.SPL_VALID_COMMANDS:
                     issues.append(
@@ -546,6 +548,9 @@ class QueryValidator:
         issues: List[ValidationIssue] = []
         stripped = query.strip()
         first_token = stripped.split()[0].lower() if stripped.split() else ""
+
+        if "SigmaRegularExpression(regexp=" in query or "<SpecialChars.WILDCARD_" in query:
+            issues.append(ValidationIssue("error", "EQL_UNRENDERED_VALUE", "EQL contains an unconverted Sigma value"))
 
         if first_token not in self.EQL_EVENT_CATEGORIES:
             issues.append(

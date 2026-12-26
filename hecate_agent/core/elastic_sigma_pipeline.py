@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from sigma.modifiers import SigmaContainsModifier
 from sigma.pipelines.elasticsearch import ecs_windows
@@ -12,10 +13,10 @@ from sigma.processing.conditions import (
     RuleContainsFieldCondition,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.processing.transformations import AddConditionTransformation, FieldMappingTransformation
+from sigma.processing.transformations import AddConditionTransformation, ConvertTypeTransformation, FieldMappingTransformation
 from sigma.processing.transformations.base import DetectionItemTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem
-from sigma.types import SigmaString
+from sigma.types import SigmaNumber, SigmaString, SigmaType
 
 
 @dataclass
@@ -41,7 +42,25 @@ class _WindowsHashes(DetectionItemTransformation):
         return SigmaDetection(detection_items=fields, item_linking=detection_item.value_linking) if fields else None
 
 
+class _EcsStringValues(ConvertTypeTransformation):
+    """Only numeric keywords require stringification. Preserve typed regex, CIDR and ECS numbers."""
+
+    def apply_value(self, field: str | None, val: SigmaType) -> Any:
+        if not isinstance(val, SigmaNumber) or field in {
+            "source.port",
+            "destination.port",
+            "process.pid",
+            "process.parent.pid",
+        }:
+            return None
+        return super().apply_value(field, val)
+
+
 def windows_pipeline() -> ProcessingPipeline:
+    pipeline = ecs_windows()
+    for item in pipeline.items:
+        if item.identifier == "values_to_str" and isinstance(item.transformation, ConvertTypeTransformation):
+            item.transformation = _EcsStringValues(target_type="str")
     hash_items = [
         ProcessingItem(
             transformation=_WindowsHashes(prefix),
@@ -77,7 +96,7 @@ def windows_pipeline() -> ProcessingPipeline:
                 ),
             ]
         )
-        + ecs_windows()
+        + pipeline
     )
 
 
