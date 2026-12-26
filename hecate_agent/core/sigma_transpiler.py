@@ -26,6 +26,7 @@ from hecate_agent.core.atomic_write import DEFAULT_FILE_MODE, atomic_write_text
 from hecate_agent.core.query_validator import (
     QueryValidationResult,
     QueryValidator,
+    ValidationIssue,
 )
 
 try:
@@ -575,6 +576,11 @@ class InsightIDRBackend(TextQueryBackend):
             processing_pipeline = build_insight_idr_pipeline()
         super().__init__(processing_pipeline=processing_pipeline)
 
+    def convert_value_re(self, value: Any, state: ConversionState) -> str:
+        from hecate_agent.core.sigma_predicates import slash_pattern
+
+        return slash_pattern(str(value.regexp))
+
     def convert_value_str(self, value: Any, state: ConversionState) -> str:
         # LEQL values do not interpret Sigma's wildcard syntax. Use its
         # documented case-insensitive regex predicates to preserve exact,
@@ -715,6 +721,16 @@ class SigmaTranspiler:
                 }
                 detection_str = str(parsed.get("detection", ""))
                 windows_values = "\\" in detection_str or ".exe" in detection_str.lower()
+                if target in {cls.TARGET_SENTINELONE, cls.TARGET_ELASTIC, cls.TARGET_CROWDSTRIKE} and (
+                    (
+                        category in {"dns_query", "file_event", "network_connection"}
+                        or (category == "process_creation" and target in {cls.TARGET_ELASTIC, cls.TARGET_SENTINELONE})
+                    )
+                    and windows_values
+                    and _has_unix_path(parsed.get("detection"))
+                ):
+                    # Mixed Windows and Unix paths do not imply a Windows source.
+                    return rule_yaml
                 if category in endpoint_cats and not windows_values and _has_unix_path(parsed.get("detection")):
                     # Unix paths alone cannot justify an ECS Linux-only filter.
                     # Use the same Unix field mappings without inventing an OS.
@@ -831,6 +847,16 @@ class SigmaTranspiler:
         if query is None:
             query = converter(normalizer(rule_yaml, target), target)
         validation = self.validator.validate(target, query)
+        if "x_hecate_file_activity" in rule_yaml and target not in {self.TARGET_ELASTIC, self.TARGET_MDE}:
+            doc = yaml.safe_load(rule_yaml)
+            if isinstance(doc, dict) and doc.get("x_hecate_file_activity") == "write":
+                validation.issues.append(
+                    ValidationIssue(
+                        severity="warning",
+                        code="WRITE_SOURCE_REQUIRED",
+                        message="Scope this search to file creation and write telemetry at the source.",
+                    )
+                )
         if cacheable:
             with _QUERY_CACHE_LOCK:
                 if validation.is_valid and query and len(query.encode("utf-8")) <= MAX_CACHED_QUERY_BYTES:
@@ -845,7 +871,25 @@ class SigmaTranspiler:
     def _transpile_single_target(self, rule_yaml: str, target: str) -> str:
         """Internal helper to convert a Sigma rule for a specific backend."""
         # Always parse a fresh collection to avoid in-place pipeline AST mutation
+        from hecate_agent.core.sigma_predicates import (
+            basename,
+            detection_items,
+            map_dns_image,
+            needs_spl_where,
+            scope_eql,
+            scope_mde_writes,
+            scope_spl_dns,
+            slash_pattern,
+            spl_where,
+        )
+
         col = SigmaCollection.from_yaml(rule_yaml)
+        activities = {r.custom_attributes.get("x_hecate_file_activity") for r in col.rules}
+        write_scope = "write" in activities
+        if activities - {None, "write"} or (
+            write_scope and (activities != {"write"} or any(r.logsource.category != "file_event" for r in col.rules))
+        ):
+            raise ValueError("Expected a uniform write scope on file_event rules")
         if target in {self.TARGET_SPLUNK, self.TARGET_RAPID7}:
             _preserve_ip_guards(col)
 
@@ -936,8 +980,21 @@ class SigmaTranspiler:
                                 f'{folder} endswith_cs strcat("/", {name}), {folder}, '
                                 f'strcat(trim_end("/+", {folder}), "/", {name}))'
                             )
+                    if write_scope:
+                        predicate = scope_mde_writes(predicate)
                     rendered.append("\n".join([*lines, predicate]))
                 return "\n\n".join(rendered)
+
+            for rule in col.rules:
+                if rule.logsource.category not in {"process_creation", "file_event"}:
+                    continue
+                target_field = "TargetFilename" if rule.logsource.category == "file_event" else "Image"
+                for item in detection_items(rule):
+                    if item.field == target_field and item.value:
+                        names = [basename(v) for v in item.value]
+                        if all(name is not None for name in names):
+                            item.field = "FileName"
+                            item.value = names
 
             query_table: Optional[str] = None
             try:
@@ -979,9 +1036,14 @@ class SigmaTranspiler:
                     raise
             if not queries:
                 raise ValueError("No query returned from Kusto/MDE backend")
+            if write_scope:
+                queries = [scope_mde_writes(q) for q in queries]
             return "\n\n".join(queries)
 
         if target == self.TARGET_CROWDSTRIKE:
+            for rule in col.rules:
+                if rule.logsource.category == "dns_query" and not rule.logsource.product:
+                    map_dns_image(rule)
             if col.rules:
                 r0 = col.rules[0]
                 if r0.logsource.category in {"process_creation", "image_load"}:
@@ -1006,6 +1068,10 @@ class SigmaTranspiler:
                                 "CrowdStrike FDR pipeline cannot preserve the Initiated predicate; "
                                 "map to #event_simpleName=NetworkConnectIP4 or NetworkReceiveAcceptIP4 explicitly"
                             )
+
+            neutral_dns = bool(
+                col.rules and all(r.logsource.category == "dns_query" and not r.logsource.product for r in col.rules)
+            )
 
             def _create_cs_backend() -> Any:
                 # CQL evaluates OR before implicit AND. Group both mixed
@@ -1035,13 +1101,23 @@ class SigmaTranspiler:
                     # Delimiters in regex values must not end the CQL literal.
                     def convert_value_re(self, value: Any, state: Any) -> str:
                         pattern = cast(str, super().convert_value_re(value, state))
-                        # Preserve already escaped slashes and pairs of backslashes.
-                        return re.sub(r"(?<!\\)((?:\\\\)*)/", lambda m: m[1] + r"\/", pattern)
+                        return slash_pattern(pattern)
 
+                if neutral_dns:
+                    # Already reduced to proven basenames. The FDR Windows
+                    # pipeline assumes every input here is still a full path.
+                    return _CrowdStrikePrecedenceBackend(
+                        processing_pipeline=ProcessingPipeline(
+                            items=[
+                                ProcessingItem(transformation=FieldMappingTransformation({"QueryName": "DomainName"})),
+                                ProcessingItem(transformation=AddConditionTransformation({"event_simpleName": "DnsRequest"})),
+                            ]
+                        )
+                    )
                 return _CrowdStrikePrecedenceBackend(processing_pipeline=build_crowdstrike_pipeline())
 
             cs_backend: Any = _get_or_create_backend(
-                "crowdstrike_cql",
+                "crowdstrike_dns_basename" if neutral_dns else "crowdstrike_cql",
                 _create_cs_backend,
             )
             queries = cs_backend.convert(col)
@@ -1060,6 +1136,7 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_SENTINELONE:
+
             def _create_s1_backend() -> Any:
                 # pySigma's SentinelOneBackend sets escape_char='\\' without
                 # escaping literal backslashes in quoted strings, so Windows
@@ -1067,10 +1144,29 @@ class SigmaTranspiler:
                 # closing quote and produce invalid S1QL.
                 class _EscapedSentinelOneBackend(SentinelOneBackend):  # type: ignore[misc, valid-type]
                     add_escaped = "\\"
+                    re_escape = ('"',)
+                    re_flag_prefix = True
+
+                    def convert_condition_field_eq_val_str(self, cond: Any, state: Any) -> str:
+                        if (
+                            cond.field in {"SrcProcImagePath", "TgtProcImagePath", "TgtFilePath"}
+                            and not cond.value.contains_special()
+                        ):
+                            import json
+
+                            exact = "(?i)^" + str(cond.value.to_regex().regexp) + "$"
+                            return f"{self.escape_and_quote_field(cond.field)} RegExp {json.dumps(exact, ensure_ascii=False)}"
+                        return cast(str, super().convert_condition_field_eq_val_str(cond, state))
 
                     def decide_convert_condition_as_in_expression(self, cond: Any, state: Any) -> bool:
                         # The backend renders lists as substring searches.
-                        if cond.args and getattr(cond.args[0], "field", "") in {"DstIP", "SrcIP"}:
+                        if cond.args and getattr(cond.args[0], "field", "") in {
+                            "DstIP",
+                            "SrcIP",
+                            "TgtProcImagePath",
+                            "SrcProcImagePath",
+                            "TgtFilePath",
+                        }:
                             return False
                         return cast(bool, super().decide_convert_condition_as_in_expression(cond, state))
 
@@ -1090,6 +1186,7 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_SPLUNK:
+
             def _create_splunk_backend() -> Any:
                 # Group mixed Boolean operations explicitly in SPL base searches.
                 class _SplunkPrecedenceBackend(SplunkBackend):  # type: ignore[misc, valid-type]
@@ -1099,6 +1196,11 @@ class SigmaTranspiler:
                         if isinstance(outer, ConditionOR) and isinstance(inner, ConditionAND):
                             return False
                         return cast(bool, super().compare_precedence(outer, inner))
+
+                    def convert_condition(self, cond: Any, state: Any) -> Any:
+                        if needs_spl_where(cond):
+                            return "*\n| where " + spl_where(cond)
+                        return super().convert_condition(cond, state)
 
                     # pySigma's default emits literal DestinationIp="10.0.0.0/8",
                     # which never CIDR-matches in Splunk base search. Setting None
@@ -1111,7 +1213,16 @@ class SigmaTranspiler:
                 "splunk_spl",
                 _create_splunk_backend,
             )
+            image_dns = bool(
+                col.rules
+                and all(
+                    r.logsource.category == "dns_query" and any(i.field == "Image" for i in detection_items(r))
+                    for r in col.rules
+                )
+            )
             queries = sp_backend.convert(col)
+            if image_dns:
+                queries = [scope_spl_dns(q) for q in queries]
             if not queries:
                 raise ValueError("No query returned from Splunk backend")
             return "\n\n".join(queries)
@@ -1168,6 +1279,9 @@ class SigmaTranspiler:
                     # otherwise be interpreted as literal characters in EQL.
                     pattern = cast(str, super().convert_value_re(value, state))
                     raw = str(value.regexp)
+                    # EQL parses the string before Lucene parses the pattern.
+                    # Keep literal quotes escaped at both layers.
+                    pattern = pattern.replace(r'\"', r'\\\"')
                     if raw.startswith("^") and raw.endswith("$"):
                         prefix = raw[:-1]
                         if (len(prefix) - len(prefix.rstrip("\\"))) % 2 == 0:
@@ -1287,6 +1401,13 @@ class SigmaTranspiler:
                     lambda: _ElasticTypedEqlBackend(processing_pipeline=pipeline()),
                 )
             queries = es_backend.convert(col)
+            if source and (source.category == "dns_query" or write_scope):
+                guard = (
+                    'event.type in ("creation", "change")' if source.category == "file_event" else "dns.question.name != null"
+                )
+                queries = [scope_eql(q, guard) for q in queries]
+            elif source and source.product == "windows" and source.category == "process_creation":
+                queries = [scope_eql(q, 'host.os.type:"windows"') for q in queries]
             if not queries:
                 raise ValueError("No query returned from Elastic EQL backend")
             return "\n\n".join(queries)
