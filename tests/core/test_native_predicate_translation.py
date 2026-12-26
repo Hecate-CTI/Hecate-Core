@@ -173,3 +173,26 @@ def test_file_write_scope_warning_survives_conversion_cache():
         out = convert("file_event", single(TargetFilename="/opt/sample"), ["splunk_spl"], x_hecate_file_activity="write")
         query(out["splunk_spl"])
         assert "WRITE_SOURCE_REQUIRED" in [issue.code for issue in out["splunk_spl"].validation.issues]
+
+
+@pytest.mark.parametrize(
+    ("condition", "guard"),
+    [
+        ("exact or suffix", False),
+        ("exact and image", False),
+        ("exact or image", True),
+        ("image and not suffix", True),
+    ],
+)
+def test_dns_guard_only_when_a_match_can_lack_the_name(condition, guard):
+    selectors = {
+        "exact": {"QueryName": "sample.test"},
+        "suffix": {"QueryName|endswith": ".sample.test"},
+        "image": {"Image|endswith": "/client"},
+    }
+    detection = {name: item for name, item in selectors.items() if name in condition}
+    detection["condition"] = condition
+    eql = query(convert("dns_query", detection, ["elastic_eql"], "macos")["elastic_eql"])
+    assert ("dns.question.name != null" in eql) == guard
+    if condition == "exact or suffix":
+        assert eql == 'network where host.os.type:"macos" and (dns.question.name like~ ("sample.test", "*.sample.test"))'

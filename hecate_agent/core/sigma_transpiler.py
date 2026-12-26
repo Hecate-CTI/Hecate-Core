@@ -876,6 +876,7 @@ class SigmaTranspiler:
             detection_items,
             map_dns_image,
             needs_spl_where,
+            requires_dns_name,
             scope_eql,
             scope_mde_writes,
             scope_spl_dns,
@@ -1400,8 +1401,13 @@ class SigmaTranspiler:
                     "elastic_windows" if is_windows else "elastic_default",
                     lambda: _ElasticTypedEqlBackend(processing_pipeline=pipeline()),
                 )
+            # Check the Sigma tree before the backend maps the field names.
+            # Keep already scoped queries byte-stable for pinned customer packs.
+            add_dns_guard = source and source.category == "dns_query" and not all(
+                requires_dns_name(condition.parsed) for rule in col.rules for condition in rule.detection.parsed_condition
+            )
             queries = es_backend.convert(col)
-            if source and (source.category == "dns_query" or write_scope):
+            if source and (add_dns_guard or write_scope):
                 guard = (
                     'event.type in ("creation", "change")' if source.category == "file_event" else "dns.question.name != null"
                 )

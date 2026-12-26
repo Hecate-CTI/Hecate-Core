@@ -60,6 +60,17 @@ def map_dns_image(rule: Any) -> None:
         item.value = values
 
 
+def requires_dns_name(node: Any) -> bool:
+    """True only when every match already needs a positive QueryName predicate."""
+    if isinstance(node, ConditionAND):
+        return any(requires_dns_name(child) for child in node.args)
+    if isinstance(node, ConditionOR):
+        return bool(node.args) and all(requires_dns_name(child) for child in node.args)
+    return getattr(node, "field", None) == "QueryName" and isinstance(
+        getattr(node, "value", None), (SigmaString, SigmaRegularExpression)
+    )
+
+
 def needs_spl_where(node: Any, nested: bool = False) -> bool:
     """A piped regex is a global filter. It cannot represent an OR or a negated branch."""
     if isinstance(node, (ConditionAND, ConditionOR, ConditionNOT)):
