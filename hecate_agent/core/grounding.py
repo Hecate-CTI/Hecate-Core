@@ -641,6 +641,32 @@ def _scaffolding(value: str) -> bool:
     return lowered in _SCAFFOLDING or any(lowered.endswith("." + s) for s in _SCAFFOLDING)
 
 
+_QUERY_FORMATS = frozenset({"CQL", "EQL", "KQL", "LEQL", "S1QL", "SPL"})
+
+
+def _without_sigma_format_labels(prose: str) -> str:
+    """Keep the Sigma title and priority, including any names the source must support."""
+    header = "| Sigma rule | Priority | Generated formats |"
+    if header not in prose:
+        return prose
+    lines = prose.split("\n")
+    in_inventory = False
+    for i, line in enumerate(lines):
+        row = line.strip()
+        if row == header and i + 1 < len(lines) and lines[i + 1].strip() == "|---|---|---|":
+            in_inventory = True
+            continue
+        if not in_inventory:
+            continue
+        if not row.startswith("|") or not row.endswith("|") or row.count("|") != 4:
+            in_inventory = False
+            continue
+        prefix, _, formats = row[:-1].rpartition("|")
+        if all(label.strip() in _QUERY_FORMATS for label in formats.split(",")):
+            lines[i] = prefix + "|"
+    return "\n".join(lines)
+
+
 def _named_entities(prose: str) -> list[str]:
     """Pull the checkable named entities out of prose.
 
@@ -665,7 +691,8 @@ def _named_entities(prose: str) -> list[str]:
         keep(match)
 
     # All-caps families, scoped to sentences that already name a category.
-    for sentence in _SENTENCE_SPLIT_RE.split(prose):
+    # A title containing 'stealer' must not turn its adjacent query formats into families.
+    for sentence in _SENTENCE_SPLIT_RE.split(_without_sigma_format_labels(prose)):
         if not _CATEGORY_NOUN_RE.search(sentence):
             continue
         for token in _ALLCAPS_FAMILY_RE.findall(sentence):

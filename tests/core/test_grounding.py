@@ -503,6 +503,48 @@ def test_ordinary_protocol_acronyms_are_not_families():
     assert _named_entities("The loader used HTTP and SOCKS5 with HVNC.") == []
 
 
+def test_sigma_inventory_formats_are_not_malware_names():
+    draft = """| Sigma rule | Priority | Generated formats |
+|---|---|---|
+| [ClickFix Stealer activity](../../../queries/H-0038/example.yml) | high | CQL, EQL, KQL, LEQL, S1QL, SPL |
+| [PEEP browser RAT](../../../queries/H-0038/second.yml) | medium | LEQL, S1QL |
+"""
+    report = audit_draft(draft_text=draft, cti_text="Huntress described a ClickFix lure.")
+    assert [(c.value, c.status) for c in report.claims] == [("ClickFix", "asserted"), ("PEEP", "unsupported")]
+    assert "ClickFix" in [c.value for c in audit_draft(draft_text=draft, cti_text="").unsupported]
+
+
+@pytest.mark.parametrize("token", ["S1QL", "LEQL"])
+def test_format_token_is_still_a_claim_outside_the_format_column(token):
+    draft = f"""| Sigma rule | Priority | Generated formats |
+|---|---|---|
+| [The stealer called {token}](../../../queries/H-0038/example.yml) | high | LEQL, S1QL |
+"""
+    assert _named_entities(draft) == [token]
+    assert _named_entities(f"The stealer called {token} was active.") == [token]
+    assert _named_entities(f"| A stealer | family | {token} |") == [token]
+
+
+def test_unknown_labels_in_a_generated_format_cell_are_still_audited():
+    draft = """| Sigma rule | Priority | Generated formats |
+|---|---|---|
+| [A stealer](../../../queries/H-0038/example.yml) | high | LEQL, PEEP |
+"""
+    assert "PEEP" in _named_entities(draft)
+
+
+def test_format_exclusion_ends_with_the_sigma_table():
+    draft = """| Sigma rule | Priority | Generated formats |
+|---|---|---|
+| [A stealer](../../../queries/H-0038/example.yml) | high | LEQL, S1QL |
+
+| Event | Detail | Name |
+|---|---|---|
+| A stealer | family | S1QL |
+"""
+    assert _named_entities(draft) == ["S1QL"]
+
+
 def test_short_acronyms_are_excluded_by_length():
     """CVE, DNS, API and RAT are three characters; the length floor keeps them
     out without needing to enumerate them."""
