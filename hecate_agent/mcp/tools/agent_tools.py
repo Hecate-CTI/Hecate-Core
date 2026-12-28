@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 # function's score, so the number tracks how many tools are registered
 # rather than how branchy the registration is. There is no control flow
 # here to simplify -- splitting it would lower the metric and nothing else.
-def register_agent_tools(mcp: "FastMCP") -> None:  # type: ignore[name-defined]  # noqa: F821, C901
+def register_agent_tools(mcp: "MCPServer") -> None:  # type: ignore[name-defined]  # noqa: F821, C901
     """Register AI agent MCP tools."""
 
     @mcp.tool(

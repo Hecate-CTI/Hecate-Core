@@ -42,17 +42,17 @@ def _discover_plugin_tools() -> list:
         return list(entry_points().get("hecate_agent.mcp_tools", []))
 
 
-def create_server(workspace_path: Optional[str] = None) -> "FastMCP":  # type: ignore[name-defined]  # noqa: F821
+def create_server(workspace_path: Optional[str] = None) -> "MCPServer":  # type: ignore[name-defined]  # noqa: F821
     """Create and configure the Hecate MCP server.
 
     Args:
         workspace_path: Explicit workspace path (optional).
 
     Returns:
-        Configured FastMCP server instance.
+        Configured MCPServer instance.
     """
     try:
-        from mcp.server.fastmcp import FastMCP
+        from mcp.server import MCPServer
     except ImportError:
         raise ImportError("MCP dependencies not installed. Install with: pip install -e '.[mcp]'") from None
 
@@ -62,7 +62,7 @@ def create_server(workspace_path: Optional[str] = None) -> "FastMCP":  # type: i
     _workspace = find_workspace(workspace_path)
     load_workspace_config(_workspace)
 
-    mcp = FastMCP(
+    mcp = MCPServer(
         name="hecate",
         instructions=(
             "Hecate threat hunting server. "
@@ -114,9 +114,9 @@ def main(
     """Entry point for running the MCP server."""
     server = create_server(workspace_path)
     if transport in ("sse", "streamable-http"):
-        server.settings.host = host
-        server.settings.port = port
-    server.run(transport=transport)
+        server.run(transport=transport, host=host, port=port)
+    else:
+        server.run(transport=transport)
 
 
 def cli() -> None:

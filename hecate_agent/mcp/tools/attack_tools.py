@@ -3,7 +3,7 @@
 from hecate_agent.mcp.server import _json_result
 
 
-def register_attack_tools(mcp: "FastMCP") -> None:  # type: ignore[name-defined]  # noqa: F821
+def register_attack_tools(mcp: "MCPServer") -> None:  # type: ignore[name-defined]  # noqa: F821
     """Register ATT&CK-related MCP tools."""
 
     @mcp.tool(

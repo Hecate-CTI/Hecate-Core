@@ -3157,8 +3157,8 @@ Serves the MCP tools that mirror the CLI — hunts, investigations, research,
 agents, ATT&CK lookups and search — over the Model Context Protocol, so an
 assistant such as Claude Code can call them without shelling out.
 
-The server is built on `FastMCP` and therefore requires `mcp[cli]<2.0.0`; the
-2.0.0 release removed `mcp.server.fastmcp`. Install it with the `[mcp]` extra.
+The server is built on `mcp.server.MCPServer` and requires `mcp[cli]>=2.0.0,<3.0.0`.
+Install it with the `[mcp]` extra.
 
 ### Options
 

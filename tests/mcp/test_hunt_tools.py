@@ -85,8 +85,8 @@ def _call_tool(server, tool_name, arguments=None):
 
     async def _run():
         result = await server.call_tool(tool_name, arguments or {})
-        # call_tool returns (content_list, metadata_dict)
-        content_list = result[0] if isinstance(result, tuple) else result
+        # mcp 2.x returns CallToolResult (with .content); older versions returned (content_list, metadata_dict).
+        content_list = result.content if hasattr(result, "content") else (result[0] if isinstance(result, tuple) else result)
         text = content_list[0].text if content_list else ""
         return json.loads(text)
 
