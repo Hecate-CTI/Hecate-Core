@@ -2,6 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -85,12 +87,49 @@ def test_clear_backend_cache_also_invalidates_query_text(harness):
     assert len(harness["calls"]) == 2
 
 
-def test_concurrent_identical_requests_convert_once(harness):
+def test_concurrent_identical_requests_convert_once(harness, monkeypatch):
+    start = threading.Barrier(4, timeout=10)
+    original = st.SigmaTranspiler._transpile_single_target
+
+    def slow(self, rule, target):
+        time.sleep(0.05)  # release the GIL while the result is still pending
+        return original(self, rule, target)
+
+    def request(_):
+        start.wait()
+        return api.transpile_sigma_rule(RULE, [TARGET])[TARGET].query
+
+    monkeypatch.setattr(st.SigmaTranspiler, "_transpile_single_target", slow)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(lambda _: api.transpile_sigma_rule(RULE, [TARGET])[TARGET].query, range(4)))
+        results = list(pool.map(request, range(4)))
     assert len(set(results)) == 1
     assert len(harness["calls"]) == 1
     assert len(harness["validations"]) == 4
+
+
+def test_unrelated_conversions_can_overlap(harness, monkeypatch):
+    both = threading.Barrier(2, timeout=10)
+    original = st.SigmaTranspiler._transpile_single_target
+
+    def convert(self, rule, target):
+        both.wait()
+        return original(self, rule, target)
+
+    monkeypatch.setattr(st.SigmaTranspiler, "_transpile_single_target", convert)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda rule: api.transpile_sigma_rule(rule, [TARGET])[TARGET], [RULE, RULE + "\n"]))
+    assert all(result.success for result in results)
+    assert len(harness["calls"]) == 2
+
+
+def test_clear_during_conversion_does_not_repopulate_cache(harness, monkeypatch):
+    def convert(self, rule, target):
+        st.clear_backend_cache()
+        return "converted"
+
+    monkeypatch.setattr(st.SigmaTranspiler, "_transpile_single_target", convert)
+    assert api.transpile_sigma_rule(RULE, [TARGET])[TARGET].success
+    assert not st._QUERY_CACHE
 
 
 def test_cache_is_bounded_and_large_queries_are_not_retained(harness, monkeypatch):

@@ -19,6 +19,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, cast
+from weakref import WeakValueDictionary
 
 import yaml
 
@@ -80,6 +81,9 @@ _CACHE_LOCK = threading.Lock()
 # objects are rebuilt per call. The cache lives no longer than loaded backends.
 _QUERY_CACHE: OrderedDict[tuple[Any, ...], str] = OrderedDict()
 _QUERY_CACHE_LOCK = threading.RLock()
+# Only concurrent requests retain their per-conversion lock. A weak registry
+# keeps failed and oversized conversions from growing an unbounded lock table.
+_QUERY_LOCKS: WeakValueDictionary[tuple[Any, ...], threading.RLock] = WeakValueDictionary()
 MAX_QUERY_CACHE_ENTRIES = 256
 MAX_CACHED_QUERY_BYTES = 262144
 
@@ -269,6 +273,7 @@ def clear_backend_cache() -> None:
     """Invalidate converted queries together with backend/pipeline instances."""
     with _QUERY_CACHE_LOCK, _CACHE_LOCK:
         _QUERY_CACHE.clear()
+        _QUERY_LOCKS.clear()
         _BACKEND_CACHE.clear()
 
 
@@ -841,11 +846,23 @@ class SigmaTranspiler:
         # Custom subclasses may have per-instance conversion settings. Do not
         # share their output across instances without a declared settings key.
         cacheable = type(self) is SigmaTranspiler
+        if not cacheable:
+            return self._convert_and_validate(rule_yaml, target, key, None)
+        with _QUERY_CACHE_LOCK:
+            lock = _QUERY_LOCKS.setdefault(key, threading.RLock())
+        # Keep unrelated conversions parallel. A second caller for the same
+        # key must see the first caller's validated result before deciding.
+        with lock:
+            return self._convert_and_validate(rule_yaml, target, key, lock)
+
+    def _convert_and_validate(
+        self, rule_yaml: str, target: str, key: tuple[Any, ...], lock: threading.RLock | None
+    ) -> tuple[str, QueryValidationResult]:
+        cacheable = lock is not None
         with _QUERY_CACHE_LOCK:
             query = _QUERY_CACHE.get(key) if cacheable else None
-        # Convert outside the lock so parallel transpile work is not serialized.
         if query is None:
-            query = converter(normalizer(rule_yaml, target), target)
+            query = self._transpile_single_target(self.normalize_rule_for_backend(rule_yaml, target), target)
         validation = self.validator.validate(target, query)
         if "x_hecate_file_activity" in rule_yaml and target not in {self.TARGET_ELASTIC, self.TARGET_MDE}:
             doc = yaml.safe_load(rule_yaml)
@@ -859,6 +876,8 @@ class SigmaTranspiler:
                 )
         if cacheable:
             with _QUERY_CACHE_LOCK:
+                if _QUERY_LOCKS.get(key) is not lock:
+                    return query, validation  # cleared while the conversion ran
                 if validation.is_valid and query and len(query.encode("utf-8")) <= MAX_CACHED_QUERY_BYTES:
                     _QUERY_CACHE[key] = query
                     _QUERY_CACHE.move_to_end(key)
