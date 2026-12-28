@@ -56,76 +56,82 @@ _URLSCAN_CACHE: Dict[str, Tuple[float, str]] = {}
 _URLSCAN_CACHE_TTL: float = 86400.0  # 24-hour cache TTL
 
 
+_DIRECT_WRITE_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r'navigator\.clipboard\.writeText\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"\s*\)', re.IGNORECASE | re.DOTALL),
+    re.compile(r"navigator\.clipboard\.writeText\(\s*'([^'\\]*(?:\\.[^'\\]*)*)'\s*\)", re.IGNORECASE | re.DOTALL),
+    re.compile(r"navigator\.clipboard\.writeText\(\s*`([^`\\]*(?:\\.[^`\\]*)*)`\s*\)", re.IGNORECASE | re.DOTALL),
+)
+_VAR_WRITE_REF_RE = re.compile(r"navigator\.clipboard\.writeText\(\s*([a-zA-Z0-9_$]+)\s*\)", re.IGNORECASE)
+_CAPTCHA_PROMPT_RE = re.compile(
+    r"""(verify\s+you\s+are\s+human|cloudflare\s+human\s+verification|robot\s+check|press\s+(?:win(?:dows)?(?:\s*key)?\s*\+\s*r|ctrl\s*\+\s*v|cmd\s*\+\s*v|terminal))""",
+    re.IGNORECASE,
+)
+_CMD_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    (
+        "powershell",
+        re.compile(
+            r"""(?:powershell(?:\.exe)?|pwsh)\s+(?:-[a-zA-Z0-9_\-]+\s+)*(?:-[eE](?:nc(?:odedcommand)?)?|iex|invoke-expression)\s+["'`]?([^"'`\n;]+)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "bash",
+        re.compile(
+            r"""(?:curl|wget)\s+-[sSfLkA-Za-z0-9\-_./:=?&]+\s+https?://[^\s;&"'`]+(?:\s*\|\s*(?:ba)?sh\b)?""",
+            re.IGNORECASE,
+        ),
+    ),
+    ("mshta", re.compile(r"""mshta(?:\.exe)?\s+https?://[^\s;&"'`]+""", re.IGNORECASE)),
+    ("osascript", re.compile(r"""osascript\s+-e\s+["']([^"']+)["']""", re.IGNORECASE)),
+)
+
+
+def _find_var_assignment_literal(text: str, var_name: str) -> Optional[str]:
+    escaped = re.escape(var_name)
+    for quote, body in (('"', r'[^"\\]*(?:\\.[^"\\]*)*'), ("'", r"[^'\\]*(?:\\.[^'\\]*)*"), ("`", r"[^`\\]*(?:\\.[^`\\]*)*")):
+        match = re.search(rf"(?:const|let|var)\s+{escaped}\s*=\s*{quote}({body}){quote}", text, re.IGNORECASE | re.DOTALL)
+        if match:
+            return match.group(1)
+    return None
+
+
 def extract_web_lure_payloads(text: str) -> List[Dict[str, str]]:
     """Inspect HTML/DOM/script contents to detect ClickFix, fake CAPTCHA, and clipboard injection lures."""
     results: List[Dict[str, str]] = []
     if not text:
         return results
+    seen_commands: Set[str] = set()
 
     # 1. Direct clipboard writing literals: navigator.clipboard.writeText("...")
-    direct_matches = re.finditer(
-        r"""navigator\.clipboard\.writeText\(\s*(["'`])((?:\\.|(?!\1).)*)\1\s*\)""",
-        text,
-        re.IGNORECASE | re.DOTALL,
-    )
-    for dm in direct_matches:
-        raw = dm.group(2).replace(r"\"", '"').replace(r"\'", "'").strip()
-        if raw and len(raw) >= 4:
-            results.append({"command": raw, "source": "clipboard_writeText", "lure": "direct_clipboard_injection"})
+    for direct_pat in _DIRECT_WRITE_PATTERNS:
+        for dm in direct_pat.finditer(text):
+            raw = dm.group(1).replace(r"\"", '"').replace(r"\'", "'").strip()
+            if raw and len(raw) >= 4 and raw not in seen_commands:
+                seen_commands.add(raw)
+                results.append({"command": raw, "source": "clipboard_writeText", "lure": "direct_clipboard_injection"})
 
     # 2. Variable-based clipboard writing: const cmd = "..."; navigator.clipboard.writeText(cmd);
-    var_matches = re.finditer(
-        r"""navigator\.clipboard\.writeText\(\s*([a-zA-Z0-9_$]+)\s*\)""",
-        text,
-        re.IGNORECASE,
-    )
-    for vm in var_matches:
+    for vm in _VAR_WRITE_REF_RE.finditer(text):
         var_name = vm.group(1)
         if var_name.lower() not in {"data", "event", "e"}:
-            var_def = re.search(
-                rf"""(?:const|let|var)\s+{re.escape(var_name)}\s*=\s*(["'`])((?:\\.|(?!\1).)*)\1""",
-                text,
-                re.IGNORECASE | re.DOTALL,
-            )
-            if var_def:
-                raw = var_def.group(2).replace(r"\"", '"').replace(r"\'", "'").strip()
-                if raw and len(raw) >= 4 and not any(r["command"] == raw for r in results):
+            literal = _find_var_assignment_literal(text, var_name)
+            if literal is not None:
+                raw = literal.replace(r"\"", '"').replace(r"\'", "'").strip()
+                if raw and len(raw) >= 4 and raw not in seen_commands:
+                    seen_commands.add(raw)
                     results.append(
                         {"command": raw, "source": f"clipboard_var({var_name})", "lure": "variable_clipboard_injection"}
                     )
 
     # 3. Fake CAPTCHA / Human verification prompt
-    has_captcha_prompt = bool(
-        re.search(
-            r"""(verify\s+you\s+are\s+human|cloudflare\s+human\s+verification|robot\s+check|press\s+(?:win(?:dows)?(?:\s*key)?\s*\+\s*r|ctrl\s*\+\s*v|cmd\s*\+\s*v|terminal))""",
-            text,
-            re.IGNORECASE,
-        )
-    )
+    has_captcha_prompt = bool(_CAPTCHA_PROMPT_RE.search(text))
 
     # 4. Known command execution patterns in scripts
-    cmd_patterns = [
-        (
-            "powershell",
-            re.compile(
-                r"""(?:powershell(?:\.exe)?|pwsh)\s+(?:-[a-zA-Z0-9_\-]+\s+)*(?:-[eE](?:nc(?:odedcommand)?)?|iex|invoke-expression)\s+["'`]?([^"'`\n;]+)""",
-                re.IGNORECASE,
-            ),
-        ),
-        (
-            "bash",
-            re.compile(
-                r"""(?:curl|wget)\s+-[sSfLkA-Za-z0-9\-_./:=?&]+\s+https?://[^\s;&"'`]+(?:\s*\|\s*(?:ba)?sh\b)?""",
-                re.IGNORECASE,
-            ),
-        ),
-        ("mshta", re.compile(r"""mshta(?:\.exe)?\s+https?://[^\s;&"'`]+""", re.IGNORECASE)),
-        ("osascript", re.compile(r"""osascript\s+-e\s+["']([^"']+)["']""", re.IGNORECASE)),
-    ]
-    for ctype, pat in cmd_patterns:
+    for ctype, pat in _CMD_PATTERNS:
         for match in pat.finditer(text):
             cmd = match.group(0).strip().rstrip("\\")
-            if len(cmd) >= 8 and not any(r["command"] == cmd for r in results):
+            if len(cmd) >= 8 and cmd not in seen_commands:
+                seen_commands.add(cmd)
                 results.append(
                     {
                         "command": cmd,
