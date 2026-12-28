@@ -1,5 +1,6 @@
 """Regression coverage for event-specific Windows briefs and native EQL."""
 
+from pathlib import PureWindowsPath
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +16,7 @@ from hecate_agent.api import generate_sigma_with_metrics
 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
 from hecate_agent.core.sigma_semantics import field_outside_category
 
+RUN_KEY = PureWindowsPath(r"\REGISTRY\MACHINE\SOFTWARE", "Microsoft", "Windows", "CurrentVersion")
 IMAGE = r"C:\Users\Example User\Downloads\sample.exe"
 TASK = "Windows Security event 4698 for creation and 4702 for changes to a task command in Downloads or local Temp."
 LSASS = "Windows Sysmon event ID 10 access to lsass.exe from Downloads or local Temp."
@@ -51,7 +53,7 @@ REGISTRY = "Windows Security event 4657 registry Run and RunOnce values in Downl
             "T1547.001",
             "windows_registry_value",
             4657,
-            dict(ObjectName=r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", NewValue=f'"{IMAGE}"'),
+            dict(ObjectName=str(RUN_KEY / "RunOnce"), NewValue=f'"{IMAGE}"'),
             dict(NewValue=f'agent.exe "{IMAGE}"'),
         ),
         (
