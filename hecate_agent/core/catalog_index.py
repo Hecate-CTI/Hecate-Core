@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -17,6 +18,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 log = logging.getLogger(__name__)
 Parser = Callable[[Path, str], Dict[str, Any]]
 Tokens = Callable[[Dict[str, Any]], Iterable[Tuple[str, str]]]
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[str] = set()
 
 
 def file_fingerprint(path: Path) -> Tuple[int, ...]:
@@ -60,6 +63,11 @@ class CatalogIndex:
     def _connect(self) -> sqlite3.Connection:
         self.database.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.database, timeout=0.2)
+        db_key = str(self.database.resolve())
+        with _SCHEMA_LOCK:
+            needs_init = db_key not in _INITIALIZED_DBS or not self.database.exists()
+        if not needs_init:
+            return conn
         try:
             conn.execute("""CREATE TABLE IF NOT EXISTS documents (
                 namespace TEXT NOT NULL, path TEXT NOT NULL, signature TEXT NOT NULL,
@@ -68,6 +76,8 @@ class CatalogIndex:
             conn.execute("""CREATE TABLE IF NOT EXISTS lookups (
                 namespace TEXT NOT NULL, kind TEXT NOT NULL, token TEXT NOT NULL, path TEXT NOT NULL,
                 PRIMARY KEY(namespace,kind,token,path))""")
+            with _SCHEMA_LOCK:
+                _INITIALIZED_DBS.add(db_key)
             return conn
         except BaseException:
             conn.close()
@@ -88,22 +98,16 @@ class CatalogIndex:
             conn = self._connect()
             if not prune and len(paths) == 1:
                 rows = conn.execute(
-                    "SELECT path,signature,digest,mtime_ns,payload FROM documents WHERE namespace=? AND path=?",
+                    "SELECT path,signature,digest,mtime_ns FROM documents WHERE namespace=? AND path=?",
                     (self.namespace, str(paths[0])),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT path,signature,digest,mtime_ns,payload FROM documents WHERE namespace=?",
+                    "SELECT path,signature,digest,mtime_ns FROM documents WHERE namespace=?",
                     (self.namespace,),
                 ).fetchall()
-            self._rows = {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
-            for key, row in list(self._rows.items()):
-                if row[3] is not None:
-                    try:
-                        if not isinstance(json.loads(row[3], object_hook=_decode), dict):
-                            raise ValueError("Invalid catalog payload")
-                    except (ValueError, TypeError):
-                        self._rows[key] = ("", "", row[2], None)
+            # Keep payload as None until entries() or a same-digest reuse explicitly needs it.
+            self._rows = {row[0]: (row[1], row[2], row[3], None) for row in rows}
             self._persistent = True
         except (OSError, sqlite3.Error):
             if conn is not None:
@@ -114,6 +118,7 @@ class CatalogIndex:
 
         live = set()
         changed = []
+        parsed_by_key: Dict[str, Dict[str, Any]] = {}
         for path in paths:
             key = str(path)
             try:
@@ -127,6 +132,7 @@ class CatalogIndex:
                 continue
             payload = None
             digest = ""
+            reused_payload = False
             try:
                 for _ in range(2):
                     content = path.read_text(encoding="utf-8")
@@ -138,10 +144,23 @@ class CatalogIndex:
                     raise OSError("File changed during catalog refresh")
                 encoded_signature = json.dumps(signature)
                 digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-                if old and old[1] == digest and old[3] is not None:
-                    payload = old[3]
-                else:
+                if old and old[1] == digest and conn is not None:
+                    existing_payload = conn.execute(
+                        "SELECT payload FROM documents WHERE namespace=? AND path=?",
+                        (self.namespace, key),
+                    ).fetchone()
+                    if existing_payload and existing_payload[0] is not None:
+                        try:
+                            decoded = json.loads(existing_payload[0], object_hook=_decode)
+                            if isinstance(decoded, dict):
+                                payload = existing_payload[0]
+                                parsed_by_key[key] = decoded
+                                reused_payload = True
+                        except (ValueError, TypeError):
+                            payload = None
+                if not reused_payload:
                     parsed = parser(path, content)
+                    parsed_by_key[key] = parsed
                     try:
                         payload = json.dumps(parsed, default=_encode)
                     except (TypeError, ValueError):
@@ -161,7 +180,9 @@ class CatalogIndex:
         if conn is None:
             return
         lookup_updates = {
-            key: list(tokens(json.loads(row[3], object_hook=_decode))) for key, row in changed if tokens and row[3] is not None
+            key: list(tokens(parsed_by_key[key]))
+            for key, row in changed
+            if tokens and row[3] is not None and key in parsed_by_key
         }
         try:
             with conn:
@@ -181,7 +202,35 @@ class CatalogIndex:
         finally:
             conn.close()
 
+    def _hydrate_payloads(self) -> None:
+        if not self._persistent:
+            return
+        missing = [path for path, row in self._rows.items() if row[3] is None and path not in self._uncached]
+        if not missing:
+            return
+        conn = None
+        try:
+            conn = self._connect()
+            rows = conn.execute(
+                "SELECT path, payload FROM documents WHERE namespace=? AND payload IS NOT NULL",
+                (self.namespace,),
+            ).fetchall()
+            for path, payload in rows:
+                if path in self._rows and self._rows[path][3] is None:
+                    try:
+                        if isinstance(json.loads(payload, object_hook=_decode), dict):
+                            old = self._rows[path]
+                            self._rows[path] = (old[0], old[1], old[2], payload)
+                    except (ValueError, TypeError):
+                        continue
+        except (OSError, sqlite3.Error):
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
     def entries(self) -> List[CatalogEntry]:
+        self._hydrate_payloads()
         return [
             CatalogEntry(
                 Path(path), row[2], json.loads(row[3], object_hook=_decode) if row[3] is not None else self._uncached[path]

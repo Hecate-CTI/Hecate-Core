@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from hecate_agent.enrichment.result import report
 
-import functools
+from collections import OrderedDict
 import logging
 import re
-from typing import Any, Dict, List, Set
+import threading
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from hecate_agent.core.http_pool import pooled_get
 
@@ -222,15 +224,100 @@ def query_vulncheck_cve(cve: str) -> str:
         return report(f"Error querying VulnCheck: {e}")
 
 
-@functools.lru_cache(maxsize=16)
-def _fetch_msrc_document(doc_id: str) -> Dict[str, Any]:
+_MSRC_DOC_CACHE_MAX = 16
+_MSRC_DOC_TTL_SEC = 6 * 3600
+_MSRC_UPDATES_TTL_SEC = 3600
+_MSRC_LOCK = threading.Lock()
+_MSRC_DOC_CACHE: OrderedDict[str, Tuple[float, Dict[str, Tuple[str, str, str, str]]]] = OrderedDict()
+_MSRC_UPDATES_CACHE: Tuple[float, List[str]] | None = None
+
+
+def _extract_msrc_index(data: Dict[str, Any]) -> Dict[str, Tuple[str, str, str, str]]:
+    """Discard bulky CVRF JSON immediately, retaining only compact CVE summary tuples."""
+    index: Dict[str, Tuple[str, str, str, str]] = {}
+    for vuln in data.get("Vulnerability", []):
+        if not isinstance(vuln, dict):
+            continue
+        cve_id = vuln.get("CVE")
+        if not isinstance(cve_id, str) or not cve_id:
+            continue
+        title = vuln.get("Title", {}).get("Value", "") if isinstance(vuln.get("Title"), dict) else ""
+        cvss = ""
+        for score in vuln.get("CVSSScoreSets", []):
+            if isinstance(score, dict) and score.get("BaseScore"):
+                cvss = str(score.get("BaseScore"))
+                break
+        severity = ""
+        exploitability = ""
+        for threat in vuln.get("Threats", []):
+            if not isinstance(threat, dict):
+                continue
+            desc = threat.get("Description", {}).get("Value", "") if isinstance(threat.get("Description"), dict) else ""
+            if threat.get("Type") == 3 and not severity:
+                severity = desc
+            if "Exploited:" in desc or "Exploitation" in desc:
+                exploitability = desc
+        index[cve_id] = (title, cvss, severity, exploitability)
+    return index
+
+
+def _fetch_msrc_index(doc_id: str) -> Optional[Dict[str, Tuple[str, str, str, str]]]:
+    now = time.monotonic()
+    with _MSRC_LOCK:
+        cached = _MSRC_DOC_CACHE.get(doc_id)
+        if cached and (now - cached[0]) < _MSRC_DOC_TTL_SEC:
+            _MSRC_DOC_CACHE.move_to_end(doc_id)
+            return cached[1]
+        if cached:
+            _MSRC_DOC_CACHE.pop(doc_id, None)
+
     url = f"https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/{doc_id}"
     resp = pooled_get(url, headers={"Accept": "application/json"}, timeout=8.0)
-    if resp.status_code == 200:
-        data = resp.json()
-        if isinstance(data, dict):
-            return data
-    return {}
+    if resp.status_code != 200:
+        return None
+    data = resp.json()
+    if not isinstance(data, dict):
+        return None
+    index = _extract_msrc_index(data)
+    with _MSRC_LOCK:
+        _MSRC_DOC_CACHE[doc_id] = (time.monotonic(), index)
+        _MSRC_DOC_CACHE.move_to_end(doc_id)
+        while len(_MSRC_DOC_CACHE) > _MSRC_DOC_CACHE_MAX:
+            _MSRC_DOC_CACHE.popitem(last=False)
+    return index
+
+
+def _fetch_msrc_update_ids() -> Tuple[Optional[List[str]], Optional[int]]:
+    global _MSRC_UPDATES_CACHE
+    now = time.monotonic()
+    with _MSRC_LOCK:
+        if _MSRC_UPDATES_CACHE and (now - _MSRC_UPDATES_CACHE[0]) < _MSRC_UPDATES_TTL_SEC:
+            return _MSRC_UPDATES_CACHE[1], None
+
+    updates_url = "https://api.msrc.microsoft.com/cvrf/v2.0/updates"
+    resp = pooled_get(updates_url, headers={"Accept": "application/json"}, timeout=6.0)
+    if resp.status_code != 200:
+        return None, resp.status_code
+    updates = resp.json().get("value") or []
+    ids = [u["ID"] for u in updates if isinstance(u, dict) and isinstance(u.get("ID"), str)]
+    with _MSRC_LOCK:
+        _MSRC_UPDATES_CACHE = (time.monotonic(), ids)
+    return ids, None
+
+
+def _clear_msrc_cache() -> None:
+    global _MSRC_UPDATES_CACHE
+    with _MSRC_LOCK:
+        _MSRC_DOC_CACHE.clear()
+        _MSRC_UPDATES_CACHE = None
+
+
+def _fetch_msrc_document(doc_id: str) -> Dict[str, Any]:
+    """Compatibility wrapper returning the compact CVE index (never raw CVRF JSON)."""
+    return dict(_fetch_msrc_index(doc_id) or {})
+
+
+_fetch_msrc_document.cache_clear = _clear_msrc_cache  # type: ignore[attr-defined]
 
 
 def query_msrc_cve(cve: str) -> str:
@@ -242,38 +329,25 @@ def query_msrc_cve(cve: str) -> str:
     year = m.group(1)
 
     try:
-        updates_url = "https://api.msrc.microsoft.com/cvrf/v2.0/updates"
-        resp = pooled_get(updates_url, headers={"Accept": "application/json"}, timeout=6.0)
-        if resp.status_code != 200:
-            return report(f"MSRC API error (HTTP {resp.status_code})")
-        updates = resp.json().get("value") or []
-        matching_docs = [u["ID"] for u in updates if isinstance(u, dict) and u.get("ID", "").startswith(year)]
+        update_ids, err_status = _fetch_msrc_update_ids()
+        if err_status is not None or update_ids is None:
+            return report(f"MSRC API error (HTTP {err_status})")
+        matching_docs = [doc_id for doc_id in update_ids if doc_id.startswith(year)]
         for doc_id in matching_docs[:12]:
-            doc = _fetch_msrc_document(doc_id)
-            for vuln in doc.get("Vulnerability", []):
-                if vuln.get("CVE") == clean_cve:
-                    title = vuln.get("Title", {}).get("Value", "")
-                    cvss = ""
-                    for s in vuln.get("CVSSScoreSets", []):
-                        if s.get("BaseScore"):
-                            cvss = str(s.get("BaseScore"))
-                            break
-                    severity = ""
-                    exploitability = ""
-                    for t in vuln.get("Threats", []):
-                        desc = t.get("Description", {}).get("Value", "")
-                        if t.get("Type") == 3 and not severity:
-                            severity = desc
-                        if "Exploited:" in desc or "Exploitation" in desc:
-                            exploitability = desc
-                    parts = [f"MSRC: {title}"]
-                    if severity:
-                        parts.append(f"Severity: {severity}")
-                    if cvss:
-                        parts.append(f"CVSS: {cvss}")
-                    if exploitability:
-                        parts.append(f"Exploitability: {exploitability}")
-                    return report(" · ".join(parts))
+            index = _fetch_msrc_index(doc_id)
+            if not index:
+                continue
+            entry = index.get(clean_cve)
+            if entry is not None:
+                title, cvss, severity, exploitability = entry
+                parts = [f"MSRC: {title}"]
+                if severity:
+                    parts.append(f"Severity: {severity}")
+                if cvss:
+                    parts.append(f"CVSS: {cvss}")
+                if exploitability:
+                    parts.append(f"Exploitability: {exploitability}")
+                return report(" · ".join(parts))
         return report(f"Not listed in Microsoft Security Updates ({clean_cve}).")
     except Exception as e:
         return report(f"Error querying MSRC: {e}")

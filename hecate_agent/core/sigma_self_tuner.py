@@ -17,6 +17,7 @@ Closed-Loop Tuning Workflow:
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 from dataclasses import dataclass, field
@@ -255,7 +256,7 @@ class SigmaSelfTuner:
         intrusion_events: Sequence[Dict[str, Any]],
     ) -> Tuple[Dict[str, Any], List[str]]:
         """Programmatically refine the rule logic using diagnostic traces."""
-        refined_dict = yaml.safe_load(yaml.dump(current_rule_dict))
+        refined_dict = copy.deepcopy(current_rule_dict)
         actions: List[str] = []
         detection = refined_dict.setdefault("detection", {})
 
