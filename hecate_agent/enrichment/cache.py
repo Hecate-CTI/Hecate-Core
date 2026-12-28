@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import threading
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, TypeVar, overload
 
 K = TypeVar("K")
 V = TypeVar("V")
+T = TypeVar("T")
 
 
 class BoundedLRUCache(OrderedDict[K, V], Generic[K, V]):
@@ -17,6 +18,12 @@ class BoundedLRUCache(OrderedDict[K, V], Generic[K, V]):
         super().__init__()
         self._maxsize = max(1, maxsize)
         self._lock = threading.Lock()
+
+    @overload
+    def get(self, key: K, default: None = None) -> V | None: ...
+
+    @overload
+    def get(self, key: K, default: T) -> V | T: ...
 
     def get(self, key: K, default: Any = None) -> Any:
         with self._lock:
