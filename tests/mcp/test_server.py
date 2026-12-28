@@ -192,9 +192,7 @@ class TestServerMainAndCli:
         mock_server = MagicMock()
         with patch("hecate_agent.mcp.server.create_server", return_value=mock_server):
             main(transport="sse")
-            assert mock_server.settings.host == "127.0.0.1"
-            assert mock_server.settings.port == 3100
-            mock_server.run.assert_called_once_with(transport="sse")
+            mock_server.run.assert_called_once_with(transport="sse", host="127.0.0.1", port=3100)
 
     def test_main_custom_host_and_port(self):
         from unittest.mock import MagicMock
@@ -203,9 +201,7 @@ class TestServerMainAndCli:
         mock_server = MagicMock()
         with patch("hecate_agent.mcp.server.create_server", return_value=mock_server):
             main(transport="sse", host="0.0.0.0", port=8080)
-            assert mock_server.settings.host == "0.0.0.0"
-            assert mock_server.settings.port == 8080
-            mock_server.run.assert_called_once_with(transport="sse")
+            mock_server.run.assert_called_once_with(transport="sse", host="0.0.0.0", port=8080)
 
     def test_cli_passes_host_and_port(self):
         from hecate_agent.mcp.server import cli

@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 # function's score, so the number tracks how many tools are registered
 # rather than how branchy the registration is. There is no control flow
 # here to simplify -- splitting it would lower the metric and nothing else.
-def register_search_tools(mcp: "FastMCP") -> None:  # type: ignore[name-defined]  # noqa: F821, C901
+def register_search_tools(mcp: "MCPServer") -> None:  # type: ignore[name-defined]  # noqa: F821, C901
     """Register search-related MCP tools."""
 
     @mcp.tool(
@@ -45,7 +45,7 @@ def register_search_tools(mcp: "FastMCP") -> None:  # type: ignore[name-defined]
         #
         # Passes workspace explicitly rather than os.chdir()-ing into it for
         # the call's duration: chdir is process-wide, and if this server
-        # ever runs sync tool calls on separate threads (as e.g. FastMCP's
+        # ever runs sync tool calls on separate threads (as e.g. MCPServer's
         # asyncio.to_thread dispatch would), two concurrent hecate_similar
         # calls chdir-ing into place could race each other's cwd.
         workspace = get_workspace()

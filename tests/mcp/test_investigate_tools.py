@@ -32,7 +32,7 @@ def _call_tool(server, tool_name, arguments=None):
 
     async def _run():
         result = await server.call_tool(tool_name, arguments or {})
-        content_list = result[0] if isinstance(result, tuple) else result
+        content_list = result.content if hasattr(result, "content") else (result[0] if isinstance(result, tuple) else result)
         text = content_list[0].text if content_list else ""
         return json.loads(text)
 
