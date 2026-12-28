@@ -7,9 +7,10 @@ from hecate_agent.enrichment.result import report
 import logging
 import re
 import time
-from typing import Dict, List, Set, Tuple
+from typing import List, Set, Tuple
 
 from hecate_agent.core.http_pool import pooled_get
+from hecate_agent.enrichment.cache import BoundedLRUCache
 from hecate_agent.enrichment.constants import _KNOWN_PUBLISHER_DOMAINS
 
 
@@ -41,7 +42,7 @@ def _get_known_publishers() -> Set[str]:
     return getattr(enrichment, "_KNOWN_PUBLISHER_DOMAINS", set())
 
 
-_CRTSH_CACHE: Dict[str, Tuple[float, str, List[str]]] = {}
+_CRTSH_CACHE: BoundedLRUCache[str, Tuple[float, str, List[str]]] = BoundedLRUCache(maxsize=512)
 
 
 _CRTSH_CACHE_TTL: float = 86400.0  # 24-hour cache TTL

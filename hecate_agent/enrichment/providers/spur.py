@@ -12,6 +12,7 @@ from typing import Any, Dict, Set, Tuple, cast
 import httpx
 
 from hecate_agent.core.http_pool import pooled_get
+from hecate_agent.enrichment.cache import BoundedLRUCache
 
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def _get_known_publishers() -> Set[str]:
     return getattr(enrichment, "_KNOWN_PUBLISHER_DOMAINS", set())
 
 
-_SPUR_CACHE: Dict[str, Tuple[float, str, Dict[str, Any]]] = {}
+_SPUR_CACHE: BoundedLRUCache[str, Tuple[float, str, Dict[str, Any]]] = BoundedLRUCache(maxsize=512)
 
 
 _SPUR_CACHE_TTL: float = 86400.0  # 24-hour cache TTL

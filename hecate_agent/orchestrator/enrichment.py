@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
 import logging
@@ -636,6 +637,43 @@ def _deadline_remaining(deadline: float) -> float:
     return max(0.0, deadline - time.monotonic())
 
 
+_SHARED_POOL_LOCK = threading.Lock()
+_OUTER_POOL: ThreadPoolExecutor | None = None
+_INNER_POOL: ThreadPoolExecutor | None = None
+
+
+def _get_outer_pool() -> ThreadPoolExecutor:
+    """Bounded shared pool for per-indicator tasks (never waits on itself)."""
+    global _OUTER_POOL
+    with _SHARED_POOL_LOCK:
+        if _OUTER_POOL is None:
+            _OUTER_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="hecate-enrich-ind")
+        return _OUTER_POOL
+
+
+def _get_inner_pool() -> ThreadPoolExecutor:
+    """Separate bounded shared pool for provider calls (prevents outer/inner deadlock)."""
+    global _INNER_POOL
+    with _SHARED_POOL_LOCK:
+        if _INNER_POOL is None:
+            _INNER_POOL = ThreadPoolExecutor(max_workers=24, thread_name_prefix="hecate-enrich-prov")
+        return _INNER_POOL
+
+
+def _shutdown_shared_pools() -> None:
+    global _OUTER_POOL, _INNER_POOL
+    with _SHARED_POOL_LOCK:
+        outer, inner = _OUTER_POOL, _INNER_POOL
+        _OUTER_POOL = None
+        _INNER_POOL = None
+    for pool in (outer, inner):
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+atexit.register(_shutdown_shared_pools)
+
+
 @contextmanager
 def _nonblocking_pool(max_workers: int) -> Iterator[ThreadPoolExecutor]:
     """Thread pool that does not stall exit on hung provider calls."""
@@ -758,21 +796,21 @@ def _generate_enrichment_summary_body(
             "tf": ("ThreatFox", lambda: query_threatfox(h)),
             "misp": ("MISP", lambda: query_misp_indicator(h)),
         }
-        with _nonblocking_pool(max_workers=min(len(tasks), 6)) as pool:
-            futures = {
-                key: pool.submit(_query_provider_bounded, rec, service, fn, h, "hash") for key, (service, fn) in tasks.items()
-            }
-            got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
-            res = got["vt"]
-            otx_res = got["otx"]
-            ha_res = got["ha"]
-            triage_res = got["triage"]
-            mb_res = got["mb"]
-            ss_hash_res = got["ss"]
-            sslbl_res = got["sslbl"]
-            urlhaus_res = got["urlhaus"]
-            threatfox_res = got["tf"]
-            misp_res = got["misp"]
+        pool = _get_inner_pool()
+        futures = {
+            key: pool.submit(_query_provider_bounded, rec, service, fn, h, "hash") for key, (service, fn) in tasks.items()
+        }
+        got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
+        res = got["vt"]
+        otx_res = got["otx"]
+        ha_res = got["ha"]
+        triage_res = got["triage"]
+        mb_res = got["mb"]
+        ss_hash_res = got["ss"]
+        sslbl_res = got["sslbl"]
+        urlhaus_res = got["urlhaus"]
+        threatfox_res = got["tf"]
+        misp_res = got["misp"]
 
         lines = [
             f"- **Hash {h}**:\n"
@@ -810,26 +848,26 @@ def _generate_enrichment_summary_body(
             "tf": ("ThreatFox", lambda: query_threatfox(ip)),
             "misp": ("MISP", lambda: query_misp_indicator(ip)),
         }
-        with _nonblocking_pool(max_workers=min(len(tasks), 6)) as pool:
-            futures = {
-                key: pool.submit(_query_provider_bounded, rec, service, fn, ip, "ip") for key, (service, fn) in tasks.items()
-            }
-            got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
-            geoip_res = got["geoip"]
-            rdap_ip_res = got["rdap"]
-            vt_res = got["vt"]
-            otx_res = got["otx"]
-            feodo_res = got["feodo"]
-            abuseipdb_res = got["abuseipdb"]
-            anon_res = got["anon"]
-            spur_res = got["spur"]
-            pdns_res = got["pdns"]
-            gn_res = got["gn"]
-            shodan_res = got["shodan"]
-            censys_res = got["censys"]
-            ss_ip_res = got["ss"]
-            threatfox_res = got["tf"]
-            misp_res = got["misp"]
+        pool = _get_inner_pool()
+        futures = {
+            key: pool.submit(_query_provider_bounded, rec, service, fn, ip, "ip") for key, (service, fn) in tasks.items()
+        }
+        got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
+        geoip_res = got["geoip"]
+        rdap_ip_res = got["rdap"]
+        vt_res = got["vt"]
+        otx_res = got["otx"]
+        feodo_res = got["feodo"]
+        abuseipdb_res = got["abuseipdb"]
+        anon_res = got["anon"]
+        spur_res = got["spur"]
+        pdns_res = got["pdns"]
+        gn_res = got["gn"]
+        shodan_res = got["shodan"]
+        censys_res = got["censys"]
+        ss_ip_res = got["ss"]
+        threatfox_res = got["tf"]
+        misp_res = got["misp"]
 
         lines = [
             f"- **IP {ip}**:\n"
@@ -875,21 +913,21 @@ def _generate_enrichment_summary_body(
             "tf": ("ThreatFox", lambda: query_threatfox(d)),
             "misp": ("MISP", lambda: query_misp_indicator(d)),
         }
-        with _nonblocking_pool(max_workers=min(len(tasks), 6)) as pool:
-            futures = {
-                key: pool.submit(_query_provider_bounded, rec, service, fn, d, "domain")
-                for key, (service, fn) in tasks.items()
-            }
-            got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
-            vt_res = got["vt"]
-            otx_res = got["otx"]
-            rdap_res = got["rdap"]
-            urlscan_res = got["urlscan"]
-            crtsh_res = got["crtsh"]
-            pdns_res = got["pdns"]
-            urlhaus_res = got["urlhaus"]
-            threatfox_res = got["tf"]
-            misp_res = got["misp"]
+        pool = _get_inner_pool()
+        futures = {
+            key: pool.submit(_query_provider_bounded, rec, service, fn, d, "domain")
+            for key, (service, fn) in tasks.items()
+        }
+        got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
+        vt_res = got["vt"]
+        otx_res = got["otx"]
+        rdap_res = got["rdap"]
+        urlscan_res = got["urlscan"]
+        crtsh_res = got["crtsh"]
+        pdns_res = got["pdns"]
+        urlhaus_res = got["urlhaus"]
+        threatfox_res = got["tf"]
+        misp_res = got["misp"]
 
         lines = [f"- **Domain {d}**:\n  - *VirusTotal:* {vt_res}\n  - *OTX:* {otx_res}\n  - *RDAP (domain):* {rdap_res}"]
         if not str(urlscan_res).startswith("Not indexed on URLScan"):
@@ -911,15 +949,15 @@ def _generate_enrichment_summary_body(
             "tf": ("ThreatFox", lambda: query_threatfox(u)),
             "misp": ("MISP", lambda: query_misp_indicator(u)),
         }
-        with _nonblocking_pool(max_workers=len(tasks)) as pool:
-            futures = {
-                key: pool.submit(_query_provider_bounded, rec, service, fn, u, "url") for key, (service, fn) in tasks.items()
-            }
-            got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
-            urlscan_res = got["urlscan"]
-            urlhaus_res = got["urlhaus"]
-            threatfox_res = got["tf"]
-            misp_res = got["misp"]
+        pool = _get_inner_pool()
+        futures = {
+            key: pool.submit(_query_provider_bounded, rec, service, fn, u, "url") for key, (service, fn) in tasks.items()
+        }
+        got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
+        urlscan_res = got["urlscan"]
+        urlhaus_res = got["urlhaus"]
+        threatfox_res = got["tf"]
+        misp_res = got["misp"]
 
         return (
             f"- **URL {u}**:\n"
@@ -934,16 +972,16 @@ def _generate_enrichment_summary_body(
     domains = indicators["domains"][:5]
     urls = indicators.get("urls", [])[:5]
 
-    with _nonblocking_pool(max_workers=5) as executor:
-        hash_futures = {executor.submit(process_hash, h): h for h in hashes}
-        ip_futures = {executor.submit(process_ip, ip): ip for ip in ips}
-        domain_futures = {executor.submit(process_domain, d): d for d in domains}
-        url_futures = {executor.submit(process_url, u): u for u in urls}
+    executor = _get_outer_pool()
+    hash_futures = {executor.submit(process_hash, h): h for h in hashes}
+    ip_futures = {executor.submit(process_ip, ip): ip for ip in ips}
+    domain_futures = {executor.submit(process_domain, d): d for d in domains}
+    url_futures = {executor.submit(process_url, u): u for u in urls}
 
-        summary.extend(_await_indicator_futures(hash_futures, hashes, deadline=deadline, kind="hash"))
-        summary.extend(_await_indicator_futures(ip_futures, ips, deadline=deadline, kind="ip"))
-        summary.extend(_await_indicator_futures(domain_futures, domains, deadline=deadline, kind="domain"))
-        summary.extend(_await_indicator_futures(url_futures, urls, deadline=deadline, kind="url"))
+    summary.extend(_await_indicator_futures(hash_futures, hashes, deadline=deadline, kind="hash"))
+    summary.extend(_await_indicator_futures(ip_futures, ips, deadline=deadline, kind="ip"))
+    summary.extend(_await_indicator_futures(domain_futures, domains, deadline=deadline, kind="domain"))
+    summary.extend(_await_indicator_futures(url_futures, urls, deadline=deadline, kind="url"))
 
     if _deadline_remaining(deadline) <= 0:
         truncated = True
@@ -961,17 +999,17 @@ def _generate_enrichment_summary_body(
                 "vulncheck": ("VulnCheck", lambda: query_vulncheck_cve(cve)),
                 "msrc": ("MSRC", lambda: query_msrc_cve(cve)),
             }
-            with _nonblocking_pool(max_workers=min(len(tasks), 6)) as pool:
-                futures = {
-                    key: pool.submit(_query_provider_bounded, rec, service, fn, cve, "cve")
-                    for key, (service, fn) in tasks.items()
-                }
-                got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
-                otx_res = got["otx"]
-                misp_res = got["misp"]
-                osv_res = got["osv"]
-                vulncheck_res = got["vulncheck"]
-                msrc_res = got["msrc"]
+            pool = _get_inner_pool()
+            futures = {
+                key: pool.submit(_query_provider_bounded, rec, service, fn, cve, "cve")
+                for key, (service, fn) in tasks.items()
+            }
+            got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
+            otx_res = got["otx"]
+            misp_res = got["misp"]
+            osv_res = got["osv"]
+            vulncheck_res = got["vulncheck"]
+            msrc_res = got["msrc"]
 
             return (
                 f"- **Vulnerability {cve}**:\n"
@@ -983,9 +1021,9 @@ def _generate_enrichment_summary_body(
                 f"  - *MISP:* {misp_res}"
             )
 
-        with _nonblocking_pool(max_workers=min(len(cve_list), 5)) as cve_pool:
-            cve_futures = {cve_pool.submit(process_cve, cve): cve for cve in cve_list}
-            summary.extend(_await_indicator_futures(cve_futures, cve_list, deadline=deadline, kind="vulnerability"))
+        cve_pool = _get_outer_pool()
+        cve_futures = {cve_pool.submit(process_cve, cve): cve for cve in cve_list}
+        summary.extend(_await_indicator_futures(cve_futures, cve_list, deadline=deadline, kind="vulnerability"))
     elif cve_list:
         truncated = True
         for cve in cve_list:

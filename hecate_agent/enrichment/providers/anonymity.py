@@ -11,6 +11,7 @@ import time
 from typing import Any, Dict, Set, Tuple, cast
 
 from hecate_agent.core.http_pool import pooled_get
+from hecate_agent.enrichment.cache import BoundedLRUCache
 
 
 logger = logging.getLogger(__name__)
@@ -69,7 +70,7 @@ def is_tor_exit_node(ip: str) -> bool:
     return clean_ip in _get_tor_exit_nodes()
 
 
-_IPINFO_CACHE: Dict[str, Tuple[float, str, Dict[str, Any]]] = {}
+_IPINFO_CACHE: BoundedLRUCache[str, Tuple[float, str, Dict[str, Any]]] = BoundedLRUCache(maxsize=512)
 
 
 _IPINFO_CACHE_TTL: float = 86400.0  # 24-hour cache TTL

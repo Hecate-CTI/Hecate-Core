@@ -13,6 +13,7 @@ from datetime import date
 from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 from hecate_agent.core.http_pool import pooled_get, pooled_post
+from hecate_agent.enrichment.cache import BoundedLRUCache
 import yaml
 
 from hecate_agent.core.sigma_semantics import semantic_problem
@@ -50,7 +51,7 @@ def _get_known_publishers() -> Set[str]:
     return getattr(enrichment, "_KNOWN_PUBLISHER_DOMAINS", set())
 
 
-_URLSCAN_CACHE: Dict[str, Tuple[float, str]] = {}
+_URLSCAN_CACHE: BoundedLRUCache[str, Tuple[float, str]] = BoundedLRUCache(maxsize=512)
 
 
 _URLSCAN_CACHE_TTL: float = 86400.0  # 24-hour cache TTL
