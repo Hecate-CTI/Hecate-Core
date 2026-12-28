@@ -91,6 +91,29 @@ syntax and compatibility, not ingestion, field mappings or production coverage.
 Sigma generation uses the API's `SigmaGenerationInput`/output contract and the
 registered `sigma-generator` agent. Check the implementation before extending it.
 
+### Windows event rules
+
+For focused Windows briefs, the Sigma generator can select a deterministic
+template from the original intelligence. Supply the event ID, source and
+behavior in `threat_intel`. An ATT&CK ID or a generated hypothesis alone
+cannot select a template. Model-assisted coverage review still runs when
+`review_rules` is enabled. Rules remain experimental and require analyst review.
+
+| Source | Behavior | Required event data |
+| --- | --- | --- |
+| Sysmon 10 | LSASS access from Downloads or local Temp | SourceImage, TargetImage, GrantedAccess |
+| Security 4663 | Chrome Login Data reads outside expected Chrome paths | ObjectType, ObjectName, ProcessName, AccessMask |
+| Security 4657 | Run or RunOnce value referencing Downloads or local Temp | ObjectName, NewValue |
+| Security 4698 or 4702 | Task command in Downloads or local Temp | TaskExecCommand, derived as described below |
+
+Elastic queries require `host.os.type`, `event.code`, `winlog.channel`,
+`winlog.provider_name` and the listed `winlog.event_data.*` fields. Verify
+that the target has the required audit coverage and field mappings before use.
+For task events, project each `Actions/Exec/Command` value from `TaskContent`
+(4698) or `TaskContentNew` (4702) to `TaskExecCommand`, one row per action.
+If the projection is unavailable, record the check as inconclusive. Searching
+the entire XML can mistake a task description for a command.
+
 ## Tests and documentation
 
 ```bash
