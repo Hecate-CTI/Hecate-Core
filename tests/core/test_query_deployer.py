@@ -788,3 +788,51 @@ def test_contract_elastic_deployment_idempotent_409():
         assert patch_body["query"] == 'process where process.name == "net.exe"'
         assert "type" not in patch_body
         assert "enabled" not in patch_body
+
+
+def test_elastic_bare_host_and_404_undeploy_sync():
+    deployer = QueryDeployer()
+    payload = DeploymentPayload(
+        hunt_id="H-0868",
+        rule_title="Elastic Bare Host And 404",
+        target=QueryDeployer.TARGET_ELASTIC,
+        dialect="eql",
+        query='process where process.name == "whoami"',
+    )
+    resp_404 = mock.MagicMock()
+    resp_404.status_code = 404
+
+    with (
+        mock.patch.dict(
+            "os.environ",
+            {
+                "KIBANA_URL": "kibana.internal:5601",
+                "ELASTIC_API_KEY": "-".join(["elastic", "fixture"]),
+                "ELASTIC_INDEX": " , ",
+            },
+            clear=True,
+        ),
+        mock.patch("httpx.Client.delete", return_value=resp_404) as mock_delete,
+        mock.patch("httpx.Client.get", return_value=resp_404) as mock_get,
+    ):
+        dry = deployer.deploy(payload, dry_run=True)
+        assert dry.request_summary["url"] == "https://kibana.internal:5601/api/detection_engine/rules"
+        assert "index" not in dry.request_summary["body"]
+
+        undep = deployer.undeploy(
+            UndeploymentPayload(
+                "H-0868",
+                "Elastic Bare Host And 404",
+                QueryDeployer.TARGET_ELASTIC,
+                query=payload.query,
+            ),
+            dry_run=False,
+        )
+        assert undep.status == "not_found"
+        assert undep.ok is True
+        assert mock_delete.call_args.args[0].startswith("https://kibana.internal:5601/")
+
+        sync_res = deployer.sync(payload, dry_run=False)
+        assert sync_res.status == "missing_remote"
+        assert sync_res.ok is False
+        assert mock_get.call_args.args[0].startswith("https://kibana.internal:5601/")
