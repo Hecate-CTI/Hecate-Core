@@ -1231,7 +1231,9 @@ class SigmaTranspiler:
         if target == self.TARGET_ELASTIC:
             from sigma.types import SigmaRegularExpressionFlag
 
-            from hecate_agent.core.elastic_sigma_pipeline import audit_datasets, audit_pipeline, windows_pipeline
+            from hecate_agent.core.elastic_sigma_pipeline import (
+                audit_datasets, audit_pipeline, uses_windows_event_data, windows_event_pipeline, windows_pipeline,
+            )
 
             source = col.rules[0].logsource if col.rules else None
             datasets = audit_datasets(source.category, source.product, source.service) if source else ()
@@ -1317,7 +1319,12 @@ class SigmaTranspiler:
                         return False
                     return cast(bool, super().decide_convert_condition_as_in_expression(cond, state))
 
-            if col.rules and col.rules[0].logsource.category in {"proxy", "webserver"}:
+            winlog = bool(col.rules) and all(uses_windows_event_data(rule) for rule in col.rules)
+            if winlog:
+                es_backend: Any = _get_or_create_backend(
+                    "elastic_windows_event", lambda: _ElasticTypedEqlBackend(processing_pipeline=windows_event_pipeline())
+                )
+            elif col.rules and col.rules[0].logsource.category in {"proxy", "webserver"}:
                 # Proxy/webserver fields do not pass through ecs_windows(). Preserve
                 # their meaning with an explicit ECS mapping instead of
                 # emitting raw fields such as c-useragent into EQL.
@@ -1331,7 +1338,7 @@ class SigmaTranspiler:
                             raise ValueError(
                                 f"{col.rules[0].logsource.category.title()} ECS mapping does not support field {item.field!r}"
                             )
-                es_backend: Any = _get_or_create_backend(
+                es_backend = _get_or_create_backend(
                     "elastic_proxy_webserver",
                     lambda: _ElasticTypedEqlBackend(
                         processing_pipeline=ProcessingPipeline(
@@ -1412,7 +1419,7 @@ class SigmaTranspiler:
                     'event.type in ("creation", "change")' if source.category == "file_event" else "dns.question.name != null"
                 )
                 queries = [scope_eql(q, guard) for q in queries]
-            elif source and source.product == "windows" and source.category == "process_creation":
+            elif winlog or (source and source.product == "windows" and source.category == "process_creation"):
                 queries = [scope_eql(q, 'host.os.type:"windows"') for q in queries]
             if not queries:
                 raise ValueError("No query returned from Elastic EQL backend")

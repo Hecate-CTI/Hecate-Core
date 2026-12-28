@@ -21,8 +21,19 @@ backend readiness is out of scope here.
 import re
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+WINDOWS_EVENT_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "process_access": ("Channel", "Provider_Name", "EventID", "SourceImage", "TargetImage", "GrantedAccess",
+                       "SourceProcessId", "TargetProcessId", "SourceProcessGUID", "TargetProcessGUID", "CallTrace"),
+    "windows_file_read": ("Channel", "Provider_Name", "EventID", "ObjectType", "ObjectName", "ProcessName",
+                          "AccessMask", "SubjectUserSid", "ProcessId"),
+    "windows_registry_value": ("Channel", "Provider_Name", "EventID", "ObjectName", "ObjectValueName", "NewValue",
+                               "OldValue", "ProcessName", "SubjectUserSid", "OperationType"),
+    "windows_task_change": ("Channel", "Provider_Name", "EventID", "TaskName", "TaskExecCommand", "SubjectUserSid"),
+}
+
 #: Fields each Sigma log source category carries.
 SIGMA_FIELDS: Dict[str, Tuple[str, ...]] = {
+    **WINDOWS_EVENT_FIELDS,
     "process_creation": (
         "Image", "CommandLine", "ParentImage", "ParentCommandLine", "OriginalFileName", "User",
         "Hashes", "CurrentDirectory", "IntegrityLevel", "Product", "Company", "Description",

@@ -6,6 +6,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .windows_events import EVENTS
+
 logger = logging.getLogger(__name__)
 
 # Sigma log source categories this agent will emit. Restricted to the ones
@@ -151,20 +153,36 @@ _INDICATOR_LOGSOURCES: Dict[str, Set[str]] = {
 }
 
 _PLATFORM_ONLY_LOGSOURCES: Dict[str, Any] = {
+    **dict.fromkeys(EVENTS, "windows"),
     "registry_event": "windows",
     "container_runtime": {"containers", "linux"},
 }
 
 APPLIANCE_PLATFORMS = frozenset({"network devices"})
-HOST_SENSOR_LOGSOURCES = frozenset({"process_creation", "file_event", "registry_event", "image_load"})
+HOST_SENSOR_LOGSOURCES = frozenset({*EVENTS, "process_creation", "file_event", "registry_event", "image_load"})
 
 
 def applicable_logsources(
     techniques: List[str],
     indicator_types: Optional[List[str]] = None,
+    *,
+    event_sources: Optional[List[str]] = None,
+    threat_intel: str = "",
 ) -> List[str]:
     """Derive which Sigma log sources this hunt should cover."""
-    found: Set[str] = set()
+    found: Set[str] = set(event_sources or [])
+    if found:
+        # Enrichment can supply many related techniques. Keep a focused brief
+        # on the requested event unless it names additional behaviors.
+        threat_intel = re.sub(r"https?://\S+", "", threat_intel, flags=re.I)
+        stated = set(re.findall(r"\bT\d{4}(?:\.\d{3})?\b", threat_intel.upper()))
+        covered = {EVENTS[name].technique for name in found}
+        focused = re.search(
+            r"\bscope (?:this hunt )?to\b|\b(?:windows|sysmon|security|event \d+)\s+only\b", threat_intel, re.I
+        )
+        requested = {str(t).strip().upper() for t in techniques or []}
+        if not indicator_types and stated <= covered and (requested <= covered or (focused and stated == covered)):
+            return sorted(found)
 
     for technique in techniques or []:
         normalised = str(technique).upper().strip()

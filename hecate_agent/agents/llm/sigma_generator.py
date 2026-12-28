@@ -38,6 +38,7 @@ from hecate_agent.agents.llm.rule_reviewer import RuleReview, RuleReviewer, revi
 from hecate_agent.core.sigma_quality import documentation_ioc_block_reason
 from hecate_agent.core.sigma_semantics import base_field, blocks, repair_sigma_semantics, semantic_problem
 
+from hecate_agent.agents.llm.sigma.windows_events import EVENTS, event_rules
 from hecate_agent.agents.llm.sigma.logsources import (
     APPLIANCE_PLATFORMS as APPLIANCE_PLATFORMS,
     HOST_SENSOR_LOGSOURCES,
@@ -295,13 +296,21 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         if not platforms and LINUX_MARKERS.search(input_data.threat_intel or ""):
             platforms.append("linux")
 
+        evidence = input_data.threat_intel or ""
+        events = event_rules(evidence, platforms)
         logsources = input_data.logsources or applicable_logsources(
             input_data.techniques,
             list(input_data.indicators.keys()),
+            event_sources=list(events),
+            threat_intel=evidence,
         )
-        logsources = _platform_consistent_logsources(logsources, platforms)
+        # A Windows-only override cannot fall back to a model-drafted process
+        # rule on a different OS. Report the unavailable evidence below.
+        if not all(source in EVENTS for source in logsources):
+            logsources = _platform_consistent_logsources(logsources, platforms)
 
-        if not self.llm_enabled:
+        model_sources = [name for name in logsources if name not in EVENTS]
+        if not self.llm_enabled and (model_sources or input_data.review_rules):
             return AgentResult(
                 success=False,
                 data=SigmaGenerationOutput(logsources_considered=logsources),
@@ -342,9 +351,9 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         # Each worker owns its cache; merge only after it finishes. Reviews live
         # for this execution and are keyed by the complete reviewer prompt.
         completed_reviews: Dict[str, RuleReview] = {}
-        jobs: List[Tuple[str, Dict[str, RuleReview]]] = [(source, {}) for source in logsources]
+        jobs: List[Tuple[str, Dict[str, RuleReview]]] = [(source, {}) for source in model_sources]
 
-        with ThreadPoolExecutor(max_workers=min(len(logsources) or 1, 6)) as executor:
+        with ThreadPoolExecutor(max_workers=min(len(jobs) or 1, 6)) as executor:
             futures = {
                 executor.submit(self._generate_for_logsource, input_data, logsource, cache): (logsource, cache)
                 for logsource, cache in jobs
@@ -359,6 +368,32 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                     rules.append(rule)
                 elif rule_problems:
                     warnings.append(f"rejected rule: {source_name}: {'; '.join(rule_problems)}")
+
+        for name in logsources:
+            if name not in EVENTS:
+                continue
+            if name not in events:
+                omitted.append(f"{name}: missing Windows event or behavior in source evidence")
+                continue
+            template = events[name]
+            generated, problem = self._ioc_rule(
+                input_data,
+                category=name,
+                rule_platform="windows",
+                label="Windows event",
+                title=template.title,
+                description=template.description,
+                detection=template.detection(name),
+                falsepositives=template.falsepositives,
+                level="low",
+                preamble="",
+                author="hecate (Windows event template - requires analyst review)",
+                techniques=[EVENTS[name].technique],
+            )
+            if generated:
+                rules.append(generated)
+            elif problem:
+                rejected.append(problem)
 
         # Built from the indicators alone, with no model call. On the first
         # live cycle with the fixed pipeline, a pulse carrying ten file hashes
@@ -409,7 +444,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             )
 
         warnings.extend(f"rejected rule: {r}" for r in rejected if not any(w.endswith(r) for w in warnings))
-        provider = self._get_provider()
+        provider = self._get_provider() if jobs or input_data.review_rules else None
         return AgentResult(
             success=True,
             data=SigmaGenerationOutput(
@@ -418,8 +453,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             error=None,
             warnings=warnings,
             metadata={
-                "llm_provider": provider.provider_name,
-                "llm_model": getattr(provider, "model", getattr(provider, "model_id", "unknown")),
+                "llm_provider": provider.provider_name if provider else "none",
+                "llm_model": getattr(provider, "model", getattr(provider, "model_id", "unknown")) if provider else "none",
                 "duration_ms": int((time.monotonic() - start) * 1000),
                 **self._llm_usage_metadata(),
             },
@@ -1638,6 +1673,10 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
     @staticmethod
     def _logsource_block(category: str, platforms: List[str], rule_platform: Optional[str] = None) -> Dict[str, str]:
+        if category in EVENTS:
+            if category == "process_access":
+                return {"product": "windows", "category": category}
+            return {"product": "windows", "service": "security"}
         block: Dict[str, str] = {"category": category}
         if category in ("proxy", "webserver", "cloud_audit", "identity_audit"):
             return block  # network-appliance and cloud control-plane logs have no endpoint OS product

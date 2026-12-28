@@ -56,6 +56,49 @@ class _EcsStringValues(ConvertTypeTransformation):
         return super().apply_value(field, val)
 
 
+def uses_windows_event_data(rule: Any) -> bool:
+    """Only use raw Winlog fields for fully specified event schemas."""
+    from hecate_agent.core.sigma_predicates import detection_items
+    from hecate_agent.core.sigma_semantics import WINDOWS_EVENT_FIELDS
+
+    source = rule.logsource
+    if source.product != "windows":
+        return False
+    fields = {item.field for item in detection_items(rule)}
+    if not {"EventID", "Channel", "Provider_Name"} <= fields:
+        return False
+    if source.category == "process_access":
+        return {"SourceImage", "TargetImage"} <= fields <= set(WINDOWS_EVENT_FIELDS["process_access"])
+    if source.service != "security":
+        return False
+    return any(
+        key in fields and fields <= set(WINDOWS_EVENT_FIELDS[category])
+        for key, category in (
+            ("AccessMask", "windows_file_read"),
+            ("NewValue", "windows_registry_value"),
+            ("TaskExecCommand", "windows_task_change"),
+        )
+    )
+
+
+def windows_event_pipeline() -> ProcessingPipeline:
+    """Keep both process roles and audited object fields in their original record."""
+    from hecate_agent.core.sigma_semantics import WINDOWS_EVENT_FIELDS
+
+    mapping = {
+        key: f"winlog.event_data.{key}"
+        for fields in WINDOWS_EVENT_FIELDS.values()
+        for key in fields
+    }
+    mapping.update(EventID="event.code", Channel="winlog.channel", Provider_Name="winlog.provider_name")
+    return ProcessingPipeline(
+        items=[
+            ProcessingItem(transformation=FieldMappingTransformation(mapping)),
+            ProcessingItem(transformation=_EcsStringValues(target_type="str")),
+        ]
+    )
+
+
 def windows_pipeline() -> ProcessingPipeline:
     pipeline = ecs_windows()
     for item in pipeline.items:
