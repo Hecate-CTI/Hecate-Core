@@ -712,17 +712,16 @@ def compile_stix_to_sqlite(stix_path: Path, sqlite_path: Optional[Path] = None) 
             )
             conn.execute("CREATE INDEX idx_group_aliases_group ON group_aliases(group_id)")
 
-            # Meta version
+            # Meta version (query already-loaded stix2 MemoryStore instead of re-parsing JSON)
             version = ""
             try:
-                with open(str(stix_path), "r", encoding="utf-8") as f:
-                    bundle = json.load(f)
-                for obj in bundle.get("objects", []):
-                    if obj.get("type") == "x-mitre-collection":
-                        v = obj.get("x_mitre_version", "")
-                        if v:
-                            version = f"v{v} (STIX)"
-                            break
+                from stix2 import Filter
+
+                for obj in attack_data.src.query([Filter("type", "=", "x-mitre-collection")]):
+                    v = obj.get("x_mitre_version", "")
+                    if v:
+                        version = f"v{v} (STIX)"
+                        break
             except Exception:
                 pass
             if not version:
@@ -1613,15 +1612,19 @@ def find_group(name_or_alias: str) -> Optional[GroupInfo]:
     return _get_provider().find_group(name_or_alias)
 
 
-def search_groups_in_text(text: str) -> List[GroupInfo]:
-    """Scan text for mentions of threat actor groups or their known aliases."""
-    if not text or not isinstance(text, str):
-        return []
+_GROUP_ALIAS_PATTERN_CACHE: Optional[Tuple[int, int, Dict[str, str], re.Pattern[str]]] = None
 
-    provider = _get_provider()
-    groups = provider.get_groups()
-    if not groups:
-        return []
+
+def _get_group_alias_matcher(groups: List[GroupInfo]) -> Optional[Tuple[Dict[str, str], re.Pattern[str]]]:
+    global _GROUP_ALIAS_PATTERN_CACHE
+    cache_key_id = id(groups)
+    cache_key_len = len(groups)
+    if (
+        _GROUP_ALIAS_PATTERN_CACHE is not None
+        and _GROUP_ALIAS_PATTERN_CACHE[0] == cache_key_id
+        and _GROUP_ALIAS_PATTERN_CACHE[1] == cache_key_len
+    ):
+        return _GROUP_ALIAS_PATTERN_CACHE[2], _GROUP_ALIAS_PATTERN_CACHE[3]
 
     alias_to_id: Dict[str, str] = {}
     for g in groups:
@@ -1641,10 +1644,28 @@ def search_groups_in_text(text: str) -> List[GroupInfo]:
                 alias_to_id[a_clean.lower()] = gid
 
     if not alias_to_id:
-        return []
+        return None
 
     sorted_aliases = sorted(alias_to_id.keys(), key=len, reverse=True)
     pattern = re.compile(r"\b(" + "|".join(re.escape(a) for a in sorted_aliases) + r")\b", re.IGNORECASE)
+    _GROUP_ALIAS_PATTERN_CACHE = (cache_key_id, cache_key_len, alias_to_id, pattern)
+    return alias_to_id, pattern
+
+
+def search_groups_in_text(text: str) -> List[GroupInfo]:
+    """Scan text for mentions of threat actor groups or their known aliases."""
+    if not text or not isinstance(text, str):
+        return []
+
+    provider = _get_provider()
+    groups = provider.get_groups()
+    if not groups:
+        return []
+
+    matcher = _get_group_alias_matcher(groups)
+    if matcher is None:
+        return []
+    alias_to_id, pattern = matcher
 
     matches = pattern.findall(text)
     if not matches:

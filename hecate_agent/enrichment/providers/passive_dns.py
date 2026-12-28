@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from hecate_agent.core.http_pool import pooled_get
+from hecate_agent.enrichment.cache import BoundedLRUCache
 from hecate_agent.enrichment.providers.otx import query_otx_pdns
 from hecate_agent.enrichment.providers.virustotal import query_vt_pdns_domain, query_vt_pdns_ip
 
@@ -44,7 +45,7 @@ def _get_known_publishers() -> Set[str]:
     return getattr(enrichment, "_KNOWN_PUBLISHER_DOMAINS", set())
 
 
-_PDNS_CACHE: Dict[str, Tuple[float, str, List[Dict[str, Any]]]] = {}
+_PDNS_CACHE: BoundedLRUCache[str, Tuple[float, str, List[Dict[str, Any]]]] = BoundedLRUCache(maxsize=512)
 
 
 _PDNS_CACHE_TTL: float = 86400.0  # 24-hour cache TTL
