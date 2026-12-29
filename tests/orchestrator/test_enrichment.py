@@ -2438,3 +2438,17 @@ def test_provider_bounded_concurrency():
 
     assert max_concurrent_seen <= 2
     assert all(r == "result" for r in results)
+
+
+def test_credentials_come_from_the_environment(monkeypatch):
+    from pathlib import Path
+
+    from hecate_agent.orchestrator import enrichment, misp_publisher
+
+    monkeypatch.setenv("MISP_API_KEY", "from-env")
+    monkeypatch.setenv("VT_API_KEY", "vt-from-env")
+    assert misp_publisher._setting("MISP_API_KEY") == "from-env"
+    assert enrichment._setting("VT_API_KEY") == "vt-from-env"
+    for module in (enrichment, misp_publisher):
+        source = Path(module.__file__).read_text(encoding="utf-8")  # type: ignore
+        assert 'API_KEY = "' not in source and 'TOKEN = "' not in source
