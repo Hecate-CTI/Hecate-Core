@@ -160,6 +160,14 @@ def test_damaged_batch_respects_budget_and_preserves_accepted_rows():
     assert provider.complete.call_count == 1
 
 
+def test_partial_statement_records_passage_id_and_detail():
+    text = "The app uses a plugin and exported the directory. The app opened a file."
+    rows = [EVENT, dict(EVENT, action="uses", object="a plugin")]
+    result, _ = run(text, rows)
+    assert result["incomplete"] and len(result["events"]) == 1
+    assert result["issues"] == [{"chunk": 0, "passage_id": 1, "reason": "partial_statement", "detail": "non_specific_action"}]
+
+
 def test_direct_pair_is_verified_without_model_and_respects_heading():
     sentence = "On Windows, comet.exe spawned orbit.exe."
     result, provider = run(sentence + "\n# Recommendations\nOn Windows, other.exe launched example.exe.", [])
@@ -173,7 +181,16 @@ def test_rejects_product_names_as_platform_and_generic_or_passive_verbs():
     sharepoint_text = "During SharePoint exploitation, actors exfiltrated files."
     result, _ = run(
         sharepoint_text,
-        [{"id": 1, "subject": "actors", "action": "exfiltrated", "object": "files", "platform": "SharePoint", "family": "network"}],
+        [
+            {
+                "id": 1,
+                "subject": "actors",
+                "action": "exfiltrated",
+                "object": "files",
+                "platform": "SharePoint",
+                "family": "network",
+            }
+        ],
     )
     assert len(result["events"]) == 1
     assert not result["incomplete"]
@@ -186,7 +203,16 @@ def test_rejects_product_names_as_platform_and_generic_or_passive_verbs():
     # Generic / stative verbs rejected.
     generic, _ = run(
         "ActorX uses a custom algorithm for encryption.",
-        [{"id": 1, "subject": "ActorX", "action": "uses", "object": "a custom algorithm for encryption", "platform": "", "family": "network"}],
+        [
+            {
+                "id": 1,
+                "subject": "ActorX",
+                "action": "uses",
+                "object": "a custom algorithm for encryption",
+                "platform": "",
+                "family": "network",
+            }
+        ],
     )
     assert generic["events"] == [] and generic["issues"][0]["reason"] == "non_specific_action"
 

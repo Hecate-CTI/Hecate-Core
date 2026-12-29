@@ -368,6 +368,7 @@ def extract_behaviors(text: str, session: SourceExtractionSession) -> dict[str, 
                 gaps.update(dict.fromkeys(group, "invalid_response"))
                 continue
         accepted = set()
+        deferred_reasons: list[tuple[int, str]] = []
         for row in rows or []:
             event, reason = _verify(row, group)
             if reason:
@@ -376,6 +377,7 @@ def extract_behaviors(text: str, session: SourceExtractionSession) -> dict[str, 
                     pid = None
                 if pid and not event and depth == 0 and len(group) > 1:
                     retry_ids.add(pid)
+                    deferred_reasons.append((pid, reason))
                 else:
                     issues.append({"chunk": index, "passage_id": pid, "reason": reason})
             if event:
@@ -384,8 +386,9 @@ def extract_behaviors(text: str, session: SourceExtractionSession) -> dict[str, 
                     seen.add(key)
                     events.append(event)
                 accepted.add(event["passage_id"])
-        if retry_ids & accepted:
-            issues.append({"chunk": index, "reason": "partial_statement"})
+        for pid, reason in deferred_reasons:
+            if pid in accepted:
+                issues.append({"chunk": index, "passage_id": pid, "reason": "partial_statement", "detail": reason})
         retry_ids.difference_update(accepted)
         if retry_ids:
             retry = list(sorted(retry_ids))
