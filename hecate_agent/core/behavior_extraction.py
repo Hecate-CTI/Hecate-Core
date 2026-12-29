@@ -193,18 +193,8 @@ def _verify(item: Any, group: dict[int, Passage]) -> tuple[dict[str, Any] | None
     return event, ("unsupported_platform_removed" if item["platform"] and not spans["platform"] else "")
 
 
-def extract_behaviors(text: str, session: SourceExtractionSession) -> dict[str, Any]:
-    """One report per scope. No model-generated text is used as evidence."""
-    digest = hashlib.sha256(text.encode()).hexdigest()
-    session.bind_source("", text)
-    passages = _passages(text)
-    batch: dict[int, Passage] = {}
-    batches = []
+def _exclusions(passages: list[Passage]) -> dict[int, str]:
     gaps: dict[int, str] = {}
-    issues = []
-    events = []
-    usage: dict[str, Any] = {}
-    seen = set()
     heading = ""
     for p in passages:
         if p.text.endswith(":") or p.text.startswith("#"):
@@ -220,6 +210,64 @@ def extract_behaviors(text: str, session: SourceExtractionSession) -> dict[str, 
         reason = heading or _hold(p.text)
         if reason:
             gaps[p.id] = reason
+            continue
+    return gaps
+
+
+def verified_events(text: str, record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Recheck extracted spans and exclusions, including when replaying saved extractions."""
+    passages = _passages(text)
+    excluded = _exclusions(passages)
+    allowed = {p.id: p for p in passages if p.id not in excluded}
+    if (
+        record.get("incomplete") is not False
+        or record.get("issues") != []
+        or record.get("content_sha256") != hashlib.sha256(text.encode()).hexdigest()
+        or record.get("passages") != len(passages)
+        or not isinstance(record.get("events"), list)
+    ):
+        raise ValueError("Incomplete or stale extraction")
+    events = []
+    seen = set()
+    covered = set()
+    for event in record["events"]:
+        if not isinstance(event, dict):
+            raise ValueError("Invalid event")
+        row = {k: event.get(k) or "" for k in _KEYS - {"id"}}
+        row["id"] = event.get("passage_id")
+        checked, reason = _verify(row, allowed)
+        if reason or not checked or json.dumps(checked, sort_keys=True) != json.dumps(event, sort_keys=True):
+            raise ValueError("Event failed source verification")
+        key = tuple(checked[k] for k in ("passage_id", "subject", "action", "object"))
+        if key in seen:
+            raise ValueError("Repeated event")
+        seen.add(key)
+        covered.add(checked["passage_id"])
+        events.append(checked)
+    gaps = [
+        {"passage_id": p.id, "start": p.start, "end": p.end, "reason": excluded.get(p.id, "no_verified_event")}
+        for p in passages
+        if p.id not in covered
+    ]
+    if json.dumps(record.get("gaps"), sort_keys=True) != json.dumps(gaps, sort_keys=True):
+        raise ValueError("Missing or inconsistent passage coverage")
+    return events
+
+
+def extract_behaviors(text: str, session: SourceExtractionSession) -> dict[str, Any]:
+    """One report per scope. No model-generated text is used as evidence."""
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    session.bind_source("", text)
+    passages = _passages(text)
+    batch: dict[int, Passage] = {}
+    batches = []
+    issues = []
+    events = []
+    usage: dict[str, Any] = {}
+    seen = set()
+    gaps = _exclusions(passages)
+    for p in passages:
+        if p.id in gaps:
             continue
         if len(batch) >= 10 or sum(len(x.text.encode()) for x in [*batch.values(), p]) > 2350:
             batches.append(batch)
