@@ -166,6 +166,20 @@ def _is_snake_placeholder(value: str) -> bool:
 _PYSIGMA_WARNED = False
 
 
+#: Marks a hypothesis that only an event count can test, so it is listed as a gap.
+VOLUME_GAP = "needs an event-count threshold"
+
+
+def _pipe_condition_problem(condition: Any) -> Optional[str]:
+    """A ``|`` in a condition: the retired aggregation syntax, which pySigma converts for no target."""
+    if not any("|" in str(text) for text in (condition if isinstance(condition, list) else [condition])):
+        return None
+    return (
+        f"condition {str(condition)!r} {VOLUME_GAP}: Sigma retired aggregation after '|' and no target can convert it; "
+        "use only selection names, and return no rule when a single event is not suspicious"
+    )
+
+
 def _pysigma_problem(rule_yaml: str) -> Optional[str]:
     """Parse a rendered rule with pySigma; return why it is not valid Sigma."""
     global _PYSIGMA_WARNED
@@ -616,8 +630,6 @@ def _invented_domain_problem(detection: Dict[str, Any], supplied: Dict[str, List
 def _breadth_problem(detection: Dict[str, Any]) -> Optional[str]:
     """Reject a rule whose selections match only extensions or wildcards."""
     condition = str(detection.get("condition", ""))
-    if "|" in condition:
-        return None
     negated = _negated_blocks(detection, condition)
     values = [
         value

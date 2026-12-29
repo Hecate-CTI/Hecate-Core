@@ -54,14 +54,6 @@ _LOGSOURCE_FIELDS = {
     ),
 }
 
-#: Sigma aggregation grammar: ``<func>(<field>?) [by <field>] <op> <number>``.
-_AGGREGATION_RE = re.compile(
-    r"^(?:count|min|max|avg|sum)\s*\(\s*[A-Za-z0-9_.\-]*\s*\)"
-    r"(?:\s+by\s+[A-Za-z0-9_.\-]+)?"
-    r"\s*(?:>=|<=|==|!=|>|<|=)\s*\d+(?:\.\d+)?$",
-    re.IGNORECASE,
-)
-
 VALID_LEVELS = {"informational", "low", "medium", "high", "critical"}
 
 # technique prefix -> log source categories that technique is observable in.

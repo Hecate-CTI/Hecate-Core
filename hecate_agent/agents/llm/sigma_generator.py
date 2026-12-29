@@ -44,7 +44,6 @@ from hecate_agent.agents.llm.sigma.logsources import (
     HOST_SENSOR_LOGSOURCES,
     VALID_LEVELS,
     VALID_LOGSOURCE_CATEGORIES,
-    _AGGREGATION_RE,
     _DOMAIN_RE as _DOMAIN_RE,
     _HASH_TYPES as _HASH_TYPES,
     _HEX_RE as _HEX_RE,
@@ -127,6 +126,8 @@ from hecate_agent.agents.llm.sigma.validators import (
     _partial_indicator_problem,
     _placeholder_problem,
     _platform_legit_filters,
+    VOLUME_GAP,
+    _pipe_condition_problem,
     _pysigma_problem,
     _registered_name as _registered_name,
     _reversed_guidance_chain_problem,
@@ -483,6 +484,11 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             rules, review_rejected, review_gaps, review_warnings = self._review_rules(rules, input_data, completed_reviews)
             rejected.extend(review_rejected)
             warnings.extend(review_warnings)
+
+        # Counting events needs a correlation rule, which no draft path writes yet.
+        review_gaps.extend(
+            {"behaviour": note[:300], "quote": input_data.hypothesis[:200]} for note in [*rejected, *omitted] if VOLUME_GAP in note
+        )
 
         if not rules:
             all_reasons = rejected or omitted or ["no log source produced a valid rule"]
@@ -1418,7 +1424,11 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             problem = validate_json(output_text)
             if problem:
                 return None, [f"{logsource}: {problem}"], []
-            raw_rules = self._parse_json_response(output_text).get("rules", [])
+            payload = self._parse_json_response(output_text)
+            raw_rules = payload.get("rules", [])
+            volume_gap = " ".join(str(payload.get("volume_gap") or "").split())
+            if not raw_rules and volume_gap:
+                return None, [], [f"{logsource}: {VOLUME_GAP}: {volume_gap[:200]}"]
         except Exception as exc:  # noqa: BLE001 - reported per log source, not fatal
             return None, [f"{logsource}: {exc}"], []
 
@@ -1671,24 +1681,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
     @staticmethod
     def _unresolved_condition_token(condition: str, selections: List[str]) -> Optional[str]:
-        """Report the first condition token that names no defined block.
-
-        A Sigma condition may carry an aggregation after a pipe:
-        ``selection | count() by TargetUserName > 25``. Everything right of
-        the pipe is aggregation grammar, not selection names, and splitting
-        the whole string on whitespace read ``count()``, ``>`` and ``25`` as
-        undefined selections -- so every volume-based rule the model produced
-        was discarded before pySigma ever saw it. Volume is how Sigma
-        expresses "an unusual number of", which is exactly what a
-        credential-stuffing or brute-force hunt needs.
-        """
-        search, pipe, aggregation = condition.partition("|")
-        problem = SigmaGeneratorAgent._unresolved_search_token(search, selections)
-        if problem:
-            return problem
-        if pipe:
-            return SigmaGeneratorAgent._aggregation_problem(aggregation, selections)
-        return None
+        """Report a pipe aggregation, or the first condition token that names no defined block."""
+        return _pipe_condition_problem(condition) or SigmaGeneratorAgent._unresolved_search_token(condition, selections)
 
     @staticmethod
     def _unresolved_search_token(search: str, selections: List[str]) -> Optional[str]:
@@ -1704,30 +1698,6 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 continue
             if token not in selections:
                 return f"condition references undefined selection {token!r}"
-        return None
-
-    @staticmethod
-    def _aggregation_problem(aggregation: str, selections: List[str]) -> Optional[str]:
-        """Validate the aggregation half of a condition.
-
-        Checked rather than waved through: a malformed aggregation is still
-        valid YAML and still looks like a threshold, so it would reach a
-        reviewer as though it counted something.
-        """
-        text = aggregation.strip()
-        if not text:
-            return "condition ends in '|' with no aggregation"
-
-        # `near` takes a search expression, not a numeric comparison.
-        if text.startswith("near "):
-            return SigmaGeneratorAgent._unresolved_search_token(text[len("near ") :], selections)
-
-        match = _AGGREGATION_RE.match(text)
-        if not match:
-            return (
-                f"aggregation {text!r} is not a Sigma aggregation; expected e.g. "
-                "'count() > 25' or 'count(DestinationIp) by User > 10'"
-            )
         return None
 
     @staticmethod
@@ -1956,12 +1926,11 @@ Telemetry values must describe what the sensor records. Endpoint paths normally 
    it may only name selection blocks you defined in the same rule. If you
    define both a selection and a filter, say so explicitly, e.g.
    "selection and not filter".
-8. When the hypothesis is about an unusual *number* of events -- brute force,
-   credential stuffing, password spraying, beaconing, mass enumeration -- put
-   the threshold in the condition with an aggregation, or the rule fires on a
-   single ordinary event. Sigma writes it as
-   "selection | count() > 25" or "selection | count(IpAddress) by TargetUserName > 10".
-   Only use one when volume is what makes the behaviour suspicious.
+8. A rule matches single events and cannot count them: never put `|` or a
+   threshold in the condition. When only an unusual *number* of events is
+   suspicious -- brute force, password spraying, beaconing, mass enumeration --
+   do not write a rule that fires on one ordinary event. Return
+   {{"rules": [], "volume_gap": "the behaviour that needs a threshold"}}.
 9. A `filter` must never exclude the attack path the hypothesis describes.
    On a hunt about malware delivered through the browser, excluding the
    browser as the parent process removes the very thing being hunted. An

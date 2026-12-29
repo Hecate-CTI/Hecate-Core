@@ -49,7 +49,6 @@ def convert(rule: str) -> Dict[str, Any]:
 COUNT_RULE = sigma("process_creation", {"Image|endswith": "\\cmd.exe"}, "windows", "selection | count() > 25")
 
 
-@defect("D1", "a pipe aggregation passes _build_rule although no target can convert it")
 def test_d1_a_pipe_aggregation_is_rejected_when_the_rule_is_built():
     raw = {"logsource_category": "process_creation", "title": "Burst of shells", **yaml.safe_load(COUNT_RULE)}
     rule, problem = SigmaGeneratorAgent(llm_enabled=False)._build_rule(
@@ -69,7 +68,9 @@ def test_d2_generation_reports_a_rule_no_target_can_convert(tmp_path, monkeypatc
 
 @defect("D3", "publish_check ignores conversions that raise")
 def test_d3_publish_check_blocks_a_rule_that_does_not_convert():
-    assert any(finding.severity == "block" for finding in _check_rule("rule.yml", COUNT_RULE))
+    # Elastic has no mapping for this field on Linux, so conversion raises.
+    rule = sigma("process_creation", {"Image|endswith": "/sh", "LogonId": "0x3e7"}, "linux")
+    assert any(finding.severity == "block" for finding in _check_rule("rule.yml", rule))
 
 
 @defect("D4", "the query validator accepts text that is not a query")

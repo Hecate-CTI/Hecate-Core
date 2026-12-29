@@ -185,6 +185,7 @@ def _check_rule(name: str, raw: str) -> list[Finding]:
         _library_as_process_problem,
         _modifier_in_value_problem,
         _or_branch_breadth_problem,
+        _pipe_condition_problem,
         _pysigma_problem,
     )
     from hecate_agent.agents.llm.sigma_generator import _unobservable_auth_claim_problem
@@ -231,6 +232,7 @@ def _check_rule(name: str, raw: str) -> list[Finding]:
     add("breadth", "review", _breadth_problem(detection))
     add("breadth", "review", _or_branch_breadth_problem(detection))
     add("breadth", "review", _broad_high_severity_problem(detection, category, level))
+    add("aggregation", "block", _pipe_condition_problem(detection.get("condition")))
     add("pysigma", "block", _pysigma_problem(raw))
     try:
         from hecate_agent.core.sigma_transpiler import PYSIGMA_AVAILABLE, SigmaTranspiler
