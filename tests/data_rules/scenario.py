@@ -12,6 +12,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import socketserver
 import sys
 import threading
 from pathlib import Path
@@ -44,6 +45,13 @@ class LocalModel(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer also looks up its own host name here, which takes 35 s on macOS runners.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def record(event: str, args: tuple) -> None:
     if event == "socket.getaddrinfo":
         host = args[0]
@@ -67,7 +75,7 @@ def attempt(fn) -> str:  # noqa: ANN001
 
 
 def main(name: str, label: str) -> dict:
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalModel)
+    server = Server(("127.0.0.1", 0), LocalModel)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if name.startswith("local_fails"):
         LocalModel.status = 500
