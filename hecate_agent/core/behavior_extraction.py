@@ -77,7 +77,7 @@ _PLATFORMS = frozenset(
 )
 _NON_SPECIFIC_ACTIONS = frozenset({"has", "have", "had", "is", "are", "was", "were", "use", "uses", "used"})
 _NON_BLOCKING_ISSUES = frozenset({"unsupported_platform_removed"})
-_ACTOR_ID_RE = re.compile(r"\b((?:apt|unc|ta|uat|fin|dev)-?\d{2,5})\b", re.I)
+_ACTOR_ID_RE = re.compile(r"\b((?:apt|unc|ta(?!00\d{2}\b)|uat|fin|dev)-?\d{2,5})\b", re.I)
 _CAMPAIGN_OPENER_RE = re.compile(
     r"^(?:The\s+)?[A-Z0-9][\w -]{1,50}\s+(?:was|is)\s+(?:an?\s+)?(?:[\w -]{0,50}\s+)?(?:campaign|operation)\b",
     re.I,
@@ -287,14 +287,25 @@ def _exclusions(passages: list[Passage]) -> dict[int, str]:
     heading = ""
     report_actor = _report_primary_actor(passages)
     for p in passages:
-        if p.text.endswith(":") or p.text.startswith("#"):
-            heading = _hold(p.text.strip("# "), primary_actor=report_actor) if len(p.text.split()) >= 3 else ""
-            if re.search(r"\b(?:recommendations?|mitigations?|remediation|guidance|defenses?)\b", p.text, re.I):
+        if p.text.startswith("#") or (p.text.endswith(":") and len(p.text.split()) <= 8):
+            title = p.text.lstrip("#").strip()
+            heading = _hold(title, primary_actor=report_actor) if len(title.split()) >= 3 else ""
+            if re.search(
+                r"\b(?:recommendations?|mitigations?|remediation|guidance)\b|\bdefenses?(?!\s+(?:impairment|evasion|bypass|tamper\w*))\b",
+                title,
+                re.I,
+            ):
                 heading = "advice"
-            elif re.search(r"\b(?:negat\w*|never|not|no)\b", p.text, re.I):
+            elif re.search(r"\b(?:negat\w*|never|not|no)\b", title, re.I):
                 heading = "negated"
-            elif re.search(r"\b(?:capabilities|hypothetical|examples?)\b", p.text, re.I):
+            elif re.search(r"\b(?:capabilities|hypothetical|examples?)\b", title, re.I):
                 heading = "capability"
+            elif re.search(
+                r"^(?:indicators of compromise|version history|disclaimer|reporting|resources|related advisories)\b",
+                title,
+                re.I,
+            ):
+                heading = "context"
             gaps[p.id] = heading or "context"
             continue
         reason = heading or _hold(p.text, primary_actor=report_actor)
