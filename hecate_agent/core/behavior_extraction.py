@@ -77,6 +77,15 @@ _PLATFORMS = frozenset(
 )
 _NON_SPECIFIC_ACTIONS = frozenset({"has", "have", "had", "is", "are", "was", "were", "use", "uses", "used"})
 _NON_BLOCKING_ISSUES = frozenset({"unsupported_platform_removed"})
+_ACTOR_ID_RE = re.compile(r"\b((?:apt|unc|ta|uat|fin|dev)-?\d{2,5})\b", re.I)
+_CAMPAIGN_OPENER_RE = re.compile(
+    r"^(?:The\s+)?[A-Z0-9][\w -]{1,50}\s+(?:was|is)\s+(?:an?\s+)?(?:[\w -]{0,50}\s+)?(?:campaign|operation)\b",
+    re.I,
+)
+_ATTRIBUTION_UNCERTAIN_RE = re.compile(
+    r"\b(?:likely|suspect\w*|alleged\w*|possibly|unrelated|different malware|similarities with|no \w+ match)\b",
+    re.I,
+)
 _PASSIVE_PREFIX_RE = re.compile(r"\b(?:(?:has|have|had)\s+been|was|were|is|are|been)(?:\s+\w+ly)?\s+$", re.I)
 _MONTH_MAY_RE = re.compile(
     r"\b(?:in|of|since|from|between|until|through|during|early|mid[- ]?|late|as early as)\s+May\b"
@@ -148,7 +157,23 @@ def report_passages(text: str) -> list[tuple[Passage, str]]:
     return [(p, excluded.get(p.id, "")) for p in passages]
 
 
-def _hold(text: str) -> str:
+def _report_primary_actor(passages: list[Passage]) -> str | None:
+    """Resolve one primary actor for a report from an explicit header or unambiguous campaign opener."""
+    header_actor = extract_primary_actor("\n".join(p.text for p in passages))
+    if header_actor:
+        return header_actor
+    for p in passages:
+        if p.text.startswith("#") or p.text.endswith(":") or len(p.text.split()) < 5:
+            continue
+        if _CAMPAIGN_OPENER_RE.search(p.text) and not _ATTRIBUTION_UNCERTAIN_RE.search(p.text):
+            actors = _ACTOR_ID_RE.findall(p.text)
+            if len({a.lower().replace("-", "") for a in actors}) == 1:
+                return actors[0]
+        break
+    return None
+
+
+def _hold(text: str, primary_actor: str | None = None) -> str:
     if len(text.encode()) > 2300:
         return "oversize"
     if text.endswith("?") or re.match(r"^(?:https?://|tags:|references:|source:|```|#)", text, re.I) or len(text.split()) < 3:
@@ -159,7 +184,8 @@ def _hold(text: str) -> str:
             return reason
     # Standalone reports may name an actor directly without an attribution header.
     lead = re.match(r"^(?:Additionally, )?((?:apt|unc|ta|uat|fin|dev)-?\d{2,5})\b", text, re.I)
-    status = sentence_status(text, primary_actor=lead[1] if lead else extract_primary_actor(text))
+    actor = primary_actor or extract_primary_actor(text) or (lead[1] if lead else None)
+    status = sentence_status(text, primary_actor=actor)
     return "" if status == "observed" else status
 
 
@@ -259,9 +285,10 @@ def _verify(item: Any, group: dict[int, Passage]) -> tuple[dict[str, Any] | None
 def _exclusions(passages: list[Passage]) -> dict[int, str]:
     gaps: dict[int, str] = {}
     heading = ""
+    report_actor = _report_primary_actor(passages)
     for p in passages:
         if p.text.endswith(":") or p.text.startswith("#"):
-            heading = _hold(p.text.strip("# ")) if len(p.text.split()) >= 3 else ""
+            heading = _hold(p.text.strip("# "), primary_actor=report_actor) if len(p.text.split()) >= 3 else ""
             if re.search(r"\b(?:recommendations?|mitigations?|remediation|guidance|defenses?)\b", p.text, re.I):
                 heading = "advice"
             elif re.search(r"\b(?:negat\w*|never|not|no)\b", p.text, re.I):
@@ -270,7 +297,7 @@ def _exclusions(passages: list[Passage]) -> dict[int, str]:
                 heading = "capability"
             gaps[p.id] = heading or "context"
             continue
-        reason = heading or _hold(p.text)
+        reason = heading or _hold(p.text, primary_actor=report_actor)
         if reason:
             gaps[p.id] = reason
             continue

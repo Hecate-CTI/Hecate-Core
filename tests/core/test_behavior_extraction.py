@@ -315,3 +315,21 @@ def test_prose_abbreviations_month_may_and_coordinated_infinitives():
         ],
     )
     assert [e["claim"] for e in d_res["events"]] == ["reported_activity"]
+
+
+def test_campaign_opener_sets_primary_actor_without_weakening_comparisons():
+    from hecate_agent.core.behavior_extraction import report_passages
+
+    campaign = (
+        "C0017 was an APT41 campaign in May 2021 that compromised six U.S. state networks. "
+        "APT41 was observed exfiltrating records. "
+        "UNC-9999 conducted unrelated intrusions with different malware."
+    )
+    reasons = [reason for _, reason in report_passages(campaign)]
+    assert reasons == ["", "", "context"]
+
+    uncertain = "Operation X was a campaign likely conducted by APT41. During Operation X, APT41 exfiltrated records."
+    assert [reason for _, reason in report_passages(uncertain)] == ["uncertain", "context"]
+
+    multi = "Operation Y was a campaign conducted by APT28 and APT29. During Operation Y, APT28 exfiltrated records."
+    assert [reason for _, reason in report_passages(multi)] == ["context", "context"]
