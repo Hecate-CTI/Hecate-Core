@@ -59,6 +59,14 @@ def test_each_failed_target_says_why():
     assert SigmaTranspiler().transpile(NO_ELASTIC)["elastic_eql"].status == "unsupported"
 
 
+@pytest.mark.parametrize("target", ["sentinelone_s1ql", "sentinel_kql"])
+def test_a_failure_never_names_a_field_from_an_earlier_rule(target):
+    SigmaTranspiler().transpile(rule_yaml({"EarlierField": "x"}), [target])
+    result = SigmaTranspiler().transpile(rule_yaml({"LaterField": "x"}), [target])[target]
+    assert result.unmapped_fields == ["LaterField"]
+    assert "EarlierField" not in result.error_message
+
+
 def test_a_crash_is_an_error_and_not_an_unsupported_rule(monkeypatch):
     def crash(self, raw, target):
         raise AttributeError("backend bug")
@@ -148,3 +156,28 @@ def test_the_cli_uses_the_same_gate_and_writes_the_queries(monkeypatch, tmp_path
         ".eql",
         ".yml",
     ]
+
+
+def test_rules_converted_in_threads_match_rules_converted_alone():
+    """pySigma keeps state per conversion; the generator converts from worker threads.
+
+    Sharing it lost good rules and once returned a query without its table.
+    """
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    rules = [rule_yaml({"Image|endswith": f"\\p{i}.exe", "CommandLine|contains": f"arg{i}"}) for i in range(24)]
+
+    def convert(text):
+        return {t: (q.status, q.query, q.error_message) for t, q in SigmaTranspiler().transpile(text).items()}
+
+    SigmaTranspiler.clear_cache()
+    alone = [convert(text) for text in rules]
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)
+    try:
+        SigmaTranspiler.clear_cache()
+        with ThreadPoolExecutor(6) as pool:
+            assert list(pool.map(convert, rules)) == alone
+    finally:
+        sys.setswitchinterval(interval)

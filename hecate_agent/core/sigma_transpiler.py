@@ -175,6 +175,9 @@ _QUERY_CACHE_LOCK = threading.RLock()
 # Only concurrent requests retain their per-conversion lock. A weak registry
 # keeps failed and oversized conversions from growing an unbounded lock table.
 _QUERY_LOCKS: WeakValueDictionary[tuple[Any, ...], threading.RLock] = WeakValueDictionary()
+# pySigma pipelines and backends keep the state of the conversion in progress,
+# and they are cached, so two threads must never convert at the same time.
+_CONVERSION_LOCK = threading.RLock()
 MAX_QUERY_CACHE_ENTRIES = 256
 MAX_CACHED_QUERY_BYTES = 262144
 
@@ -762,13 +765,18 @@ def required_conversion_problem(results: Dict[str, TranspiledQuery], required: I
 _UNKNOWN_FIELD_RE = re.compile(r"Invalid SigmaDetectionItem field name encountered: ([^\s.]+)\.")
 
 
-def _failure_status(exc: Exception) -> tuple[str, List[str]]:
-    """Separate a target that cannot express a rule from a crash in the conversion."""
-    fields = list(dict.fromkeys(_UNKNOWN_FIELD_RE.findall(str(exc))))
-    if fields:
-        return "unmapped_fields", fields
+def _failure(exc: Exception, rule_yaml: str) -> tuple[str, List[str], str]:
+    """``(status, unmapped fields, message)``: a target that cannot express a rule is not a crash.
+
+    The SentinelOne and Kusto pipelines keep errors between conversions, so
+    their message also names fields of earlier rules. Only this rule's count.
+    """
+    named = list(dict.fromkeys(_UNKNOWN_FIELD_RE.findall(str(exc))))
+    if named:
+        own = [name for name in named if re.search(rf"(?<![\w.\-]){re.escape(name)}(?![\w.\-])", rule_yaml)] or named[:1]
+        return "unmapped_fields", own, f"no field mapping for {', '.join(own)}"
     refused = isinstance(exc, (ValueError, NotImplementedError)) or type(exc).__module__.startswith("sigma.")
-    return ("unsupported" if refused else "error"), []
+    return ("unsupported" if refused else "error"), [], str(exc) or type(exc).__name__
 
 
 class SigmaTranspiler:
@@ -975,7 +983,7 @@ class SigmaTranspiler:
                     )
             except Exception as exc:
                 logger.debug("Transpilation failed for target %s: %s", target, exc)
-                status, unmapped = _failure_status(exc)
+                status, unmapped, message = _failure(exc, rule_yaml)
                 results[target] = TranspiledQuery(
                     target=target,
                     platform_name=meta["name"],
@@ -984,7 +992,7 @@ class SigmaTranspiler:
                     query=None,
                     status=status,
                     unmapped_fields=unmapped,
-                    error_message=str(exc) or type(exc).__name__,
+                    error_message=message,
                 )
 
         return results
@@ -1000,8 +1008,8 @@ class SigmaTranspiler:
             return self._convert_and_validate(rule_yaml, target, key, None)
         with _QUERY_CACHE_LOCK:
             lock = _QUERY_LOCKS.setdefault(key, threading.RLock())
-        # Keep unrelated conversions parallel. A second caller for the same
-        # key must see the first caller's validated result before deciding.
+        # A second caller for the same key must see the first caller's
+        # validated result before deciding.
         with lock:
             return self._convert_and_validate(rule_yaml, target, key, lock)
 
@@ -1012,7 +1020,9 @@ class SigmaTranspiler:
         with _QUERY_CACHE_LOCK:
             query = _QUERY_CACHE.get(key) if cacheable else None
         if query is None:
-            query = self._transpile_single_target(self.normalize_rule_for_backend(rule_yaml, target), target)
+            normalized = self.normalize_rule_for_backend(rule_yaml, target)
+            with _CONVERSION_LOCK:
+                query = self._transpile_single_target(normalized, target)
         validation = self.validator.validate(target, query)
         if "x_hecate_file_activity" in rule_yaml and target not in {self.TARGET_ELASTIC, self.TARGET_MDE}:
             doc = yaml.safe_load(rule_yaml)
