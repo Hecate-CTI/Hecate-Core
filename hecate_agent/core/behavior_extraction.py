@@ -79,6 +79,7 @@ _NON_SPECIFIC_ACTIONS = frozenset({"has", "have", "had", "is", "are", "was", "we
 _NON_BLOCKING_ISSUES = frozenset({"unsupported_platform_removed"})
 _PASSIVE_PREFIX_RE = re.compile(r"\b(?:(?:has|have|had)\s+been|was|were|is|are|been)(?:\s+\w+ly)?\s+$", re.I)
 _SPLIT = re.compile(r"(?<=[.!?])\s+|[\r\n]+")
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```\s*$", re.I)
 _KEYS = {"id", "subject", "action", "object", "platform", "family"}
 
 
@@ -151,8 +152,11 @@ def _hold(text: str) -> str:
 
 
 def _parse(raw: str) -> list[Any] | None:
+    text = raw.strip()
+    if fenced := _CODE_FENCE_RE.fullmatch(text):
+        text = fenced[1].strip()
     try:
-        value = json.loads(raw)
+        value = json.loads(text)
     except (ValueError, RecursionError):
         return None
     if not isinstance(value, dict) or set(value) != {"events"}:
