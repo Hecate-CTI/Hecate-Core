@@ -223,7 +223,8 @@ def test_only_the_provider_module_talks_to_models():
     """A second way to reach a model would skip the rules."""
     clients = re.compile(r"^\s*(?:import|from) (?:litellm|openai|anthropic|ollama|boto3)\b|/api/(?:chat|generate)\b", re.M)
     found = {p.relative_to(PACKAGE).as_posix() for p in PACKAGE.rglob("*.py") if clients.search(p.read_text("utf-8"))}
-    assert found == {"core/llm_provider.py"}
+    # Both define LLMProvider subclasses, whose calls the rules wrap.
+    assert found == {"core/llm_provider.py", "core/claude_provider.py"}
 
 
 def test_no_module_uses_a_pool_that_drops_the_label():

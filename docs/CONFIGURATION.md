@@ -182,6 +182,14 @@ explicit config dict (programmatic API)
 
 ### Provider-specific notes
 
+**Claude** (`provider: anthropic`)
+- Requires: `pip install -e ".[anthropic]"` and `ANTHROPIC_API_KEY`
+- Default model: `claude-sonnet-5-6`. Other Claude 5 models work; older ones need LiteLLM.
+- `litellm` with an `anthropic/claude-*-5*` model takes the same path.
+- `HECATE_CLAUDE_EFFORT` (default `medium`) is `low`, `medium`, `high`, `xhigh` or `max`. Temperature is not sent.
+- Reports are sent whole. A local Ollama model reads them in sections instead.
+- A cut-off or declined reply is an error, never a partial answer.
+
 **LiteLLM** (`provider: litellm`)
 - Requires: `pip install -e ".[litellm]"`
 - Supports 100+ models via a single interface (Anthropic, OpenAI, Gemini, Cohere, etc.)
@@ -248,7 +256,7 @@ This file is gitignored by default — it is machine-local config (your LLM key,
 |----------|---------|-------------|
 | `ANTHROPIC_API_KEY` | — | Anthropic API key; triggers auto-detection |
 | `OPENAI_API_KEY` | — | OpenAI API key; triggers auto-detection |
-| `HECATE_LLM_PROVIDER` | auto | Force provider: `litellm`, `bedrock`, `ollama`, `openai` |
+| `HECATE_LLM_PROVIDER` | auto | Force provider: `anthropic`, `litellm`, `bedrock`, `ollama`, `openai` |
 | `HECATE_LLM_MODEL` | provider default | Override model name |
 | `HECATE_LLM_BASE_URL` | provider default | Override API base URL (useful in Docker) |
 | `HECATE_LLM_SIMPLE_PROVIDER` / `_MODEL` / `_BASE_URL` | inherit root | Dual-router local/simple backend (volume work: extraction, summarize, pivots) |
@@ -533,6 +541,16 @@ Schema containing only requested field names and types. It includes no expected
 answers, enums or array lengths. Existing prompt profiles, reviewed questions,
 expected answers and grading thresholds are unchanged; compare models using the
 same profile. This evaluation profile does not change production agent prompts.
+
+## Cost cap
+
+One run may spend up to `HECATE_RUN_COST_CAP_USD` (default `2.00`) on paid models,
+counted across its threads and worker processes. Before each paid call, Hecate sets
+aside the most that call could cost. If that would pass the cap, the call is not sent
+and the run stops. Local models are free.
+
+`.hecate/data-calls.jsonl` records each call's tokens, its cost and the run's total.
+Costs are the reported token counts at list price, so check them against your bill.
 
 ## Data rules
 

@@ -170,7 +170,6 @@ def test_dual_use_network_binding_prevents_bare_sweeps() -> None:
     assert "(1 of selection_dest_*) and selection_process" in dual_net["detection"]["condition"]
 
 
-
 def test_a_dual_use_set_of_url_paths_yields_no_connection_rule() -> None:
     """H-0830's typed dual-use indicators were four URL paths; the rule kept a
     condition naming selection_dest_* with no selection behind it."""

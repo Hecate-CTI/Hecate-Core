@@ -64,7 +64,7 @@ def _render_investigation_template(
 
 ### Related Context
 
-- **Related Hunts:** {', '.join(related_hunts) if related_hunts else '[None]'}
+- **Related Hunts:** {", ".join(related_hunts) if related_hunts else "[None]"}
 - **Past Investigations:** [Reference any related investigations]
 - **Threat Intel/CTI:** [Any relevant threat intelligence or context]
 
@@ -78,7 +78,7 @@ def _render_investigation_template(
 
 ### Data Sources
 
-- **Index/Data Source:** {', '.join(data_sources) if data_sources else '[Specify data sources]'}
+- **Index/Data Source:** {", ".join(data_sources) if data_sources else "[Specify data sources]"}
 - **Time Range:** [Start datetime] to [End datetime]
 - **Key Fields:** [process.name, user, source_ip, etc.]
 

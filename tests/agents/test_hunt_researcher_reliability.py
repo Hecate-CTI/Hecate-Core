@@ -294,4 +294,3 @@ class TestDictFindingsNormalization:
         agent._drop_unsupported_cve_findings(skill, topic="CVE-2026-43499 exploitation")
         assert len(skill.key_findings) == 1
         assert "CVE-2026-43499" in skill.key_findings[0]
-

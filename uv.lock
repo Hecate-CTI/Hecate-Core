@@ -1362,6 +1362,7 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "anthropic" },
     { name = "litellm" },
     { name = "mcp", extra = ["cli"] },
     { name = "mitreattack-python" },
@@ -1385,6 +1386,7 @@ bedrock = [
     { name = "boto3" },
 ]
 dev = [
+    { name = "anthropic" },
     { name = "bandit" },
     { name = "black" },
     { name = "flake8" },
@@ -1410,9 +1412,11 @@ docs = [
     { name = "mkdocs-material" },
 ]
 litellm = [
+    { name = "anthropic" },
     { name = "litellm" },
 ]
 llm = [
+    { name = "anthropic" },
     { name = "litellm" },
 ]
 mcp = [
@@ -1444,7 +1448,11 @@ splunk = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.30.0" },
+    { name = "anthropic", marker = "extra == 'all'", specifier = ">=1.5.0,<2" },
+    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=1.5.0,<2" },
+    { name = "anthropic", marker = "extra == 'dev'", specifier = ">=1.5.0,<2" },
+    { name = "anthropic", marker = "extra == 'litellm'", specifier = ">=1.5.0,<2" },
+    { name = "anthropic", marker = "extra == 'llm'", specifier = ">=1.5.0,<2" },
     { name = "bandit", extras = ["toml"], marker = "extra == 'dev'", specifier = ">=1.7.0" },
     { name = "beautifulsoup4", specifier = ">=4.12" },
     { name = "black", marker = "extra == 'dev'", specifier = ">=26.10.1" },

@@ -66,6 +66,15 @@ class SourceExtractionSession:
             "attempts": list(self.attempts),
         }
 
+    def section_chars(self, text: str, whole: int, small: int) -> int:
+        """How much of a source fits one extraction call on the model that would answer."""
+        from hecate_agent.core.data_rules import reads_whole_reports
+        from hecate_agent.core.llm_router import create_router
+
+        if self._provider is None:
+            self._provider = create_router()
+        return whole if reads_whole_reports(self._provider, text, "source_extraction") else small
+
     def _cache_read(self, key: str) -> Optional[str]:
         if not self.cache_path or not self.cache_ttl_sec or not self.cache_path.exists():
             return None
@@ -109,7 +118,7 @@ class SourceExtractionSession:
         validate: Callable[[str], bool],
     ) -> str:
         from hecate_agent.core.data_rules import effective_provider
-        from hecate_agent.core.llm_provider import LLMProvider
+        from hecate_agent.core.llm_provider import LLMProvider, LLMTruncatedError, OllamaProvider
         from hecate_agent.core.llm_router import LLMRouter, create_router
 
         started = time.monotonic()
@@ -128,20 +137,19 @@ class SourceExtractionSession:
             if self._provider is None:
                 self._provider = create_router()
             provider = self._provider
-            backend = (
-                provider.provider_for(capability=capability)
-                if isinstance(provider, LLMRouter)
-                else provider
-            )
+            backend = provider.provider_for(capability=capability) if isinstance(provider, LLMRouter) else provider
             # Key the cache on the model that would really answer under the data rules.
             backend = effective_provider(backend, messages) if isinstance(backend, LLMProvider) else backend
+            # A whole report needs a longer list of artifacts than one section does.
+            reply_limit = 3000 if isinstance(backend, OllamaProvider) else max(3000, len(messages[-1]["content"]) // 8)
+            reply_limit = min(reply_limit, 16000)
             identity = {
                 attr: getattr(backend, attr, None)
                 for attr in ("provider_name", "model", "model_id", "base_url", "region", "num_ctx", "think")
             }
             if (schema := getattr(backend, "response_schema", None)) is not None:
                 identity["response_schema"] = schema
-            key = self._hash([EXTRACTOR_VERSION, self._source, identity, messages, 3000, 0.0])
+            key = self._hash([EXTRACTOR_VERSION, self._source, identity, messages, reply_limit, 0.0])
             cached = self._cache_read(key)
             if cached is not None and validate(cached):
                 row.update(cache_hit=True, status="cached")
@@ -151,7 +159,7 @@ class SourceExtractionSession:
             # chat framing as well. Reserve output before dispatch, so even
             # failed calls or providers omitting usage cannot bypass the cap.
             prompt_bound = sum(len(message["content"].encode("utf-8")) + 256 for message in messages)
-            allowance = min(3000, self.max_tokens - self.tokens_used - prompt_bound)
+            allowance = min(reply_limit, self.max_tokens - self.tokens_used - prompt_bound)
             if self.calls >= self.max_calls or allowance <= 0:
                 self.exhausted = True
                 row["status"] = "budget_exhausted"
@@ -164,20 +172,17 @@ class SourceExtractionSession:
             usage.setdefault("input_token_samples", 0)
 
             from hecate_agent.core.llm_escalate import can_escalate
-            from hecate_agent.core.llm_prompt_budget import would_clip_messages_for_simple
 
             skip_simple = (
                 isinstance(provider, LLMRouter)
                 and can_escalate(provider, capability=capability)
-                and would_clip_messages_for_simple(messages)
+                and provider.would_clip(messages)
             )
 
             def _record_usage(resp: Any) -> None:
                 usage["input_tokens"] = usage.get("input_tokens", 0) + resp.input_tokens
                 usage["output_tokens"] = usage.get("output_tokens", 0) + resp.output_tokens
-                usage["input_token_samples"] = usage.get("input_token_samples", 0) + int(
-                    resp.input_tokens > 0
-                )
+                usage["input_token_samples"] = usage.get("input_token_samples", 0) + int(resp.input_tokens > 0)
                 usage["max_input_tokens"] = max(usage.get("max_input_tokens", 0), resp.input_tokens)
                 usage["llm_duration_ms"] = usage.get("llm_duration_ms", 0) + resp.duration_ms
                 usage["cost_usd"] = usage.get("cost_usd", 0.0) + resp.cost_usd
@@ -215,7 +220,7 @@ class SourceExtractionSession:
                 and isinstance(provider, LLMRouter)
                 and can_escalate(provider, capability=capability)
             ):
-                escalate_allowance = min(3000, self.max_tokens - self.tokens_used - prompt_bound)
+                escalate_allowance = min(reply_limit, self.max_tokens - self.tokens_used - prompt_bound)
                 if self.calls < self.max_calls and escalate_allowance > 0:
                     escalate_reservation = prompt_bound + escalate_allowance
                     self.calls += 1
@@ -233,9 +238,7 @@ class SourceExtractionSession:
                             capability=capability,
                         )
                     escalate_output = response.output_tokens or escalate_allowance
-                    self.tokens_used += (
-                        max(prompt_bound, response.input_tokens) + escalate_output - escalate_reservation
-                    )
+                    self.tokens_used += max(prompt_bound, response.input_tokens) + escalate_output - escalate_reservation
                     _record_usage(response)
 
             row.update(
@@ -246,6 +249,10 @@ class SourceExtractionSession:
             if row["status"] == "ok":
                 self._cache_write(key, response.text)
             return str(response.text)
+        except LLMTruncatedError as exc:
+            row["status"] = "truncated"
+            usage["cost_usd"] = usage.get("cost_usd", 0.0) + exc.cost_usd
+            raise
         finally:
             row["duration_ms"] = max(0, round((time.monotonic() - started) * 1000))
             self.attempts.append(row)

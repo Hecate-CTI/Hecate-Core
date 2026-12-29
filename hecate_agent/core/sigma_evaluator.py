@@ -39,11 +39,31 @@ def _compiled_wildcard_pattern(pattern: str, cased: bool = False) -> re.Pattern[
 
 # Local replay implements a deliberately bounded subset of Sigma. Field-reference,
 # keyword, time and correlation transformations need a native backend.
-SUPPORTED_MODIFIERS = frozenset({
-    "all", "contains", "startswith", "endswith", "cased", "exists", "cidr",
-    "gt", "gte", "lt", "lte", "windash", "re", "i", "m", "s",
-    "base64", "base64offset", "utf16", "utf16le", "wide",
-})
+SUPPORTED_MODIFIERS = frozenset(
+    {
+        "all",
+        "contains",
+        "startswith",
+        "endswith",
+        "cased",
+        "exists",
+        "cidr",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "windash",
+        "re",
+        "i",
+        "m",
+        "s",
+        "base64",
+        "base64offset",
+        "utf16",
+        "utf16le",
+        "wide",
+    }
+)
 
 
 def _field_capability_errors(key: Any, value: Any) -> List[str]:
@@ -89,6 +109,7 @@ def _field_capability_errors(key: Any, value: Any) -> List[str]:
     else:
         valid = not (modifiers & {"i", "m", "s"}) and len(modifiers & {"contains", "startswith", "endswith"}) <= 1
     return [] if valid else [f"Unsupported Sigma modifier combination or value on {key}"]
+
 
 #: Canonical field aliases across Sysmon, Windows Events, Linux auditd, and OCSF.
 #: Maps lowered field name to alternative representations found in telemetry.
@@ -341,7 +362,11 @@ def _match_scalar_value(needle: Any, haystack: Any, modifiers: List[str]) -> boo
     # Regular expression match
     if "re" in modifiers:
         try:
-            flags = (re.IGNORECASE if "i" in modifiers else 0) | (re.MULTILINE if "m" in modifiers else 0) | (re.DOTALL if "s" in modifiers else 0)
+            flags = (
+                (re.IGNORECASE if "i" in modifiers else 0)
+                | (re.MULTILINE if "m" in modifiers else 0)
+                | (re.DOTALL if "s" in modifiers else 0)
+            )
             return re.search(str(needle), str(haystack), flags) is not None
         except re.error:
             return False
@@ -774,7 +799,9 @@ class SigmaEvaluator:
             if kind == "ID" and not any(fnmatch.fnmatchcase(str(name), value) for name in blocks):
                 self.errors.append(f"Unsupported Sigma unresolved selection: {value}")
         try:
-            ConditionEvaluator(self.condition_str, {str(name): False for name in blocks}, tokens=self._condition_tokens).evaluate()
+            ConditionEvaluator(
+                self.condition_str, {str(name): False for name in blocks}, tokens=self._condition_tokens
+            ).evaluate()
         except (ValueError, TypeError) as exc:
             self.errors.append(f"Unsupported Sigma condition: {exc}")
 
@@ -902,7 +929,9 @@ class SigmaEvaluator:
     def evaluate_event(self, event: Dict[str, Any], is_intrusion: bool = False) -> EventMatchDiagnostic:
         """Evaluate a single event against this Sigma rule and produce diagnostic details."""
         if self.errors:
-            return EventMatchDiagnostic(event=event, matched=False, is_intrusion=is_intrusion, logsource_matched=False, reasons=list(self.errors))
+            return EventMatchDiagnostic(
+                event=event, matched=False, is_intrusion=is_intrusion, logsource_matched=False, reasons=list(self.errors)
+            )
         log_match, log_reason = self.matches_logsource(event)
         if not log_match:
             return EventMatchDiagnostic(

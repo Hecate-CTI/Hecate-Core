@@ -159,7 +159,7 @@ def test_counter_file_is_readable_like_the_rest_of_the_workspace(tmp_path: Path)
 
 @pytest.mark.skipif(
     research_manager._fcntl is None,
-    reason="allocation lock is a documented no-op without fcntl (Windows); " "concurrent allocation is not serialized there",
+    reason="allocation lock is a documented no-op without fcntl (Windows); concurrent allocation is not serialized there",
 )
 def test_concurrent_allocation_hands_out_unique_ids(tmp_path: Path) -> None:
     """Regression test: without the allocation lock, a manual

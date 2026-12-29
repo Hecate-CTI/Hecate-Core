@@ -197,9 +197,15 @@ def test_semantic_candidate_matching_with_stix() -> None:
     attack_matrix.reset_provider(None)
     try:
         from hecate_agent.core.attack_matrix import is_using_stix
+
         if not is_using_stix():
             pytest.skip("STIX data not installed")
-        cands = [tid for tid, _ in candidate_techniques("The malware uses JavaScript embedded in compromised websites to profile the victim's system.")]
+        cands = [
+            tid
+            for tid, _ in candidate_techniques(
+                "The malware uses JavaScript embedded in compromised websites to profile the victim's system."
+            )
+        ]
         assert "T1059.007" in cands or "T1027.006" in cands
     finally:
         attack_matrix.reset_provider(_FakeMatrix())

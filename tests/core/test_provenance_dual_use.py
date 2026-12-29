@@ -59,10 +59,12 @@ def test_dual_use_indicators_placement_is_not_bare():
 
 
 def test_records_from_cti_sets_dual_use_role():
-    records = records_from_cti({
-        "ipv4": ["52.216.148.130", "194.26.29.112"],
-        "domain": ["s3.us-east-1.amazonaws.com", "c2.example.org"],
-    })
+    records = records_from_cti(
+        {
+            "ipv4": ["52.216.148.130", "194.26.29.112"],
+            "domain": ["s3.us-east-1.amazonaws.com", "c2.example.org"],
+        }
+    )
     roles = {r.value: r.role for r in records}
     assert roles["52.216.148.130"] == "dual_use"
     assert roles["s3.us-east-1.amazonaws.com"] == "dual_use"
@@ -103,9 +105,11 @@ def test_private_ips_classified_as_target_with_no_outbound_placements():
     """RFC 1918 private IPs are internal lateral movement targets, never outbound C2 destinations."""
     from hecate_agent.core.provenance import merge_records
 
-    records = records_from_cti({
-        "ipv4": ["10.0.0.45", "192.168.1.100", "172.16.5.20", "194.26.29.112"],
-    })
+    records = records_from_cti(
+        {
+            "ipv4": ["10.0.0.45", "192.168.1.100", "172.16.5.20", "194.26.29.112"],
+        }
+    )
     roles = {r.value: r.role for r in records}
     assert roles["10.0.0.45"] == "target"
     assert roles["192.168.1.100"] == "target"
@@ -122,7 +126,6 @@ def test_private_ips_classified_as_target_with_no_outbound_placements():
     merged = merge_records([], [IndicatorRecord(value="10.0.0.45", type="ipv4")])
     assert merged[0].role == "target"
     assert placements(merged[0]) == []
-
 
 
 def test_the_sources_own_page_and_links_beneath_it_get_no_rule() -> None:
@@ -228,4 +231,3 @@ def test_asset_extensions_not_well_formed_domains() -> None:
         }
     )
     assert [r.value for r in records] == ["malicious-c2.ru", "c2.evil-corp.com"]
-

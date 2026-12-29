@@ -70,8 +70,22 @@ _PLACEHOLDER_FILE_RE = re.compile(
 
 _PLACEHOLDER_EXACT = frozenset(
     {
-        "value", "string", "name", "n/a", "none", "null", "-", "todo", "tbd",
-        "malware", "payload", "backdoor", "attacker", "suspicious", "exploit", "c2",
+        "value",
+        "string",
+        "name",
+        "n/a",
+        "none",
+        "null",
+        "-",
+        "todo",
+        "tbd",
+        "malware",
+        "payload",
+        "backdoor",
+        "attacker",
+        "suspicious",
+        "exploit",
+        "c2",
     }
 )
 
@@ -126,15 +140,73 @@ _SNAKE_PLACEHOLDER_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 
 _GENERIC_DESCRIPTOR_WORDS = frozenset(
     {
-        "signed", "binary", "path", "target", "process", "name", "bad", "command",
-        "cmd", "image", "file", "filename", "folder", "directory", "dir", "parent",
-        "child", "host", "hostname", "ip", "address", "port", "url", "domain",
-        "user", "username", "account", "group", "hash", "md5", "sha1", "sha256",
-        "imphash", "payload", "malware", "malicious", "c2", "attacker", "victim",
-        "endpoint", "server", "client", "agent", "tool", "script", "executable",
-        "exe", "dll", "argument", "parameter", "param", "value", "string",
-        "placeholder", "variable", "var", "data", "sample", "example", "test",
-        "dummy", "suspicious", "unknown", "arbitrary", "random", "temporary", "temp",
+        "signed",
+        "binary",
+        "path",
+        "target",
+        "process",
+        "name",
+        "bad",
+        "command",
+        "cmd",
+        "image",
+        "file",
+        "filename",
+        "folder",
+        "directory",
+        "dir",
+        "parent",
+        "child",
+        "host",
+        "hostname",
+        "ip",
+        "address",
+        "port",
+        "url",
+        "domain",
+        "user",
+        "username",
+        "account",
+        "group",
+        "hash",
+        "md5",
+        "sha1",
+        "sha256",
+        "imphash",
+        "payload",
+        "malware",
+        "malicious",
+        "c2",
+        "attacker",
+        "victim",
+        "endpoint",
+        "server",
+        "client",
+        "agent",
+        "tool",
+        "script",
+        "executable",
+        "exe",
+        "dll",
+        "argument",
+        "parameter",
+        "param",
+        "value",
+        "string",
+        "placeholder",
+        "variable",
+        "var",
+        "data",
+        "sample",
+        "example",
+        "test",
+        "dummy",
+        "suspicious",
+        "unknown",
+        "arbitrary",
+        "random",
+        "temporary",
+        "temp",
     }
 )
 
@@ -145,9 +217,24 @@ def _is_snake_placeholder(value: str) -> bool:
         return False
     lowered = value.lower()
     _PROGRAMMATIC_PREFIXES = (
-        "wp_", "wp_ajax_", "admin_", "action_", "api_", "hook_", "mod_",
-        "plugin_", "route_", "func_", "get_", "set_", "do_", "on_", "handle_",
-        "dispatch_", "sys_", "proc_",
+        "wp_",
+        "wp_ajax_",
+        "admin_",
+        "action_",
+        "api_",
+        "hook_",
+        "mod_",
+        "plugin_",
+        "route_",
+        "func_",
+        "get_",
+        "set_",
+        "do_",
+        "on_",
+        "handle_",
+        "dispatch_",
+        "sys_",
+        "proc_",
     )
     if any(lowered.startswith(prefix) for prefix in _PROGRAMMATIC_PREFIXES):
         return False
@@ -322,13 +409,59 @@ _PORT_FIELDS = frozenset({"destinationport", "sourceport", "srcport", "dstport"}
 _BOOLEAN_FIELDS = frozenset({"initiated", "signed", "privileged", "signaturevalid"})
 _FILENAME_FIELDS = frozenset({"targetfilename", "image", "parentimage", "imageloaded", "originalfilename"})
 _SWITCH_RE = re.compile(r"(?:^|\s)(?:--?[A-Za-z][\w-]*|/[A-Za-z]{1,3})(?=\s|$)")
-_POSIX_SHORT_BINARIES = frozenset({
-    "sh", "bash", "zsh", "ksh", "csh", "ash", "dash", "tcsh",
-    "cp", "mv", "rm", "ln", "ps", "su", "id", "dd", "nc", "tar",
-    "sed", "awk", "cat", "env", "tee", "cut", "top", "vi", "vim", "zip", "at", "who",
-    "curl", "wget", "perl", "ruby", "python", "python3", "node", "java", "sudo",
-    "aws", "git", "ssh", "scp", "ftp", "php", "lua", "jq", "dig", "go",
-})
+_POSIX_SHORT_BINARIES = frozenset(
+    {
+        "sh",
+        "bash",
+        "zsh",
+        "ksh",
+        "csh",
+        "ash",
+        "dash",
+        "tcsh",
+        "cp",
+        "mv",
+        "rm",
+        "ln",
+        "ps",
+        "su",
+        "id",
+        "dd",
+        "nc",
+        "tar",
+        "sed",
+        "awk",
+        "cat",
+        "env",
+        "tee",
+        "cut",
+        "top",
+        "vi",
+        "vim",
+        "zip",
+        "at",
+        "who",
+        "curl",
+        "wget",
+        "perl",
+        "ruby",
+        "python",
+        "python3",
+        "node",
+        "java",
+        "sudo",
+        "aws",
+        "git",
+        "ssh",
+        "scp",
+        "ftp",
+        "php",
+        "lua",
+        "jq",
+        "dig",
+        "go",
+    }
+)
 
 
 def _looks_like_address(value: str, is_regex: bool = False) -> bool:
@@ -728,10 +861,20 @@ def _network_role_problem(detection: Dict[str, Any], records: List[Dict[str, Any
 
 def _reversed_guidance_chain_problem(detection: Dict[str, Any], guidance: List[Dict[str, Any]]) -> Optional[str]:
     """A model rule whose parent/child pair reverses a chain the source's guidance gives."""
-    parents = [str(v).lower() for b in _blocks_of(detection) for k, raw in b[1].items()
-               if str(k).split("|")[0].lower() == "parentimage" for v in (raw if isinstance(raw, list) else [raw])]
-    images = [str(v).lower() for b in _blocks_of(detection) for k, raw in b[1].items()
-              if str(k).split("|")[0].lower() == "image" for v in (raw if isinstance(raw, list) else [raw])]
+    parents = [
+        str(v).lower()
+        for b in _blocks_of(detection)
+        for k, raw in b[1].items()
+        if str(k).split("|")[0].lower() == "parentimage"
+        for v in (raw if isinstance(raw, list) else [raw])
+    ]
+    images = [
+        str(v).lower()
+        for b in _blocks_of(detection)
+        for k, raw in b[1].items()
+        if str(k).split("|")[0].lower() == "image"
+        for v in (raw if isinstance(raw, list) else [raw])
+    ]
     if not parents or not images:
         return None
     for item in guidance:
@@ -819,9 +962,7 @@ _WEB_WORKER_IMAGE_RE = re.compile(r"(?i)(?:^|[\\/])(?:php-fpm|php-cgi|apache2?|h
 _PRIVATE_NET_MARKERS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
 
 
-def _duplicate_detection_value_problem(
-    detection: Dict[str, Any], *, case_insensitive: bool = False
-) -> Optional[str]:
+def _duplicate_detection_value_problem(detection: Dict[str, Any], *, case_insensitive: bool = False) -> Optional[str]:
     """Reject duplicate scalar entries in a detection field's value list."""
     for block_name, block in _blocks_of(detection):
         for field_name, raw_value in block.items():
@@ -1089,9 +1230,7 @@ _PLATFORM_DIAGNOSTIC_RE = re.compile(
 )
 
 
-def _remediate_platform_contradiction(
-    rule_yaml_str: str, contradiction: str
-) -> Optional[Tuple[str, str, str]]:
+def _remediate_platform_contradiction(rule_yaml_str: str, contradiction: str) -> Optional[Tuple[str, str, str]]:
     """If reviewer rejected rule due to platform mismatch, return (updated_yaml, old_product, new_product)."""
     if not contradiction:
         return None

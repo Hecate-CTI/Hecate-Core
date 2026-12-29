@@ -225,9 +225,12 @@ def ungrounded_value(detection: Dict[str, Any], literals: List[Dict[str, Any]]) 
                     # source's bare pypa.py may match TargetFilename|endswith
                     # "\\pypa.py", but not an invented full path or basename.
                     field, *modifiers = str(key).lower().split("|")
-                    if (field == "targetfilename" and "endswith" in modifiers
-                            and re.fullmatch(r"[\\/][^\\/]+", piece)
-                            and piece[1:] in supplied):
+                    if (
+                        field == "targetfilename"
+                        and "endswith" in modifiers
+                        and re.fullmatch(r"[\\/][^\\/]+", piece)
+                        and piece[1:] in supplied
+                    ):
                         continue
                     if field == "commandline" and _source_supported_task_action(block, piece, literals):
                         continue
@@ -253,9 +256,12 @@ def _source_supported_task_action(block: Dict[str, Any], piece: str, literals: L
     """
     if piece.strip() != "/create":
         return False
-    images = [str(v).lower().replace("/", "\\") for k, raw in block.items()
-              if str(k).lower() in {"image", "image|endswith"}
-              for v in (raw if isinstance(raw, list) else [raw])]
+    images = [
+        str(v).lower().replace("/", "\\")
+        for k, raw in block.items()
+        if str(k).lower() in {"image", "image|endswith"}
+        for v in (raw if isinstance(raw, list) else [raw])
+    ]
     if not any(v.rsplit("\\", 1)[-1] == "schtasks.exe" for v in images):
         return False
     from hecate_agent.core.technique_evidence import sentence_status

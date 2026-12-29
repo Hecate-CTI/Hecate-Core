@@ -38,9 +38,7 @@ def text() -> str:
 class TestItFitsAndLoads:
     def test_it_fits_inside_the_loader_budget(self, text: str) -> None:
         """_load_ocsf_schema() truncates at 5,000 chars with no warning."""
-        assert len(text) <= _LOADER_BUDGET, (
-            f"{len(text)} chars: the tail would be cut off before reaching the model"
-        )
+        assert len(text) <= _LOADER_BUDGET, f"{len(text)} chars: the tail would be cut off before reaching the model"
 
     def test_the_researcher_loads_it(self, monkeypatch, tmp_path) -> None:  # type: ignore
         workspace = REFERENCE.parents[1]
@@ -65,9 +63,7 @@ class TestItIsAFieldDictionaryNotExamples:
     domain-joined endpoints` examples were, and the hunting-knowledge base's
     `PowerShell download cradle` after them."""
 
-    @pytest.mark.parametrize(
-        "leak", ["powershell", "download cradle", "clickhouse", "domain-joined", "wget", "curl"]
-    )
+    @pytest.mark.parametrize("leak", ["powershell", "download cradle", "clickhouse", "domain-joined", "wget", "curl"])
     def test_it_carries_no_copyable_tradecraft(self, text: str, leak: str) -> None:
         assert leak not in text.lower()
 
@@ -123,9 +119,7 @@ class TestItHasNotDriftedFromTheLiveSchema:
     def test_every_documented_process_field_still_exists(self, text: str) -> None:
         httpx = pytest.importorskip("httpx")
         try:
-            attrs = httpx.get("https://schema.ocsf.io/api/objects/process", timeout=20).json()[
-                "attributes"
-            ]
+            attrs = httpx.get("https://schema.ocsf.io/api/objects/process", timeout=20).json()["attributes"]
         except Exception as exc:  # noqa: BLE001 - network flakiness is not a defect
             pytest.skip(f"schema.ocsf.io unreachable: {exc}")
         block = text.split("### `process`")[1].split("###")[0]

@@ -266,9 +266,7 @@ def sigma_candidates(text: str) -> List[Dict[str, Any]]:
         parent = next((p for p in map(_process, reversed(subject.split())) if p), None)
         if first and (theme or parent):
             selection: Dict[str, Any] = (
-                {"ParentImage|contains": theme.group("theme").lower()}
-                if theme
-                else {"ParentImage|endswith": str(parent)}
+                {"ParentImage|contains": theme.group("theme").lower()} if theme else {"ParentImage|endswith": str(parent)}
             )
             runs = _RUNS_SCRIPT_RE.search(subject)
             if runs and not theme and _process(runs.group("runtime")) == parent:

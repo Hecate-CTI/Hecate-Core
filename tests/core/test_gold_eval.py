@@ -64,7 +64,7 @@ def _draft(
     hunt = tmp_path / "hunts" / "2026" / "Q3" / "H-0900.md"
     hunt.parent.mkdir(parents=True)
     hunt.write_text(
-        "---\nhunt_id: H-0900\n" f"platform: {json.dumps(platform)}\ntechniques: {json.dumps(techniques)}\n---\n\n{body}\n",
+        f"---\nhunt_id: H-0900\nplatform: {json.dumps(platform)}\ntechniques: {json.dumps(techniques)}\n---\n\n{body}\n",
         encoding="utf-8",
     )
     if rules is not None:

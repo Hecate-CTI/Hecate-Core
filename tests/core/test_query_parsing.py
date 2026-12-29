@@ -33,7 +33,9 @@ def test_eql_is_parsed(parser):
     assert result.is_valid and result.verification == "parsed" and result.parser.startswith("eql ")
 
 
-@pytest.mark.parametrize("query", ["process where process.name ==", 'process where process.name : ("a" "b")', "process where foo bar"])
+@pytest.mark.parametrize(
+    "query", ["process where process.name ==", 'process where process.name : ("a" "b")', "process where foo bar"]
+)
 def test_eql_that_does_not_parse_is_invalid(parser, query):
     result = check("elastic_eql", query)
     assert not result.is_valid and result.verification == "failed"
@@ -54,7 +56,7 @@ def test_without_the_parser_a_query_is_unverified(monkeypatch):
 
 
 def test_a_construct_the_parser_gets_wrong_is_unverified():
-    query = 'sequence by host.id with maxspan=1m [process where true] with runs=3 [file where true]'
+    query = "sequence by host.id with maxspan=1m [process where true] with runs=3 [file where true]"
     assert check("elastic_eql", query).verification == "unverified"
 
 

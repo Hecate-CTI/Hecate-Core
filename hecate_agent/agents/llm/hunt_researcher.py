@@ -20,7 +20,7 @@ from hecate_agent.agents.base import AgentResult, LLMAgent
 from hecate_agent.core.telemetry_examples import render_examples
 from hecate_agent.core.telemetry_mapping import documented_data_sources, map_findings
 from hecate_agent.core.workspace import knowledge_file
-from hecate_agent.core.data_rules import include_document
+from hecate_agent.core.data_rules import current_label, include_document
 from hecate_agent.core.hunting_knowledge import EVIDENCE_RULES, load_environment_context, load_stage_guidance
 
 logger = logging.getLogger(__name__)
@@ -71,12 +71,8 @@ def _no_telemetry_mapped(key_findings: List[str]) -> bool:
 # relevant to an otherwise-vague CTI topic). A hard filter can't catch that
 # long tail; asking the model to weigh source authority when it already has
 # the title/snippet in front of it can.
-#: How much of the source item reaches each prompt. Enough for a full OTX or
-#: MISP blurb including its key indicators; the local model's context is the
-#: constraint, and the skills already carry schema and search context.
-# Raised from 4,000 once the workspace model ran with a 16K context: the
-# Runner now sends the feed item plus the primary source's verified artifacts
-# (hecate_agent.core.source_evidence), which a 4,000 cut truncated mid-list.
+#: Room for the source on a local model, which picks passages from every section to
+#: fill it. Sonnet gets the source whole.
 _SOURCE_CONTEXT_MAX_CHARS = 12000
 #: Compact digest injected into parallel skills 1–3; skill 5 synthesis still
 #: sees the fuller ``_source_block`` so recommendations stay grounded.
@@ -418,7 +414,7 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
         self._web_searches = 0
         self._workspace: Optional[Path] = None
         self._source_context = ""
-        self._source_block_cache: Optional[str] = None
+        self._source_block_cache: Dict[str, str] = {}
         self._source_digest_cache: Optional[str] = None
 
     def _log_llm_metrics(
@@ -543,9 +539,7 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
         self._web_searches = 0
         self._workspace = input_data.workspace
         # Read by every skill's prompt; set once before the skills fan out.
-        self._source_context = (input_data.source_context or "").strip()[:_SOURCE_CONTEXT_MAX_CHARS]
-        self._source_block_cache = None
-        self._source_digest_cache = None
+        self._set_source_context(input_data.source_context or "")
 
         from hecate_agent.core.attack_matrix import search_groups_in_text
 
@@ -573,11 +567,7 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
             from hecate_agent.core.llm_router import LLMRouter
 
             provider = self._get_provider() if self.llm_enabled else None
-            max_workers = (
-                1
-                if isinstance(provider, LLMRouter) and not backends_differ(provider)
-                else 4
-            )
+            max_workers = 1 if isinstance(provider, LLMRouter) and not backends_differ(provider) else 4
             with LabelledThreadPoolExecutor(max_workers=max_workers) as executor:
                 future_1 = executor.submit(
                     self._skill_1_system_research,
@@ -1054,21 +1044,28 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
             duration_ms=duration_ms,
         )
 
+    def _set_source_context(self, text: str) -> None:
+        self._source_context = text.strip()
+        self._source_block_cache = {}
+        self._source_digest_cache = None
+
     def _source_block(self) -> str:
         """The source intelligence, framed as primary evidence, or nothing."""
-        cached = getattr(self, "_source_block_cache", None)
-        if isinstance(cached, str):
-            return cached
+        # By label: a job that turns private moves to the local model, which needs a shorter one.
+        cache: Dict[str, str] = getattr(self, "_source_block_cache", None) or {}
+        label = current_label()
+        if label in cache:
+            return cache[label]
         text = getattr(self, "_source_context", "")
         if not text:
-            self._source_block_cache = ""
             return ""
+        text = self._report_for_prompt(text, _SOURCE_CONTEXT_MAX_CHARS)
         block = (
             "Source Intelligence (the report this research is about -- primary"
             " evidence; where web results disagree with it, it wins):\n"
             "{}\n\n".format(text)
         )
-        self._source_block_cache = block
+        self._source_block_cache = {**cache, label: block}
         return block
 
     def _source_digest(self) -> str:

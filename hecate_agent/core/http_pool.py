@@ -154,9 +154,7 @@ def use_shared_httpx(pool_name: str = "default") -> Iterator[None]:
     """
     _HTTPX_PATCH_LOCK.acquire()
     try:
-        if is_mocked(httpx.get, _ORIGINAL_HTTPX_GET) or is_mocked(
-            httpx.post, _ORIGINAL_HTTPX_POST
-        ):
+        if is_mocked(httpx.get, _ORIGINAL_HTTPX_GET) or is_mocked(httpx.post, _ORIGINAL_HTTPX_POST):
             yield
             return
 

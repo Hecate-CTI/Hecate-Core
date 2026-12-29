@@ -45,6 +45,7 @@ def get_client(host: Optional[str], token: Optional[str], verify_ssl: Optional[b
         host = os.getenv("SPLUNK_HOST")
     if not token:
         from hecate_agent.core.splunk_credentials import splunk_token
+
         token = splunk_token("read")
 
     username = os.getenv("SPLUNK_USERNAME") or os.getenv("SPLUNK_AUTH_USER")

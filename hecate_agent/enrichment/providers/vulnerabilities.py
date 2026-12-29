@@ -99,7 +99,7 @@ def query_osv_vuln(vuln_id: str) -> str:
     """Query OSV.dev (Google / OpenSSF Open Source Vulnerabilities) API for advisory details, affected packages, and severity."""
     clean_id = vuln_id.strip()
     if not clean_id:
-        return report("Invalid vulnerability ID.", 'skipped')
+        return report("Invalid vulnerability ID.", "skipped")
     try:
         url = f"https://api.osv.dev/v1/vulns/{clean_id}"
         resp = pooled_get(url, timeout=5.0)
@@ -147,7 +147,7 @@ def query_osv_vuln(vuln_id: str) -> str:
 
             return report(" | ".join(parts) if parts else "Advisory cataloged on OSV.dev.")
         elif resp.status_code == 404:
-            return report("No open-source advisory on OSV.dev.", 'missing')
+            return report("No open-source advisory on OSV.dev.", "missing")
         return report(f"OSV.dev error: HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying OSV.dev: {e}")
@@ -157,7 +157,7 @@ def query_vulncheck_cve(cve: str) -> str:
     """Query VulnCheck KEV API for weaponization status, in-the-wild exploitation, and threat actors."""
     key = _setting("VULNCHECK_API_KEY")
     if not key:
-        return report("VULNCHECK_API_KEY not configured.", 'unconfigured')
+        return report("VULNCHECK_API_KEY not configured.", "unconfigured")
 
     clean_cve = cve.strip().upper()
     if not re.match(r"^CVE-\d{4}-\d{4,7}$", clean_cve):
@@ -192,9 +192,9 @@ def query_vulncheck_cve(cve: str) -> str:
         elif resp.status_code == 404:
             return report(f"Not listed in VulnCheck KEV ({clean_cve}).")
         elif resp.status_code in (401, 403):
-            return report("VulnCheck Auth Error (check VULNCHECK_API_KEY).", 'errors')
+            return report("VulnCheck Auth Error (check VULNCHECK_API_KEY).", "errors")
         elif resp.status_code == 429:
-            return report("VulnCheck rate limit reached.", 'errors')
+            return report("VulnCheck rate limit reached.", "errors")
         return report(f"VulnCheck error: HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying VulnCheck: {e}")
@@ -327,5 +327,3 @@ def query_msrc_cve(cve: str) -> str:
         return report(f"Not listed in Microsoft Security Updates ({clean_cve}).")
     except Exception as e:
         return report(f"Error querying MSRC: {e}")
-
-

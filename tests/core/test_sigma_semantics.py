@@ -16,28 +16,42 @@ def _problem(category: str, detection: Dict[str, Any], description: str = "") ->
 
 
 def test_wscript_path_must_match_expanded_telemetry():
-    detection = {"selection": {"Image|endswith": r"\wscript.exe", "CommandLine|contains": r"%APPDATA%\Local\Temp"}, "condition": "selection"}
+    detection = {
+        "selection": {"Image|endswith": r"\wscript.exe", "CommandLine|contains": r"%APPDATA%\Local\Temp"},
+        "condition": "selection",
+    }
     assert "unexpanded environment variable" in (_problem("process_creation", detection) or "")
     detection["selection"]["CommandLine|contains"] = "\\Temp\\"
     assert _problem("process_creation", detection) is None
 
 
 def test_cmd_can_receive_unexpanded_environment_variables():
-    detection = {"selection": {"Image|endswith": r"\cmd.exe", "CommandLine|contains": r"%TEMP%\script.cmd"}, "condition": "selection"}
+    detection = {
+        "selection": {"Image|endswith": r"\cmd.exe", "CommandLine|contains": r"%TEMP%\script.cmd"},
+        "condition": "selection",
+    }
     assert _problem("process_creation", detection) is None
 
 
 def test_registry_key_creation_is_not_value_modification():
-    detection = {"selection": {"TargetObject|contains": r"\CurrentVersion\Run", "EventType": "CreateKey"}, "condition": "selection"}
+    detection = {
+        "selection": {"TargetObject|contains": r"\CurrentVersion\Run", "EventType": "CreateKey"},
+        "condition": "selection",
+    }
     assert "CreateKey misses writes" in (_problem("registry_event", detection, "Detects Run key modifications") or "")
     assert _problem("registry_event", detection, "Detects creation of a new Run key") is None
     detection["selection"]["EventType"] = "SetValue"
     assert _problem("registry_event", detection, "Detects Run key modifications") is None
 
 
-@pytest.mark.parametrize("claim", ["WScript with Obfuscated Arguments", "WScript with Obfuscated Command Line", "Obfuscated script execution"])
+@pytest.mark.parametrize(
+    "claim", ["WScript with Obfuscated Arguments", "WScript with Obfuscated Command Line", "Obfuscated script execution"]
+)
 def test_temporary_script_path_does_not_test_obfuscated_arguments(claim):
-    detection = {"selection": {"Image|endswith": r"\wscript.exe", "CommandLine|contains": "\\AppData\\Local\\Temp\\"}, "condition": "selection"}
+    detection = {
+        "selection": {"Image|endswith": r"\wscript.exe", "CommandLine|contains": "\\AppData\\Local\\Temp\\"},
+        "condition": "selection",
+    }
     assert "only a script path" in (_problem("process_creation", detection, claim) or "")
     assert _problem("process_creation", detection, "WScript execution from a temporary directory") is None
     detection["selection"]["CommandLine|contains"] = ["\\Temp\\", "-EncodedCommand"]
@@ -46,7 +60,9 @@ def test_temporary_script_path_does_not_test_obfuscated_arguments(claim):
 
 def test_script_host_without_arguments_cannot_claim_argument_obfuscation():
     detection = {"selection": {"Image|endswith": r"\wscript.exe"}, "condition": "selection"}
-    assert "only a script path or process" in (_problem("process_creation", detection, "Obfuscated command-line arguments") or "")
+    assert "only a script path or process" in (
+        _problem("process_creation", detection, "Obfuscated command-line arguments") or ""
+    )
 
 
 @pytest.mark.parametrize("value", ["[auth key]", "-k https://gitea.redacted.com.ar/api/v1/metrics?k=[auth", "<target>"])

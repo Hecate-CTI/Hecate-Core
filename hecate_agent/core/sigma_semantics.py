@@ -22,12 +22,42 @@ import re
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 WINDOWS_EVENT_FIELDS: Dict[str, Tuple[str, ...]] = {
-    "process_access": ("Channel", "Provider_Name", "EventID", "SourceImage", "TargetImage", "GrantedAccess",
-                       "SourceProcessId", "TargetProcessId", "SourceProcessGUID", "TargetProcessGUID", "CallTrace"),
-    "windows_file_read": ("Channel", "Provider_Name", "EventID", "ObjectType", "ObjectName", "ProcessName",
-                          "AccessMask", "SubjectUserSid", "ProcessId"),
-    "windows_registry_value": ("Channel", "Provider_Name", "EventID", "ObjectName", "ObjectValueName", "NewValue",
-                               "OldValue", "ProcessName", "SubjectUserSid", "OperationType"),
+    "process_access": (
+        "Channel",
+        "Provider_Name",
+        "EventID",
+        "SourceImage",
+        "TargetImage",
+        "GrantedAccess",
+        "SourceProcessId",
+        "TargetProcessId",
+        "SourceProcessGUID",
+        "TargetProcessGUID",
+        "CallTrace",
+    ),
+    "windows_file_read": (
+        "Channel",
+        "Provider_Name",
+        "EventID",
+        "ObjectType",
+        "ObjectName",
+        "ProcessName",
+        "AccessMask",
+        "SubjectUserSid",
+        "ProcessId",
+    ),
+    "windows_registry_value": (
+        "Channel",
+        "Provider_Name",
+        "EventID",
+        "ObjectName",
+        "ObjectValueName",
+        "NewValue",
+        "OldValue",
+        "ProcessName",
+        "SubjectUserSid",
+        "OperationType",
+    ),
     "windows_task_change": ("Channel", "Provider_Name", "EventID", "TaskName", "TaskExecCommand", "SubjectUserSid"),
 }
 
@@ -244,7 +274,9 @@ def repair_sigma_semantics(detection: Any) -> Tuple[Dict[str, Any], List[str]]:
 
 
 #: Runtimes that spawn a shell for the code they run: Node-RED's exec node, a Java web app, a Python service.
-_RUNTIME_IMAGE_RE = re.compile(r"(^|[\\/])(node|nodejs|java|python[\d.]*|ruby|perl|php[\d.-]*|php-fpm)(\.exe)?$", re.IGNORECASE)
+_RUNTIME_IMAGE_RE = re.compile(
+    r"(^|[\\/])(node|nodejs|java|python[\d.]*|ruby|perl|php[\d.-]*|php-fpm)(\.exe)?$", re.IGNORECASE
+)
 #: A command line that begins with a shell: the shell's own, never its parent's.
 _SHELL_COMMAND_RE = re.compile(r"^\s*((/usr)?/bin/)?(ba|da|z)?sh\s+-c\b|^\s*cmd(\.exe)?\s+/c\b", re.IGNORECASE)
 
@@ -330,9 +362,19 @@ def field_outside_category(detection: Dict[str, Any], category: str, product: st
                 # and standard HTTP request headers are legitimate web telemetry fields.
                 if category in {"webserver", "proxy"}:
                     fl = field.lower()
-                    if fl.startswith("cs-") or fl.startswith("cs(") or fl in {
-                        "authorization", "origin", "host", "referer", "user-agent", "cookie",
-                    }:
+                    if (
+                        fl.startswith("cs-")
+                        or fl.startswith("cs(")
+                        or fl
+                        in {
+                            "authorization",
+                            "origin",
+                            "host",
+                            "referer",
+                            "user-agent",
+                            "cookie",
+                        }
+                    ):
                         continue
                 return (
                     f"{field} is not a {category} field, so the rule can never match; "
@@ -935,9 +977,7 @@ def argument_obfuscation_mismatch(detection: Dict[str, Any], category: str, desc
         for value in _values(raw)
     ]
     if not arguments or all(
-        "re" not in _modifiers(key)
-        and re.fullmatch(r"[\w .:*?%/\\-]+", value)
-        and ("\\" in value or "/" in value)
+        "re" not in _modifiers(key) and re.fullmatch(r"[\w .:*?%/\\-]+", value) and ("\\" in value or "/" in value)
         for key, value in arguments
     ):
         return "obfuscated arguments are claimed, but only a script path or process is tested; describe temporary-path execution or test the claimed argument property"
@@ -984,9 +1024,7 @@ _WINDOWS_ONLY_TOOLS_RE = re.compile(
     r"cscript(?:\.exe)?|rundll32(?:\.exe)?|regsvr32(?:\.exe)?|certutil(?:\.exe)?|"
     r"bitsadmin(?:\.exe)?|wmic(?:\.exe)?|schtasks(?:\.exe)?)(?!\w)"
 )
-_MACOS_ONLY_TOOLS_RE = re.compile(
-    r"(?i)(?<!\w)(?:osascript|launchctl|plutil|securityd|pbpaste)(?!\w)"
-)
+_MACOS_ONLY_TOOLS_RE = re.compile(r"(?i)(?<!\w)(?:osascript|launchctl|plutil|securityd|pbpaste)(?!\w)")
 _NEGATED_TOOL_PREFIX_RE = re.compile(
     r"(?i)(?:\bunlike|\bnot|\binstead of|\brather than|\bwithout|\bequivalent of|\bvs\.?|\bversus|\bno)\s+(?:\w+\s+)?$"
 )
@@ -1006,9 +1044,7 @@ def cross_os_description_mismatch(detection: Dict[str, Any], product: str, descr
         label = "macOS"
     else:
         return None
-    det_text = " ".join(
-        v.lower() for _, block in blocks(detection) for raw in block.values() for v in _values(raw)
-    )
+    det_text = " ".join(v.lower() for _, block in blocks(detection) for raw in block.values() for v in _values(raw))
     for match in pattern.finditer(description or ""):
         prefix = (description or "")[max(0, match.start() - 40) : match.start()]
         if _NEGATED_TOOL_PREFIX_RE.search(prefix):
@@ -1024,9 +1060,7 @@ def cross_os_description_mismatch(detection: Dict[str, Any], product: str, descr
     return None
 
 
-def file_event_deletion_mismatch(
-    detection: Dict[str, Any], category: str, description: str, title: str = ""
-) -> Optional[str]:
+def file_event_deletion_mismatch(detection: Dict[str, Any], category: str, description: str, title: str = "") -> Optional[str]:
     """Reject a file_event rule claiming deletion when no field distinguishes delete from create/modify."""
     if category != "file_event":
         return None

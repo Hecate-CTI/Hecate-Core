@@ -80,7 +80,9 @@ def _dangling_operator(query: str) -> List[ValidationIssue]:
     match = _DANGLING_RE.search(_REGEX_LITERAL_RE.sub('""', _LITERALS_RE.sub('""', query)).strip())
     if not match:
         return []
-    return [ValidationIssue("error", "DANGLING_OPERATOR", f"Operator without an operand near '{' '.join(match.group().split())}'")]
+    return [
+        ValidationIssue("error", "DANGLING_OPERATOR", f"Operator without an operand near '{' '.join(match.group().split())}'")
+    ]
 
 
 def _parse_eql(query: str) -> Tuple[str, Optional[str]]:

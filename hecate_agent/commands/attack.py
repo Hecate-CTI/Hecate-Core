@@ -96,7 +96,7 @@ def update(force: bool) -> None:
     console.print(f"[dim]Cache location: {stix_path}[/dim]")
 
     _STIX_URL = (
-        "https://raw.githubusercontent.com/mitre-attack/attack-stix-data" "/master/enterprise-attack/enterprise-attack.json"
+        "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json"
     )
 
     try:

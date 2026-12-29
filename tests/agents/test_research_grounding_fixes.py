@@ -152,9 +152,7 @@ def _summary_skill(summary, snippet=""):
 def test_summary_keeps_sound_analysis_and_drops_the_invented_sentence():
     """Findings are discrete claims and go whole; a summary is a paragraph,
     and deleting all of it over one identifier throws away real analysis."""
-    skill = _summary_skill(
-        "The campaign used DLL side-loading. CVE-2024-1234 enabled initial access. " "It then beaconed to C2."
-    )
+    skill = _summary_skill("The campaign used DLL side-loading. CVE-2024-1234 enabled initial access. It then beaconed to C2.")
     _agent()._drop_unsupported_cve_findings(skill, topic="")
     assert "DLL side-loading" in skill.summary
     assert "beaconed to C2" in skill.summary

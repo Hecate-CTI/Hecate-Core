@@ -168,6 +168,7 @@ def _sigma_re_to_fullmatch(raw: str) -> str:
         rewritten.append(body if has_start else ".*" + body)
     return "|".join(rewritten)
 
+
 _BACKEND_CACHE: Dict[str, Any] = {}
 _CACHE_LOCK = threading.Lock()
 # Only immutable query text is shared. Validation results and public result
@@ -271,9 +272,17 @@ ENDPOINT_CATEGORIES = frozenset(
 #: Fields that only Windows records.
 _WINDOWS_FIELDS = frozenset(
     {
-        "OriginalFileName", "IntegrityLevel", "LogonId", "LogonGuid",
+        "OriginalFileName",
+        "IntegrityLevel",
+        "LogonId",
+        "LogonGuid",
         # Security event 4624 and its relatives
-        "TargetUserName", "SubjectUserName", "LogonType", "AuthenticationPackageName", "WorkstationName", "SubStatus",
+        "TargetUserName",
+        "SubjectUserName",
+        "LogonType",
+        "AuthenticationPackageName",
+        "WorkstationName",
+        "SubStatus",
     }
 )
 # Variables are named because percent-encoded text (%20a%20) looks like one.
@@ -366,9 +375,7 @@ def _elastic_hash_items() -> List[Any]:
     """Split Sigma ``Hashes`` values into typed ECS hash fields."""
     return [
         ProcessingItem(
-            transformation=HashesFieldsDetectionItemTransformation(
-                valid_hash_algos=["MD5", "SHA1", "SHA256"]
-            ),
+            transformation=HashesFieldsDetectionItemTransformation(valid_hash_algos=["MD5", "SHA1", "SHA256"]),
             rule_conditions=[
                 LogsourceCondition(category="process_creation"),
                 LogsourceCondition(category="image_load"),
@@ -1128,8 +1135,8 @@ class SigmaTranspiler:
         # A Linux rule using native ECS event constraints must not silently
         # lose the action or host filter on a non-ECS backend.
         if target != self.TARGET_ELASTIC and any(
-            r.logsource.product == "linux" and
-            any(item.field in {"event.type","file.type","host.id"} for item in detection_items(r))
+            r.logsource.product == "linux"
+            and any(item.field in {"event.type", "file.type", "host.id"} for item in detection_items(r))
             for r in col.rules
         ):
             raise ValueError("Native Linux ECS constraints require Elastic EQL")
@@ -1193,10 +1200,14 @@ class SigmaTranspiler:
             # already joined path. Compare Unix paths consistently in both tables.
             category = col.rules[0].logsource.category if col.rules else None
             unix_paths = "\n---" not in rule_yaml and implied_os("", yaml.safe_load(rule_yaml).get("detection")) == "unix"
-            if path_predicate and category in {"file_event", "process_creation"} and all(
-                r.logsource.category == category
-                and (r.logsource.product in {"linux", "macos", "osx"} or (unix_paths and not r.logsource.product))
-                for r in col.rules
+            if (
+                path_predicate
+                and category in {"file_event", "process_creation"}
+                and all(
+                    r.logsource.category == category
+                    and (r.logsource.product in {"linux", "macos", "osx"} or (unix_paths and not r.logsource.product))
+                    for r in col.rules
+                )
             ):
                 is_file = category == "file_event"
                 expected_table = "DeviceFileEvents" if is_file else "DeviceProcessEvents"
@@ -1227,7 +1238,7 @@ class SigmaTranspiler:
                         if alias in predicate:
                             folder, name = prefix + "FolderPath", prefix + "FileName"
                             lines.append(
-                                f'| extend {alias} = iff(isempty({folder}) or isempty({name}) or '
+                                f"| extend {alias} = iff(isempty({folder}) or isempty({name}) or "
                                 f'{folder} endswith_cs strcat("/", {name}), {folder}, '
                                 f'strcat(trim_end("/+", {folder}), "/", {name}))'
                             )
@@ -1494,7 +1505,12 @@ class SigmaTranspiler:
             from sigma.types import SigmaNumber, SigmaRegularExpressionFlag
 
             from hecate_agent.core.elastic_sigma_pipeline import (
-                audit_datasets, audit_pipeline, registry_details, uses_windows_event_data, windows_event_pipeline, windows_pipeline,
+                audit_datasets,
+                audit_pipeline,
+                registry_details,
+                uses_windows_event_data,
+                windows_event_pipeline,
+                windows_pipeline,
             )
 
             source = col.rules[0].logsource if col.rules else None
@@ -1528,7 +1544,7 @@ class SigmaTranspiler:
                         cat = str(getattr(getattr(rule, "logsource", None), "category", "") or "").lower()
                         ecs_cat = _eql_category_map.get(cat)
                         if ecs_cat:
-                            return f"{ecs_cat} where {rendered[len('any where '):]}"
+                            return f"{ecs_cat} where {rendered[len('any where ') :]}"
                     return rendered
 
                 # EQL encodes case folding in the operator. Do not insert
@@ -1550,7 +1566,7 @@ class SigmaTranspiler:
                     pattern = cast(str, super().convert_value_re(SigmaRegularExpression(raw), state))
                     # EQL parses the string before Lucene parses the pattern.
                     # Keep literal quotes escaped at both layers.
-                    return pattern.replace(r'\"', r'\\\"')
+                    return pattern.replace(r"\"", r"\\\"")
 
                 def convert_condition_field_eq_val_num(self, cond: Any, state: Any) -> str:
                     return f"{self.escape_and_quote_field(cond.field)}=={cond.value}"
@@ -1574,8 +1590,13 @@ class SigmaTranspiler:
                 def decide_convert_condition_as_in_expression(self, cond: Any, state: Any) -> bool:
                     # EQL's `like~` does not accept IP or numeric ECS fields.
                     if cond.args and getattr(cond.args[0], "field", "") in {
-                        "source.ip", "destination.ip", "source.port", "destination.port",
-                        "process.pid", "process.parent.pid", "http.response.status_code",
+                        "source.ip",
+                        "destination.ip",
+                        "source.port",
+                        "destination.port",
+                        "process.pid",
+                        "process.parent.pid",
+                        "http.response.status_code",
                     }:
                         return False
                     if any(isinstance(getattr(arg, "value", None), SigmaNumber) for arg in cond.args):
@@ -1625,9 +1646,8 @@ class SigmaTranspiler:
                         col.rules[0].logsource.category in {"process_creation", "image_load"}
                         or (
                             not col.rules[0].logsource.service
-                            and col.rules[0].logsource.category in {
-                                "file_event", "registry_event", "network_connection", "dns_query"
-                            }
+                            and col.rules[0].logsource.category
+                            in {"file_event", "registry_event", "network_connection", "dns_query"}
                         )
                     )
                 )
@@ -1649,9 +1669,7 @@ class SigmaTranspiler:
                         elif item.field not in _ELASTIC_LINUX_MAPPING and not (
                             supports_hashes and item.field in {"Hashes", "Hash"}
                         ):
-                            raise UnmappedFields(
-                                [item.field], f"Linux ECS mapping does not support field {item.field!r}"
-                            )
+                            raise UnmappedFields([item.field], f"Linux ECS mapping does not support field {item.field!r}")
                 es_backend = _get_or_create_backend(
                     "elastic_linux",
                     lambda: _ElasticTypedEqlBackend(
@@ -1694,8 +1712,12 @@ class SigmaTranspiler:
                 )
             # Check the Sigma tree before the backend maps the field names.
             # Keep already scoped queries byte-stable for pinned customer packs.
-            add_dns_guard = source and source.category == "dns_query" and not all(
-                requires_dns_name(condition.parsed) for rule in col.rules for condition in rule.detection.parsed_condition
+            add_dns_guard = (
+                source
+                and source.category == "dns_query"
+                and not all(
+                    requires_dns_name(condition.parsed) for rule in col.rules for condition in rule.detection.parsed_condition
+                )
             )
             queries = es_backend.convert(col)
             if source and (add_dns_guard or write_scope):

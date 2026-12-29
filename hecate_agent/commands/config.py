@@ -113,7 +113,7 @@ def config_show() -> None:
     type=click.Choice(["openai", "anthropic", "ollama", "litellm", "none"], case_sensitive=False),
     help="AI provider to configure.",
 )
-@click.option("--model", "-m", help="Model name (e.g., gpt-4o, claude-3-5-sonnet-20241022, llama3).")
+@click.option("--model", "-m", help="Model name (e.g., gpt-4o, claude-sonnet-5-6, llama3).")
 @click.option("--api-key", "-k", help="API key for cloud provider.")
 @click.option("--base-url", help="Base URL for local or custom endpoint (default: http://localhost:11434 for Ollama).")
 @click.option("--search-key", help="Tavily API key for web search grounding.")
@@ -162,7 +162,7 @@ def config_ai(
     if not non_interactive and not selected_provider:
         console.print("[bold]Select an AI provider:[/bold]")
         console.print("  [cyan]1[/cyan]) OpenAI        (GPT-4o, GPT-4o-mini - requires API key)")
-        console.print("  [cyan]2[/cyan]) Anthropic     (Claude 3.5 Sonnet, Claude 3 Haiku - requires API key)")
+        console.print("  [cyan]2[/cyan]) Anthropic     (Claude Sonnet 5.6 - requires API key)")
         console.print("  [cyan]3[/cyan]) Local Ollama   (100% offline & free - runs on your machine)")
         console.print("  [cyan]4[/cyan]) LiteLLM        (Multi-provider proxy / custom endpoints)")
         console.print("  [cyan]5[/cyan]) None / Offline (Disable AI; hunt records & LOCK still work)")
@@ -220,15 +220,15 @@ def config_ai(
         if not selected_api_key and not non_interactive:
             selected_api_key = Prompt.ask("Anthropic API Key (sk-ant-...)", password=True)
         if not selected_model and not non_interactive:
-            selected_model = Prompt.ask("Model Name", default="claude-3-5-sonnet-20241022")
+            selected_model = Prompt.ask("Model Name", default="claude-sonnet-5-6")
 
         updates["HECATE_LLM_PROVIDER"] = "anthropic"
-        updates["HECATE_LLM_MODEL"] = selected_model or "claude-3-5-sonnet-20241022"
+        updates["HECATE_LLM_MODEL"] = selected_model or "claude-sonnet-5-6"
         if selected_api_key:
             updates["ANTHROPIC_API_KEY"] = selected_api_key
     elif selected_provider == "litellm":
         if not selected_model and not non_interactive:
-            selected_model = Prompt.ask("LiteLLM Model (e.g. gpt-4o, anthropic/claude-3-5-sonnet)", default="gpt-4o")
+            selected_model = Prompt.ask("LiteLLM Model (e.g. gpt-4o, anthropic/claude-sonnet-5-6)", default="gpt-4o")
         updates["HECATE_LLM_PROVIDER"] = "litellm"
         updates["HECATE_LLM_MODEL"] = selected_model or "gpt-4o"
         if selected_api_key:

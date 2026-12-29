@@ -223,9 +223,7 @@ def query_crtsh_domain(domain: str) -> str:
             _CRTSH_CACHE[clean] = (now, res, sorted_sibs)
             return report(res)
         elif resp.status_code == 429:
-            return report("crt.sh rate limit exceeded.", 'errors')
+            return report("crt.sh rate limit exceeded.", "errors")
         return report(f"crt.sh error: HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying crt.sh: {e}")
-
-

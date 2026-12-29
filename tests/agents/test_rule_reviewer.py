@@ -217,12 +217,13 @@ closing {extra: true}"""
     assert data["verdict"] == "keep"
 
 
-
 def test_unverified_rejection_blocks_final_acceptance():
-    agent = _agent([
-        {"verdict": "reject", "issues": ["Linux rule uses Windows Python paths"], "quote": ""},
-        {"gaps": []},
-    ])
+    agent = _agent(
+        [
+            {"verdict": "reject", "issues": ["Linux rule uses Windows Python paths"], "quote": ""},
+            {"gaps": []},
+        ]
+    )
     kept, rejected, _, _ = agent._review_rules([_rule("Broken Python rule")], _input())
     assert kept == []
     assert "Windows Python paths" in rejected[0]
@@ -257,7 +258,10 @@ def test_rejected_first_candidate_cannot_hide_behind_accepted_sibling():
         return json.dumps({"verdict": "reject" if "Bad candidate" in prompt else "keep", "issues": ["bad platform"]})
 
     # Include distinct titles in YAML so they are distinct reviewer prompts.
-    agent._build_rule = lambda raw, *_: (SigmaRule("process_creation", raw["title"], WORD_TO_CMD.replace("Word spawning cmd", raw["title"])), None)
+    agent._build_rule = lambda raw, *_: (
+        SigmaRule("process_creation", raw["title"], WORD_TO_CMD.replace("Word spawning cmd", raw["title"])),
+        None,
+    )
     agent._call_llm_with_retry = complete
     rule, problems, _ = agent._generate_for_logsource(_input(), "process_creation")
     assert rule.title == "Good candidate"

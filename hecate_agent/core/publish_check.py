@@ -12,9 +12,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 _FENCE_RE = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
-_SECRET_RE = re.compile(
-    r"(?i)(AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,}|-----BEGIN (?:RSA |OPENSSH )?PRIVATE KEY-----)"
-)
+_SECRET_RE = re.compile(r"(?i)(AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,}|-----BEGIN (?:RSA |OPENSSH )?PRIVATE KEY-----)")
 # LOCK drafts that still look finished while CHECK/KEEP are stubs.
 _LOCK_MARKERS = (
     "## CHECK:",
@@ -119,9 +117,7 @@ def fenced_sigma(hunt_text: str) -> list[tuple[str, str]]:
     return found
 
 
-def evaluate_hunt(
-    hunt_text: str, rules: list[tuple[str, str]] | None = None
-) -> PublishReport:
+def evaluate_hunt(hunt_text: str, rules: list[tuple[str, str]] | None = None) -> PublishReport:
     """Check the hunt text and its Sigma rules.
 
     ``rules`` is ``(name, yaml)``. When it is omitted, fenced Sigma in the hunt
@@ -135,9 +131,7 @@ def evaluate_hunt(
     findings: list[Finding] = []
     secret = _SECRET_RE.search(hunt_text or "")
     if secret:
-        findings.append(
-            Finding("credential", "block", "High-confidence credential material in the hunt text")
-        )
+        findings.append(Finding("credential", "block", "High-confidence credential material in the hunt text"))
     findings.extend(_check_lock_completeness(hunt_text or ""))
     chosen = rules if rules is not None else fenced_sigma(hunt_text)
     for name, raw in chosen:
@@ -166,11 +160,7 @@ def _check_lock_completeness(hunt_text: str) -> list[Finding]:
 
 
 def _is_sigma(doc: Any) -> bool:
-    return (
-        isinstance(doc, dict)
-        and isinstance(doc.get("detection"), dict)
-        and isinstance(doc.get("logsource"), dict)
-    )
+    return isinstance(doc, dict) and isinstance(doc.get("detection"), dict) and isinstance(doc.get("logsource"), dict)
 
 
 def _check_rule(name: str, raw: str) -> list[Finding]:

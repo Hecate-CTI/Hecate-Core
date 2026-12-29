@@ -134,7 +134,6 @@ def test_d9_a_server_process_the_evidence_supports_is_grounded():
     assert not any(rejected)
 
 
-@defect("D10", "report text in the rule prompt stops at 2,000 characters")
 def test_d10_the_prompt_carries_evidence_from_late_in_the_report():
     late = "The loader registered a scheduled task named QuarterlySync."
     report = "\n".join(["The report gives background on the campaign."] * 100 + [late])

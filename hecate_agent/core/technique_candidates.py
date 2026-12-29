@@ -90,6 +90,7 @@ def name_is_everyday_word(name: str) -> bool:
     tokens = [w for w in _WORD_RE.findall(name.lower()) if w not in _JOINERS]
     return len(tokens) == 1 and tokens[0] in _EVERYDAY_ONE_WORD_NAMES
 
+
 #: Tactics describing what happens before the intrusion, on the adversary's
 #: own infrastructure. Their technique names are everyday report nouns
 #: ("Malware", "Server", "Exploits", "Botnet"), so name matching would propose

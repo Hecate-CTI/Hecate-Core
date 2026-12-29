@@ -1,4 +1,5 @@
 """Check pre-publication rules with inert field values, without LLM or SIEM access."""
+
 import pytest
 import yaml
 
@@ -12,13 +13,16 @@ def rule(category, detection, title="Behavioral observation"):
     return {"title": title, "logsource": {"category": category}, "detection": detection, "level": "medium"}
 
 
-@pytest.mark.parametrize("condition", [
-    "selection and not internal",
-    "selection and not (internal)",
-    "selection and not 1 of int*",
-    "(selection or guarded) and not internal",
-    "(selection and not internal) or guarded",
-])
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "selection and not internal",
+        "selection and not (internal)",
+        "selection and not 1 of int*",
+        "(selection or guarded) and not internal",
+        "(selection and not internal) or guarded",
+    ],
+)
 def test_missing_ip_cannot_make_an_exclusion_fire(condition):
     detection = {
         "selection": {"Initiated": True},
@@ -33,13 +37,16 @@ def test_missing_ip_cannot_make_an_exclusion_fire(condition):
     assert precision_problem(detection, "network_connection") is None
 
 
-@pytest.mark.parametrize(("category", "selector", "title", "message"), [
-    ("webserver", {"cs-cookie|contains": [";", "%60"]}, "Session activity", "cookie separator"),
-    ("webserver", {"cs-uri-query|contains": ["%27", "'"]}, "Filter activity", "apostrophe"),
-    ("webserver", {"cs-uri-query|contains": ["%3b", "|"]}, "Registration parameter", "unrelated"),
-    ("process_creation", {"ParentImage|contains": "engine"}, "Child process", "directory name"),
-    ("process_creation", {"CommandLine|contains": ["-d", "-c"]}, "Option change", "filename"),
-])
+@pytest.mark.parametrize(
+    ("category", "selector", "title", "message"),
+    [
+        ("webserver", {"cs-cookie|contains": [";", "%60"]}, "Session activity", "cookie separator"),
+        ("webserver", {"cs-uri-query|contains": ["%27", "'"]}, "Filter activity", "apostrophe"),
+        ("webserver", {"cs-uri-query|contains": ["%3b", "|"]}, "Registration parameter", "unrelated"),
+        ("process_creation", {"ParentImage|contains": "engine"}, "Child process", "directory name"),
+        ("process_creation", {"CommandLine|contains": ["-d", "-c"]}, "Option change", "filename"),
+    ],
+)
 def test_ambiguous_selectors_block_even_when_kept_by_model(category, selector, title, message):
     detection = {"test": [selector], "condition": "test"}
     doc = rule(category, detection, title)
@@ -76,10 +83,13 @@ def test_corroboration_and_exclusions_do_not_trigger_literal_checks():
     assert not precision_problem(d, "webserver")
 
 
-@pytest.mark.parametrize(("category", "selector"), [
-    ("file_event", {"TargetFilename|startswith": ["/opt/service/", "/etc/schedules/"]}),
-    ("webserver", {"cs-method": "POST", "cs-uri-stem|startswith": "/admin/"}),
-])
+@pytest.mark.parametrize(
+    ("category", "selector"),
+    [
+        ("file_event", {"TargetFilename|startswith": ["/opt/service/", "/etc/schedules/"]}),
+        ("webserver", {"cs-method": "POST", "cs-uri-stem|startswith": "/admin/"}),
+    ],
+)
 def test_context_only_rules_are_for_review_above_low_priority(category, selector):
     doc = rule(category, {"selection": selector, "condition": "selection"})
     report = evaluate_hunt("", [("rule.yml", yaml.safe_dump(doc))])

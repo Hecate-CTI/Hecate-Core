@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from hecate_agent.core.data_rules import DataRuleError, require_outside
+from hecate_agent.core.llm_provider import LLMTruncatedError
 from hecate_agent.core.public_http import (
     DISALLOWED_EXTENSIONS,
     DISALLOWED_PATHS,
@@ -56,6 +57,8 @@ CHUNK_CHARS = 22000
 CHUNK_OVERLAP = 300
 #: Hard ceiling on page text, so a runaway page cannot turn into dozens of calls.
 MAX_PAGE_CHARS = 120000
+#: With the instructions this stays under the local model's 12,000-character prompt.
+LOCAL_CHUNK_CHARS = 9000
 #: Soft cap on chunk count before the page is truncated further for extraction.
 MAX_EXTRACTION_CHUNKS = 8
 #: Words that must match contiguously for a quoted passage to count as found.
@@ -1345,12 +1348,23 @@ def extract_source_evidence(
     if complete is None:
         session = session or SourceExtractionSession()
         session.bind_source(url, text)
-    chunks = chunk_text(text)
+    if complete is None:
+        assert session is not None
+        try:
+            size = session.section_chars(text, MAX_PAGE_CHARS, LOCAL_CHUNK_CHARS)
+        except (RuntimeError, ValueError, ImportError) as exc:
+            evidence.error = f"extraction failed: {exc}"
+            return evidence
+        # No limit on the number of sections: a limit makes them too long for the local model.
+        chunks = chunk_text(text, size, max_chunks=0)
+    else:
+        chunks = chunk_text(text)
     evidence.chunks = len(chunks)
     extraction_incomplete = False
     pending = [(chunk, index, 0) for index, chunk in enumerate(chunks)]
     while pending:
         chunk, index, depth = pending.pop(0)
+        cut_off = False
         try:
             messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": chunk}]
             if complete is not None:
@@ -1369,12 +1383,14 @@ def extract_source_evidence(
             extraction_incomplete = True
             evidence.dropped.append(str(exc) + "; source coverage is incomplete")
             break
+        except LLMTruncatedError:
+            reply, cut_off = "", True
         except Exception as exc:  # the provider raises its SDK's own error types
             logger.warning("Source evidence extraction call failed: %s", exc)
             evidence.error = evidence.error or f"extraction failed: {exc}"
             continue
-        diagnostics: List[str] = []
-        parsed = _parse(reply, diagnostics)
+        diagnostics: List[str] = ["the model's reply was cut off"] if cut_off else []
+        parsed = [] if cut_off else _parse(reply, diagnostics)
         if diagnostics:
             extraction_incomplete = True
             retry = depth < 2 and len(chunk) >= 1200

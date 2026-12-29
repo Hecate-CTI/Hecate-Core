@@ -81,6 +81,26 @@ class LLMResponse:
     cost_usd: float
 
 
+class LLMReplyError(RuntimeError):
+    """The model replied, but not with a finished answer. The service itself is healthy."""
+
+    def __init__(self, message: str, cost_usd: float = 0.0) -> None:
+        super().__init__(message)
+        self.cost_usd = cost_usd
+
+
+class LLMTruncatedError(LLMReplyError):
+    """The reply was cut off. What arrived is not returned, because it can look complete."""
+
+
+class LLMRefusedError(LLMReplyError):
+    """The model declined to answer."""
+
+
+class LLMPromptTooLongError(ValueError):
+    """The prompt does not fit the local model, which would drop the start of it without saying so."""
+
+
 # ---------------------------------------------------------------------------
 # Rate-limit exponential backoff
 # ---------------------------------------------------------------------------
@@ -88,6 +108,8 @@ class LLMResponse:
 
 def _is_rate_limit_error(exc: BaseException) -> bool:
     """Check if an exception represents an HTTP 429 rate limit, 503, or transient throttling error."""
+    if isinstance(exc, LLMReplyError):
+        return False
     for attr in ("status_code", "http_status", "code"):
         val = getattr(exc, attr, None)
         if val in (429, 503, 502, 504):
@@ -242,7 +264,7 @@ def _is_breaker_failure(exc: BaseException) -> Tuple[bool, bool]:
     Returns:
         (is_breaker_failure, is_auth_failure)
     """
-    if isinstance(exc, CircuitBreakerOpenError):
+    if isinstance(exc, (CircuitBreakerOpenError, LLMReplyError, LLMPromptTooLongError)):
         return False, False
 
     # Check HTTP status codes on the exception
@@ -628,10 +650,10 @@ class LiteLLMProvider(LLMProvider):
     imported lazily so it is only required when this provider is actually used.
 
     Args:
-        model: A litellm-compatible model string (e.g. ``"anthropic/claude-sonnet-4-5-20250514"``).
+        model: A litellm-compatible model string (e.g. ``"anthropic/claude-sonnet-4-5"``).
     """
 
-    def __init__(self, model: str = "anthropic/claude-sonnet-4-5-20250514"):
+    def __init__(self, model: str = "anthropic/claude-sonnet-4-5"):
         self.model = model
 
     @property
@@ -689,6 +711,10 @@ class LiteLLMProvider(LLMProvider):
         usage = response.usage
         input_tokens = getattr(usage, "prompt_tokens", 0) or 0
         output_tokens = getattr(usage, "completion_tokens", 0) or 0
+        if getattr(response.choices[0], "finish_reason", None) == "length":
+            raise LLMTruncatedError(
+                f"{self.model} was cut off before it finished", _estimate_cost(self.model, input_tokens, output_tokens)
+            )
 
         return LLMResponse(
             text=text,
@@ -794,6 +820,11 @@ class BedrockProvider(LLMProvider):
         usage = response_body.get("usage", {})
         input_tokens = usage.get("input_tokens", 0)
         output_tokens = usage.get("output_tokens", 0)
+        if response_body.get("stop_reason") == "max_tokens":
+            raise LLMTruncatedError(
+                f"{self.model_id} was cut off before it finished",
+                _estimate_cost(self.model_id, input_tokens, output_tokens),
+            )
 
         return LLMResponse(
             text=text,
@@ -884,6 +915,14 @@ class OllamaProvider(LLMProvider):
         import urllib.error
         import urllib.request
 
+        # Four characters per token is about the fewest tokens ordinary text can have.
+        size = sum(len(str(message.get("content", ""))) for message in messages) // 4
+        if self.num_ctx and size + max_tokens > self.num_ctx:
+            raise LLMPromptTooLongError(
+                f"The prompt (at least {size} tokens) and its reply ({max_tokens}) do not fit the "
+                f"{self.num_ctx}-token context of {self.model}. Raise HECATE_OLLAMA_NUM_CTX."
+            )
+
         url = "{}/api/chat".format(self.base_url)
         payload = {
             "model": self.model,
@@ -918,6 +957,8 @@ class OllamaProvider(LLMProvider):
         # Ollama may report token counts in eval_count / prompt_eval_count
         input_tokens = body.get("prompt_eval_count", 0) or 0
         output_tokens = body.get("eval_count", 0) or 0
+        if body.get("done_reason") == "length":
+            raise LLMTruncatedError(f"{self.model} was cut off before it finished")
 
         return LLMResponse(
             text=text,
@@ -1024,6 +1065,10 @@ class OpenAICompatibleProvider(LLMProvider):
         usage = response.usage
         input_tokens = getattr(usage, "prompt_tokens", 0) or 0
         output_tokens = getattr(usage, "completion_tokens", 0) or 0
+        if getattr(response.choices[0], "finish_reason", None) == "length":
+            raise LLMTruncatedError(
+                f"{self.model} was cut off before it finished", _estimate_cost(self.model, input_tokens, output_tokens)
+            )
 
         return LLMResponse(
             text=text,
@@ -1041,6 +1086,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
 # Canonical mapping from config/env strings to provider classes.
 _PROVIDER_MAP = {
+    "anthropic": "ClaudeProvider",
     "litellm": "LiteLLMProvider",
     "bedrock": "BedrockProvider",
     "ollama": "OllamaProvider",
@@ -1132,7 +1178,7 @@ def create_provider(config: Optional[Dict[str, Any]] = None) -> LLMProvider:
     4. Auto-detection based on available API keys / running services.
 
     Auto-detection order:
-        ``ANTHROPIC_API_KEY`` -> LiteLLM (Anthropic)
+        ``ANTHROPIC_API_KEY`` -> Claude Sonnet 5.6
         ``OPENAI_API_KEY`` -> OpenAI-compatible
         ``AWS_PROFILE`` or ``AWS_ACCESS_KEY_ID`` -> Bedrock
         Ollama running locally -> Ollama
@@ -1206,11 +1252,9 @@ def _backend_only_config(config: Dict[str, Any]) -> Dict[str, Any]:
 
 def _autodetect_provider(model: Optional[str], effective: Dict[str, Any]) -> LLMProvider:
     """Pick a provider from whichever credentials or services are present."""
-    # Anthropic API key -> LiteLLM with anthropic prefix
     if os.getenv("ANTHROPIC_API_KEY"):
-        detected_model = model or "anthropic/claude-sonnet-4-5-20250514"
-        logger.info("Auto-detected ANTHROPIC_API_KEY -> using LiteLLM provider with model %s", detected_model)
-        return LiteLLMProvider(model=detected_model)
+        logger.info("Auto-detected ANTHROPIC_API_KEY -> using model %s", model or "claude-sonnet-5-6")
+        return _build_provider("litellm" if model else "anthropic", model, effective)
 
     # OpenAI API key -> OpenAI-compatible provider
     if os.getenv("OPENAI_API_KEY"):
@@ -1310,8 +1354,13 @@ def _build_provider(name: str, model: Optional[str], config: Dict[str, Any]) -> 
             "Unknown LLM provider '{}'. Supported providers: {}".format(name, ", ".join(sorted(_PROVIDER_MAP.keys())))
         )
 
-    if name == "litellm":
-        return LiteLLMProvider(model=model or "anthropic/claude-sonnet-4-5-20250514")
+    if name in ("anthropic", "litellm"):
+        from hecate_agent.core.claude_provider import DEFAULT_MODEL, ClaudeProvider, claude_5_model
+
+        # One set of request rules for Claude 5, whichever way the settings name it.
+        if name == "anthropic" or not model or (model.startswith("anthropic/") and claude_5_model(model)):
+            return ClaudeProvider(model or DEFAULT_MODEL)
+        return LiteLLMProvider(model=model)
 
     if name == "bedrock":
         return BedrockProvider(

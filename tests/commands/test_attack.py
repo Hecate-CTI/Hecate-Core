@@ -420,7 +420,10 @@ class TestLookupFollowsRevocations:
 
         live = {"id": "T1059.003"}
         superseded_from, tech = _follow_revocation(
-            "T1059.003", live, lambda _: pytest.fail("must not be consulted"), lambda _: None  # type: ignore
+            "T1059.003",
+            live,
+            lambda _: pytest.fail("must not be consulted"),
+            lambda _: None,  # type: ignore
         )
         assert superseded_from is None
         assert tech is live

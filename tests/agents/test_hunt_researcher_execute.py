@@ -107,7 +107,13 @@ class TestExecuteHappyPath:
                     _similar_mod,
                     "_find_similar_hunts",
                     return_value=[
-                        {"hunt_id": "H-0001", "data_label": "public", "title": "Related hunt", "status": "completed", "similarity_score": 0.42}
+                        {
+                            "hunt_id": "H-0001",
+                            "data_label": "public",
+                            "title": "Related hunt",
+                            "status": "completed",
+                            "similarity_score": 0.42,
+                        }
                     ],
                 )
             )
@@ -206,12 +212,8 @@ class TestExecuteHappyPath:
 
         assert not any("Source Intelligence" in prompt for prompt in provider.prompts)
 
-    def test_a_cve_the_source_cites_survives_the_unsupported_cve_filter(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        provider = CapturingProvider(
-            {"summary": "s", "key_findings": ["Initial access exploits CVE-2026-4021."]}
-        )
+    def test_a_cve_the_source_cites_survives_the_unsupported_cve_filter(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        provider = CapturingProvider({"summary": "s", "key_findings": ["Initial access exploits CVE-2026-4021."]})
         agent = HuntResearcherAgent(llm_enabled=True, provider=provider, tavily_api_key=None)
         monkeypatch.setattr(agent, "_get_search_client", lambda: None)
 
@@ -219,9 +221,7 @@ class TestExecuteHappyPath:
             mock_manager_cls = stack.enter_context(patch("hecate_agent.core.research_manager.ResearchManager"))
             stack.enter_context(patch.object(_similar_mod, "_find_similar_hunts", return_value=[]))
             mock_manager_cls.return_value.get_next_research_id.return_value = "R-0001"
-            result = agent.execute(
-                ResearchInput(topic="Some topic", source_context="The actor exploited CVE-2026-4021.")
-            )
+            result = agent.execute(ResearchInput(topic="Some topic", source_context="The actor exploited CVE-2026-4021."))
 
         assert "Initial access exploits CVE-2026-4021." in result.data.adversary_tradecraft.key_findings  # type: ignore
 
@@ -403,7 +403,15 @@ class TestSkill4RelatedWork:
         with patch.object(
             _similar_mod,
             "_find_similar_hunts",
-            return_value=[{"hunt_id": "H-0602", "data_label": "public", "title": "AI evasion draft", "status": "planning", "similarity_score": 0.31}],
+            return_value=[
+                {
+                    "hunt_id": "H-0602",
+                    "data_label": "public",
+                    "title": "AI evasion draft",
+                    "status": "planning",
+                    "similarity_score": 0.31,
+                }
+            ],
         ):
             output = agent._skill_4_related_work("Some topic")
 
@@ -443,9 +451,7 @@ class TestSkill4RelatedWork:
             output = agent._skill_4_related_work("Some topic")
 
         assert output.sources == []
-        assert output.key_findings == [
-            "Similarity search unavailable - related-hunt coverage was NOT checked"
-        ]
+        assert output.key_findings == ["Similarity search unavailable - related-hunt coverage was NOT checked"]
         # The distinction is the point: it must not claim an empty result.
         assert "No similar hunts found" not in output.key_findings[0]
 

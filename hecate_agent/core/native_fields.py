@@ -84,8 +84,7 @@ _CROWDSTRIKE: Dict[str, FrozenSet[str]] = {
         "CommandLine ComputerName ImageFileName IntegrityLevel OriginalFilename ParentBaseFileName "
         "RawProcessId SHA256HashData UserName"
     ),
-    "network_connection": _CS_EVENT
-    | _fields("ContextBaseFileName LocalAddressIP4 LocalPort RemoteAddressIP4 RemotePort"),
+    "network_connection": _CS_EVENT | _fields("ContextBaseFileName LocalAddressIP4 LocalPort RemoteAddressIP4 RemotePort"),
     "dns_query": _CS_EVENT | _fields("ContextBaseFileName DomainName IP4Records IP6Records RemoteAddressIP4 RequestType"),
     "image_load": _CS_EVENT | _fields("ImageFileName MD5HashData SHA256HashData TargetImageFileName"),
     **{name: _CS_EVENT | _fields("TargetFileName") for name in _FILE},
@@ -121,9 +120,13 @@ _RAPID7: Dict[str, FrozenSet[str]] = {
 # https://learn.microsoft.com/sysinternals/downloads/sysmon, extracted by the Splunk
 # Add-on for Sysmon and the one for Sysmon for Linux. There is no Sysmon for macOS.
 _SYSMON_CATEGORIES = {
-    "process_creation": "process_creation", "network_connection": "network_connection", "dns_query": "dns_query",
-    "image_load": "image_load", "process_access": "process_access",
-    **{name: "registry_event" for name in _REGISTRY}, **{name: "file_event" for name in _FILE},
+    "process_creation": "process_creation",
+    "network_connection": "network_connection",
+    "dns_query": "dns_query",
+    "image_load": "image_load",
+    "process_access": "process_access",
+    **{name: "registry_event" for name in _REGISTRY},
+    **{name: "file_event" for name in _FILE},
 }
 _SPLUNK_EVENT = _fields("source sourcetype EventCode EventID")
 

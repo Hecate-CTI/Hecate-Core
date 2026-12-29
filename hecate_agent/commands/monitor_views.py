@@ -2230,9 +2230,7 @@ def _siem_sync_panel(
         st_text = Text(f"DECOMMISSION PENDING ({measured.pending_decommission_count})", style="bold bright_yellow")
     elif measured.missing_count > 0 or measured.error_count > 0:
         st_text = Text("ATTENTION REQUIRED", style="bold bright_yellow")
-    elif measured.in_sync_count < max(
-        0, measured.total_queries - measured.decommissioned_count - measured.not_deployed_count
-    ):
+    elif measured.in_sync_count < max(0, measured.total_queries - measured.decommissioned_count - measured.not_deployed_count):
         st_text = Text("INCOMPLETE · inventory not fully in sync", style="bold bright_yellow")
     elif measured.total_queries > 0 and measured.live_sweeps_conducted > 0 and measured.latest_snapshot_live:
         st_text = Text("IN SYNC (100%)", style="bold bright_green")
@@ -2412,8 +2410,7 @@ def _siem_drift_diff_panel(
             style="bright_white",
         )
         diff_text.append(
-            f"FILE: {diff_event.get('file_name', '')}  "
-            f"TIME: {str(diff_event.get('timestamp', ''))[:19].replace('T', ' ')}\n",
+            f"FILE: {diff_event.get('file_name', '')}  TIME: {str(diff_event.get('timestamp', ''))[:19].replace('T', ' ')}\n",
             style="dim",
         )
         lines = str(diff_event.get("drift_diff", "")).splitlines()
@@ -2715,9 +2712,7 @@ def _render_dashboard(
                 Layout(first_panel, name="primary", ratio=1),
                 Layout(second_panel, name="secondary", ratio=1),
             )
-            footer_text = (
-                f"{view_name} · [1-5] switch view · ←/→ next · [e] errors · [p] pause · [q] quit"
-            )
+            footer_text = f"{view_name} · [1-5] switch view · ←/→ next · [e] errors · [p] pause · [q] quit"
             layout.split_column(
                 Layout(header_panel, name="header", size=header_height),
                 Layout(_compact_resources(host), name="resources", size=4),

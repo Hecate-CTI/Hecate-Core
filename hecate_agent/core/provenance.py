@@ -180,7 +180,7 @@ def revision_reference_passage(text: str, value: str) -> str:
     revisions = [m for m in _REVISION_URL.finditer(text) if m.group("revision").lower() == value.lower()]
     reference_spans = {url.span("revision") for url in revisions}
     for url in revisions:
-        label = re.search(r"\[(" + re.escape(value) + r")\]\($", text[:url.start()], re.I)
+        label = re.search(r"\[(" + re.escape(value) + r")\]\($", text[: url.start()], re.I)
         if label:
             reference_spans.add(label.span(1))
     if mentions and all(m.span() in reference_spans for m in mentions):
@@ -274,7 +274,7 @@ _DUAL_USE_DOMAINS = (
 _DUAL_USE_NETWORKS = (
     ipaddress.ip_network("52.216.0.0/15"),  # AWS S3 (e.g. us-east-1)
     ipaddress.ip_network("54.231.0.0/16"),  # AWS S3
-    ipaddress.ip_network("52.92.0.0/15"),   # AWS S3
+    ipaddress.ip_network("52.92.0.0/15"),  # AWS S3
     ipaddress.ip_network("52.218.0.0/15"),  # AWS S3
 )
 
@@ -546,7 +546,9 @@ def _ports_in_text(value: str, text: str) -> List[int]:
             verdict = (
                 "serving"
                 if _SERVING_WORDING.search(context)
-                else "sighting" if _SIGHTING_WORDING.search(context) else "neutral"
+                else "sighting"
+                if _SIGHTING_WORDING.search(context)
+                else "neutral"
             )
             for port in range(low, high + 1):
                 verdicts.setdefault(port, []).append(verdict)

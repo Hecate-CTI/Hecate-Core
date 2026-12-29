@@ -45,6 +45,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
+from hecate_agent.core import run_cost
+
 logger = logging.getLogger(__name__)
 
 PUBLIC = "public"
@@ -60,8 +62,19 @@ class DataRuleError(RuntimeError):
     """The data rules do not allow this call."""
 
 
-class LocalModelError(DataRuleError):
+class JobStoppedError(DataRuleError):
+    """The job may not go on. Raised again on leaving the job if a caller swallowed it."""
+
+
+class LocalModelError(JobStoppedError):
     """The local model could not answer for a job that may not use the cloud."""
+
+
+class CostCapError(JobStoppedError):
+    """The next paid call could pass the run's cost cap."""
+
+
+_STOPS = {error.__name__: error for error in (LocalModelError, CostCapError)}
 
 
 def clean_label(value: Any) -> str:
@@ -98,6 +111,8 @@ class Job:
         self._models: Dict[str, str] = {}
         self._unrecorded = 0
         self._failure = ""
+        self._stopped_by = LocalModelError.__name__
+        self.run_id = run_cost.new_run_id()
 
     @property
     def label(self) -> str:
@@ -121,14 +136,16 @@ class Job:
             # One name can be served from both places; "cloud" is the one that matters.
             self._models[model] = "local" if local and self._models.get(model) != "cloud" else "cloud"
 
-    def fail(self, reason: str) -> None:
+    def fail(self, reason: str, kind: str = LocalModelError.__name__) -> None:
         """Stop the job. Later calls are refused even if a caller swallowed the error."""
         with self._lock:
-            self._failure = self._failure or reason
+            if not self._failure:
+                self._failure = reason
+                self._stopped_by = kind if kind in _STOPS else LocalModelError.__name__
 
     def check(self) -> None:
         if self._failure:
-            raise LocalModelError(self._failure)
+            raise _STOPS[self._stopped_by](self._failure)
 
     def lost_record(self) -> None:
         """A worker ended without saying which models it used."""
@@ -151,6 +168,8 @@ class Job:
                 "models": dict(sorted(self._models.items())),
                 "reasons": list(self._reasons),
                 "failure": self._failure,
+                "failure_kind": self._stopped_by if self._failure else "",
+                "cost_usd": run_cost.spent(self.run_id) if "cloud" in self._models.values() else 0.0,
             }
 
     def merge(self, summary: Mapping[str, Any]) -> None:
@@ -161,7 +180,7 @@ class Job:
         if summary.get("generated") == "unknown":
             self.lost_record()
         if summary.get("failure"):
-            self.fail(str(summary["failure"]))
+            self.fail(str(summary["failure"]), str(summary.get("failure_kind") or ""))
 
 
 _job: ContextVar[Optional[Job]] = ContextVar("hecate_data_job", default=None)
@@ -484,9 +503,31 @@ def local_model() -> Any:
 
 def effective_provider(provider: Any, messages: Any) -> Any:
     """The provider a call may really use: ``provider`` itself, or the local model."""
-    if _looks_local(provider) or _cloud_allowed(messages):
+    if _cloud_allowed(messages):
         return provider
-    return local_model()
+    # Private data goes to the model a person chose for it, not to whatever a tier names.
+    if not os.getenv("HECATE_LOCAL_LLM_MODEL", "").strip() and _looks_local(provider):
+        return provider
+    chosen = local_model()
+    if _looks_local(provider) and (provider.model, provider.base_url) == (chosen.model, chosen.base_url):
+        return provider
+    chosen.response_schema = getattr(provider, "response_schema", None)
+    return chosen
+
+
+def reads_whole_reports(provider: Any, text: str = "", capability: str = "") -> bool:
+    """False when a call would go to a local model, which needs a long report in sections."""
+    from hecate_agent.core.llm_provider import LLMProvider
+    from hecate_agent.core.llm_router import LLMRouter
+
+    if isinstance(provider, LLMRouter):
+        provider = provider.provider_for(capability=capability)
+    if isinstance(provider, LLMProvider):
+        try:
+            provider = effective_provider(provider, [{"content": text}])
+        except LocalModelError:
+            return False  # the call itself reports this
+    return getattr(provider, "provider_name", "") != "ollama"
 
 
 def guarded_model_call(complete: Callable[..., Any]) -> Callable[..., Any]:
@@ -494,6 +535,8 @@ def guarded_model_call(complete: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(complete)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        from hecate_agent.core.llm_provider import LLMReplyError
+
         if _calling.get() is self:  # a subclass calling its parent: still one call
             return complete(self, *args, **kwargs)
         active = _job.get()
@@ -520,14 +563,36 @@ def guarded_model_call(complete: Callable[..., Any]) -> Callable[..., Any]:
         model = str(getattr(self, "model", None) or getattr(self, "model_id", "") or "unknown")
         row = {"event": "model", "label": label, "model": model, "destination": _destination(self)}
         _log({**row, "place": "local" if local else "cloud"})
+        run = active.run_id if active is not None else _NO_JOB_RUN
+        reservation = None if local else _reserve(self, model, run, messages, args, kwargs)
         if active is not None:
             active.used_model(model, local)
         calling = _calling.set(self)
         try:
-            return _permitted_call(where, complete, self, *args, **kwargs)
+            reply = _permitted_call(where, complete, self, *args, **kwargs)
+            cost = 0.0 if local else float(getattr(reply, "cost_usd", 0.0) or 0.0)
+            if reservation is not None:
+                run_cost.settle(reservation, cost)
+            _log(
+                {
+                    **row,
+                    "event": "model_done",
+                    "input_tokens": getattr(reply, "input_tokens", None),
+                    "output_tokens": getattr(reply, "output_tokens", None),
+                    "cost_usd": cost,
+                    "run": run,
+                    "run_cost_usd": 0.0 if local else run_cost.spent(run),
+                }
+            )
+            return reply
         except Exception as exc:
-            _log({**row, "event": "model_failed", "error": type(exc).__name__})
-            if not local or label == PUBLIC:
+            # None: the call may have been billed, so its reservation stays.
+            billed = getattr(exc, "cost_usd", 0.0 if local or _was_rejected(exc) else None)
+            if reservation is not None and billed is not None:
+                run_cost.settle(reservation, billed)
+            _log({**row, "event": "model_failed", "error": type(exc).__name__, "cost_usd": billed, "run": run})
+            # A cut-off or declined reply came from a working model: the caller can ask for less.
+            if not local or label == PUBLIC or isinstance(exc, LLMReplyError):
                 raise
             # Do not repeat the provider's message: it can quote the prompt.
             reason = f"The local model failed ({type(exc).__name__}). Nothing was sent to the cloud."
@@ -538,6 +603,32 @@ def guarded_model_call(complete: Callable[..., Any]) -> Callable[..., Any]:
             _calling.reset(calling)
 
     return wrapper
+
+
+#: Work outside any job still counts toward one run.
+_NO_JOB_RUN = run_cost.new_run_id()
+
+
+def _reserve(provider: Any, model: str, run: str, messages: Any, args: Any, kwargs: Any) -> int:
+    """Set aside the most this call could cost, or stop the job at its cap."""
+    asked = int(kwargs.get("max_tokens", args[1] if len(args) > 1 else 4096))
+    limit = getattr(provider, "output_limit", None)
+    most = run_cost.worst_case(model, messages or [], limit(asked) if limit else asked)
+    try:
+        return run_cost.reserve(run, most)
+    except CostCapError as exc:
+        active = _job.get()
+        _log({"event": "model_refused", "label": current_label(), "model": model, "destination": None, "run": run})
+        if active is not None:
+            active.fail(str(exc), CostCapError.__name__)
+        raise
+
+
+def _was_rejected(exc: BaseException) -> bool:
+    """The service answered with an error, or was never reached, so nothing was billed."""
+    from hecate_agent.core.llm_provider import CircuitBreakerOpenError
+
+    return isinstance(getattr(exc, "status_code", None), int) or isinstance(exc, (CircuitBreakerOpenError, ImportError))
 
 
 def _destination(provider: Any) -> str:

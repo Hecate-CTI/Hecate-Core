@@ -180,7 +180,9 @@ def test_ctrl_c_keeps_failed_report_and_durable_checkpoints(tmp_path, monkeypatc
     fake.complete.side_effect = [fake.complete.return_value, KeyboardInterrupt()]
     monkeypatch.setattr("hecate_agent.core.llm_provider.create_provider", lambda _: fake)
     path = tmp_path / "interrupted.json"
-    result = CliRunner().invoke(eval_suite_cmd, ["--public-by", "Tester", "--provider", "ollama", "--model", "qwen", "--report", str(path)])
+    result = CliRunner().invoke(
+        eval_suite_cmd, ["--public-by", "Tester", "--provider", "ollama", "--model", "qwen", "--report", str(path)]
+    )
     assert result.exit_code == 130
     report = load_report(path)
     assert report["interrupted"] and not report["gate_passed"]

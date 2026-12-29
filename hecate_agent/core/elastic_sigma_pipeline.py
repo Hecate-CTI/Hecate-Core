@@ -85,11 +85,7 @@ def windows_event_pipeline() -> ProcessingPipeline:
     """Keep both process roles and audited object fields in their original record."""
     from hecate_agent.core.sigma_semantics import WINDOWS_EVENT_FIELDS
 
-    mapping = {
-        key: f"winlog.event_data.{key}"
-        for fields in WINDOWS_EVENT_FIELDS.values()
-        for key in fields
-    }
+    mapping = {key: f"winlog.event_data.{key}" for fields in WINDOWS_EVENT_FIELDS.values() for key in fields}
     mapping.update(EventID="event.code", Channel="winlog.channel", Provider_Name="winlog.provider_name")
     return ProcessingPipeline(
         items=[

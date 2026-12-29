@@ -26,6 +26,7 @@ telemetry alone.
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from dataclasses import replace
@@ -36,6 +37,7 @@ import yaml
 
 from hecate_agent.agents.base import AgentResult, LLMAgent
 from hecate_agent.agents.llm.rule_reviewer import RuleReview, RuleReviewer, review_prompt
+from hecate_agent.core.data_rules import current_label
 from hecate_agent.core.sigma_quality import documentation_ioc_block_reason
 from hecate_agent.core.sigma_semantics import base_field, blocks, repair_sigma_semantics, semantic_problem
 
@@ -140,6 +142,10 @@ from hecate_agent.agents.llm.sigma.validators import (
 
 logger = logging.getLogger(__name__)
 
+#: Room for the report in a rule prompt on a local model. Sonnet gets all of it.
+_LOCAL_INTEL_CHARS = 2000
+_PASSAGES_LOCK = threading.Lock()
+
 
 def _value_tokens(rule_yaml: str) -> set:
     """Program and path basenames a rule's positive selections match, e.g. ``{"node-red", "sh"}``."""
@@ -235,11 +241,7 @@ def _normalized_detection_key(rule_yaml: str) -> Optional[str]:
     detection = parsed.get("detection")
     if not isinstance(detection, dict):
         return None
-    clauses = sorted(
-        json.dumps(val, sort_keys=True)
-        for key, val in detection.items()
-        if str(key).lower() != "condition"
-    )
+    clauses = sorted(json.dumps(val, sort_keys=True) for key, val in detection.items() if str(key).lower() != "condition")
     if not clauses:
         return None
     return json.dumps(clauses)
@@ -278,9 +280,7 @@ def _drop_model_rules_covered_by_guidance(rules: List[SigmaRule]) -> Tuple[List[
                 continue
             det_key = _normalized_detection_key(rule.rule_yaml)
             if det_key is not None and (rule.logsource_category, det_key) in deterministic_exact:
-                dropped.append(
-                    f"{rule.logsource_category}: {rule.title}: duplicates an identical deterministic rule"
-                )
+                dropped.append(f"{rule.logsource_category}: {rule.title}: duplicates an identical deterministic rule")
                 continue
         kept.append(rule)
     return kept, dropped
@@ -438,12 +438,19 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 )
         if linux:
             generated, problem = self._ioc_rule(
-                input_data, category=linux.category, rule_platform="linux", label="Linux event",
-                title=linux.title, description=linux.context + " " + linux.limits,
-                detection=linux.detection(), falsepositives=linux.benign,
-                level="low", preamble="Review candidate. ",
+                input_data,
+                category=linux.category,
+                rule_platform="linux",
+                label="Linux event",
+                title=linux.title,
+                description=linux.context + " " + linux.limits,
+                detection=linux.detection(),
+                falsepositives=linux.benign,
+                level="low",
+                preamble="Review candidate. ",
                 author="hecate (Linux event template - requires analyst review)",
-                techniques=[linux.technique], references=[linux.source],
+                techniques=[linux.technique],
+                references=[linux.source],
             )
             if generated:
                 rules.append(generated)
@@ -511,7 +518,9 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         # Counting events needs a correlation rule, which no draft path writes yet.
         review_gaps.extend(
-            {"behaviour": note[:300], "quote": input_data.hypothesis[:200]} for note in [*rejected, *omitted] if VOLUME_GAP in note
+            {"behaviour": note[:300], "quote": input_data.hypothesis[:200]}
+            for note in [*rejected, *omitted]
+            if VOLUME_GAP in note
         )
 
         if not rules:
@@ -636,7 +645,9 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 continue
             if rev.verdict in {"reject", "revise"}:
                 reason = rev.contradiction or "; ".join(rev.issues) or "Rejected during automated rule review"
-                evidence = f' (source: "{rev.quote[:160]}")' if rev.verified else " (reviewer rationale; source quote unverified)"
+                evidence = (
+                    f' (source: "{rev.quote[:160]}")' if rev.verified else " (reviewer rationale; source quote unverified)"
+                )
                 rejected.append(f"{rule.logsource_category}: reviewer: {reason}{evidence}")
                 continue
             document = yaml.safe_load(rule.rule_yaml)
@@ -704,10 +715,17 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 self._ioc_rule(
                     input_data,
                     category=cat,
-                    label="documented reference" if reference else "observed command" if cat == "process_creation" else "written file",
+                    label="documented reference"
+                    if reference
+                    else "observed command"
+                    if cat == "process_creation"
+                    else "written file",
                     title=title[:120],
-                    description=(f'The source documents this procedure: "{candidate.get("command", "")}".' if reference
-                                 else f'The source shows this command being run: "{candidate.get("command", "")}".'),
+                    description=(
+                        f'The source documents this procedure: "{candidate.get("command", "")}".'
+                        if reference
+                        else f'The source shows this command being run: "{candidate.get("command", "")}".'
+                    ),
                     detection=dict(candidate.get("detection") or {}),
                     falsepositives=str(
                         candidate.get("falsepositives")
@@ -1141,10 +1159,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 for field in block
             )
             has_direction = any(
-                base_field(field) == "Initiated"
-                for block in network.values()
-                if isinstance(block, dict)
-                for field in block
+                base_field(field) == "Initiated" for block in network.values() if isinstance(block, dict) for field in block
             )
             conn_noun = "an outbound connection" if has_direction else "a network connection"
             port_clause = ", on the ports the source ties to it where it names them" if has_port else ""
@@ -1289,9 +1304,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         """Render and validate one deterministic rule: IOC sweeps and the source's own detection guidance."""
         detection, _ = repair_sigma_semantics(detection)
         source_platforms = input_data.platforms
-        if rule_platform in ("linux", "unix", "windows") and "macos" not in {
-            p.strip().lower() for p in source_platforms
-        }:
+        if rule_platform in ("linux", "unix", "windows") and "macos" not in {p.strip().lower() for p in source_platforms}:
             source_platforms = ["linux" if rule_platform == "unix" else rule_platform]
         logsource_block = self._logsource_block(category, source_platforms, rule_platform=rule_platform)
         # The same semantic gate as a model rule: a template change that put a
@@ -1908,6 +1921,15 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 "- A list of values on a scalar field matches any element via logical OR.\n"
             )
 
+    def _report_passages(self, text: str) -> str:
+        """The report for a rule prompt. A local model picks the passages once for all rules."""
+        with _PASSAGES_LOCK:
+            key = (current_label(), text)
+            if getattr(self, "_passages_key", None) != key:
+                self._passages = self._report_for_prompt(text, _LOCAL_INTEL_CHARS)
+                self._passages_key = key
+            return self._passages
+
     def _build_prompt(self, input_data: SigmaGenerationInput, logsource: str) -> str:
         indicator_block = self._render_indicators(input_data.indicators)
         observable_block = "\n".join(f"  - {o}" for o in input_data.observables[:10]) or "(none)"
@@ -1943,9 +1965,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         threat_intel_block = ""
         if input_data.threat_intel:
-            intel_text = input_data.threat_intel.strip()
-            if len(intel_text) > 2000:
-                intel_text = intel_text[:2000].rsplit("\n", 1)[0] + "\n..."
+            intel_text = self._report_passages(input_data.threat_intel.strip())
             threat_intel_block = f"\nSOURCE INTELLIGENCE SUMMARY / TRADECRAFT:\n{intel_text}\n"
 
         return f"""You are a detection engineer drafting one Sigma rule for a threat hunt.

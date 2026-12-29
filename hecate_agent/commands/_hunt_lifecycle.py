@@ -829,8 +829,8 @@ date: {today}
 tags:
 {tags_yaml}
 logsource:
-{meta_comment}  category: {logsource['category']}
-  product: {logsource['product']}
+{meta_comment}  category: {logsource["category"]}
+  product: {logsource["product"]}
 detection:
   selection:
     # TODO: Replace this placeholder with real Sigma detection conditions.
@@ -905,7 +905,9 @@ def _export_stored_rule(hunt_file: Path, hunt_id: str, fmt: str, index: int, out
 
     rules = _stored_sigma_rules(hunt_file, hunt_id)
     if not rules:
-        stop(f"{hunt_id} has no stored Sigma rule in queries/{hunt_id}/, its CHECK section or detection_rule; nothing to export")
+        stop(
+            f"{hunt_id} has no stored Sigma rule in queries/{hunt_id}/, its CHECK section or detection_rule; nothing to export"
+        )
     if not 1 <= index <= len(rules):
         stop(f"--query-index {index} is out of range (1-{len(rules)})")
     raw = rules[index - 1]
@@ -1050,7 +1052,9 @@ def promote_hunt(
 @click.option("--output", "output_file", type=click.Path(), help="Write to file instead of stdout")
 @click.option("--include-content", is_flag=True, help="Include raw markdown content in output")
 @click.option("--no-sessions", is_flag=True, help="Exclude session data from export")
-@click.option("--public", "public_export", is_flag=True, help="Metadata only, for public review; excludes sessions and evidence")
+@click.option(
+    "--public", "public_export", is_flag=True, help="Metadata only, for public review; excludes sessions and evidence"
+)
 @click.option("--status", help="Filter by status when using --all (planning, active, completed)")
 def export_hunt(
     hunt_id: Optional[str],

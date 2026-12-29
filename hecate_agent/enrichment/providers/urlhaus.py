@@ -17,7 +17,7 @@ def query_urlhaus_url(url: str) -> str:
     """Query abuse.ch URLhaus API for malicious URL status, threat classification, and payload info."""
     key = _setting("ABUSECH_API_KEY")
     if not key:
-        return report("ABUSECH_API_KEY not configured.", 'unconfigured')
+        return report("ABUSECH_API_KEY not configured.", "unconfigured")
     clean_url = url.strip()
     api_url = "https://urlhaus-api.abuse.ch/v1/url/"
     headers = {"Auth-Key": key}
@@ -44,10 +44,10 @@ def query_urlhaus_url(url: str) -> str:
                     parts.append(f"Tags: {', '.join(str(t) for t in tags[:3])}")
                 return report(" | ".join(parts))
             elif q_status == "no_results":
-                return report("Not listed on URLhaus.", 'missing')
+                return report("Not listed on URLhaus.", "missing")
             return report(f"URLhaus: {q_status}")
         elif resp.status_code in (401, 403):
-            return report("URLhaus Auth Error (check ABUSECH_API_KEY).", 'errors')
+            return report("URLhaus Auth Error (check ABUSECH_API_KEY).", "errors")
         return report(f"HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying URLhaus: {e}")
@@ -57,7 +57,7 @@ def query_urlhaus_host(host: str) -> str:
     """Query abuse.ch URLhaus API for host (domain or IP) malware distribution history."""
     key = _setting("ABUSECH_API_KEY")
     if not key:
-        return report("ABUSECH_API_KEY not configured.", 'unconfigured')
+        return report("ABUSECH_API_KEY not configured.", "unconfigured")
     clean_host = host.strip().lower()
     api_url = "https://urlhaus-api.abuse.ch/v1/host/"
     headers = {"Auth-Key": key}
@@ -77,10 +77,10 @@ def query_urlhaus_host(host: str) -> str:
                     parts.append(f"First seen: {firstseen}")
                 return report(" | ".join(parts))
             elif q_status == "no_results":
-                return report("Not listed on URLhaus.", 'missing')
+                return report("Not listed on URLhaus.", "missing")
             return report(f"URLhaus: {q_status}")
         elif resp.status_code in (401, 403):
-            return report("URLhaus Auth Error (check ABUSECH_API_KEY).", 'errors')
+            return report("URLhaus Auth Error (check ABUSECH_API_KEY).", "errors")
         return report(f"HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying URLhaus: {e}")
@@ -90,7 +90,7 @@ def query_urlhaus_payload(file_hash: str) -> str:
     """Query abuse.ch URLhaus API for payload hash (MD5 or SHA256) distribution info."""
     key = _setting("ABUSECH_API_KEY")
     if not key:
-        return report("ABUSECH_API_KEY not configured.", 'unconfigured')
+        return report("ABUSECH_API_KEY not configured.", "unconfigured")
     clean_hash = file_hash.strip().lower()
     api_url = "https://urlhaus-api.abuse.ch/v1/payload/"
     headers = {"Auth-Key": key}
@@ -107,12 +107,10 @@ def query_urlhaus_payload(file_hash: str) -> str:
                 cnt = res_json.get("url_count") or 0
                 return report(f"Payload: {sig} ({ftype}) | Seen on {cnt} URL(s)")
             elif q_status == "no_results":
-                return report("No payload on URLhaus.", 'missing')
+                return report("No payload on URLhaus.", "missing")
             return report(f"URLhaus: {q_status}")
         elif resp.status_code in (401, 403):
-            return report("URLhaus Auth Error (check ABUSECH_API_KEY).", 'errors')
+            return report("URLhaus Auth Error (check ABUSECH_API_KEY).", "errors")
         return report(f"HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying URLhaus: {e}")
-
-

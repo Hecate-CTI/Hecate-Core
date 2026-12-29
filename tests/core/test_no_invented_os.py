@@ -75,7 +75,10 @@ def test_a_multi_os_hunt_gets_one_rule_per_os():
 
 
 def test_paths_narrow_the_split_and_a_named_os_is_kept():
-    assert products(split("process_creation", {"Image|endswith": "/bash"}, ["Windows", "Linux", "macOS"])[0]) == ["linux", "macos"]
+    assert products(split("process_creation", {"Image|endswith": "/bash"}, ["Windows", "Linux", "macOS"])[0]) == [
+        "linux",
+        "macos",
+    ]
     assert products(split("process_creation", {"Image|endswith": "\\a.exe"}, ["Windows", "Linux"])[0]) == ["windows"]
     assert products(split("dns_query", NEUTRAL["dns_query"], ["Windows", "Linux"], product="linux")[0]) == ["linux"]
 

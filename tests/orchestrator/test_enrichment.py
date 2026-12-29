@@ -126,7 +126,6 @@ def test_extract_indicators_filters_badge_and_developer_domains():
     assert "badge.fury.io" not in inds["domains"]
 
 
-
 def test_extract_indicators_treats_link_only_hosts_as_citations():
     """H-0830: the advisories a report hyperlinks became DNS and proxy IOCs,
     and a NetScaler build number became an address."""

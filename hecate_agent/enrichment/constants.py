@@ -103,4 +103,3 @@ _KNOWN_PUBLISHER_DOMAINS: Set[str] = {
     "pkg.go.dev",
     "crates.io",
 }
-

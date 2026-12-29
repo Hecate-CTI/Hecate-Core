@@ -297,7 +297,14 @@ def test_role_routed_ioc_rules_pass_every_gold_indicator_placement(tmp_path: Pat
         role, status = _GOLD_ROLE[ind["role"]]
         rtype = "hostname" if ind["type"] == "hostname" else ind["type"]
         records.append(
-            IndicatorRecord(str(ind["value"]), rtype, role, status, evidence="reviewed gold sample role", ports=[50812, 50813] if rtype == "ipv4" else [])
+            IndicatorRecord(
+                str(ind["value"]),
+                rtype,
+                role,
+                status,
+                evidence="reviewed gold sample role",
+                ports=[50812, 50813] if rtype == "ipv4" else [],
+            )
         )
 
     hunt = tmp_path / "hunts" / "2026" / "Q3" / "H-0901.md"
@@ -384,9 +391,7 @@ def test_the_models_usage_is_counted_across_both_passes(monkeypatch: pytest.Monk
                 text=_reply(), input_tokens=1000, output_tokens=50, model="claude-sonnet-4-5", duration_ms=2000, cost_usd=0.01
             )
 
-    monkeypatch.setattr(
-        "hecate_agent.core.llm_router.create_router", lambda *_a, **_k: Provider()
-    )
+    monkeypatch.setattr("hecate_agent.core.llm_router.create_router", lambda *_a, **_k: Provider())
     ev = se.extract_source_evidence("https://report.example/a", page_text=PAGE)
     assert ev.usage_metadata()["llm_calls"] == ev.chunks
     se.classify_feed_indicators([IndicatorRecord(DECODED, "sha256")], ev)
@@ -450,7 +455,13 @@ def test_fetch_page_text_uses_tavily_extract(monkeypatch: pytest.MonkeyPatch) ->
     assert mock_post.called
 
 
-@pytest.mark.parametrize("line", ['rev 4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945', '{"rev":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"}'])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "rev 4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        '{"rev":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"}',
+    ],
+)
 def test_a_revision_id_is_not_a_file_hash(line: str) -> None:
     """H-0018's hash rule came from Node-RED flow revision IDs."""
     value = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
@@ -613,4 +624,3 @@ def test_fetch_page_text_rejects_media_assets_and_login_walls(monkeypatch: pytes
     )
     with pytest.raises(ValueError, match="login wall / redirect stub"):
         se.fetch_page_text("https://vulncheck.com/cve/CVE-2026-9082")
-

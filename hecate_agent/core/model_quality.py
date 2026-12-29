@@ -160,7 +160,15 @@ def messages_for(case: dict[str, Any], *, prompt_profile: str = DEFAULT_PROMPT_P
             if check["op"] == "set_equals":
                 schema = {"type": "array", "items": {"type": "string"}}
             else:
-                kind = {str: "string", bool: "boolean", int: "integer", float: "number", type(None): "null", dict: "object", list: "array"}.get(type(value))
+                kind = {
+                    str: "string",
+                    bool: "boolean",
+                    int: "integer",
+                    float: "number",
+                    type(None): "null",
+                    dict: "object",
+                    list: "array",
+                }.get(type(value))
                 schema = {"type": kind} if kind else {}
             properties[check["field"]] = schema
         contract = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}

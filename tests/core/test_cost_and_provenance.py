@@ -121,9 +121,7 @@ def test_every_ioc_rule_says_where_its_indicators_came_from() -> None:
     assert [e["value"] for e in provenance["network_connection"]] == ["38.207.178.192"]
     # Proxy rules bind host and path, so both the selected address and URL have provenance.
     # A plain network rule above still does not inherit every URL on that address.
-    assert [e["value"] for e in provenance["proxy"]] == [
-        "38.207.178.192", "http://38.207.178.192:50813/MySQL_LOG.txt"
-    ]
+    assert [e["value"] for e in provenance["proxy"]] == ["38.207.178.192", "http://38.207.178.192:50813/MySQL_LOG.txt"]
     assert all("pan.qlam.cc" not in str(p) for p in provenance.values())  # historical: no rule, no entry
 
 
@@ -136,6 +134,7 @@ def test_unknown_sample_hash_does_not_become_executable_rule() -> None:
     built = agent._ioc_rules(_input(indicators={"sha256": [LOADER]}))
     assert not any(rule and rule.logsource_category == "process_creation" for rule, _ in built)
     from hecate_agent.agents.llm.sigma.validators import _hash_role_problem
+
     records = [{"value": LOADER, "type": "sha256", "role": "unknown", "source": "cti"}]
     detection = {"selection": {"Hashes|contains": f"SHA256={LOADER}"}, "condition": "selection"}
     assert _hash_role_problem(detection, records, "process_creation") is not None

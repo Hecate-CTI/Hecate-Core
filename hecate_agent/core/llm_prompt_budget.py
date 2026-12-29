@@ -99,9 +99,7 @@ def clip_messages_for_tier(
                 continue
             overhead = _message_chars(cleaned) - len(content)
             room = max(0, budget - overhead - len(TRUNCATION_MARKER))
-            cleaned[index]["content"] = (
-                content[:room].rstrip() + TRUNCATION_MARKER if room else TRUNCATION_MARKER.strip()
-            )
+            cleaned[index]["content"] = content[:room].rstrip() + TRUNCATION_MARKER if room else TRUNCATION_MARKER.strip()
     return cleaned
 
 

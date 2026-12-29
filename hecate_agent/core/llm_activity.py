@@ -69,11 +69,13 @@ def recorded(complete: Callable[..., Any]) -> Callable[..., Any]:
         if not os.environ.get(CALL_LOG_ENV) or getattr(_in_call, "active", False):
             return complete(self, *args, **kwargs)
         messages = kwargs.get("messages", args[0] if args else [])
-        _append({
-            "event": "start",
-            "message_count": len(messages),
-            "prompt_chars": sum(len(m.get("content", "")) for m in messages if isinstance(m.get("content"), str)),
-        })
+        _append(
+            {
+                "event": "start",
+                "message_count": len(messages),
+                "prompt_chars": sum(len(m.get("content", "")) for m in messages if isinstance(m.get("content"), str)),
+            }
+        )
         _in_call.active = True
         try:
             response = complete(self, *args, **kwargs)
@@ -193,4 +195,3 @@ def summarize_calls(lines: List[str]) -> Dict[str, Any]:
         # Retained for diagnostics; start-line tiers when end lines omit them.
         "start_tiers": sorted({tier for tier in start_tiers if tier != "unknown"}),
     }
-

@@ -87,14 +87,14 @@ def query_passive_dns(indicator: str, max_results: int = 8) -> str:
     """
     clean = refang(indicator).strip()
     if not clean:
-        return report("No passive DNS records found.", 'missing')
+        return report("No passive DNS records found.", "missing")
 
     is_ip = False
     try:
         addr = ipaddress.ip_address(clean)
         is_ip = True
         if addr.is_private or addr.is_loopback or addr.is_link_local:
-            return report("Private/internal IP address.", 'skipped')
+            return report("Private/internal IP address.", "skipped")
     except ValueError:
         is_ip = False
 
@@ -170,5 +170,3 @@ def query_passive_dns_ip(ip: str, max_results: int = 8) -> str:
 def query_passive_dns_domain(domain: str, max_results: int = 8) -> str:
     """Convenience wrapper for Domain passive DNS lookup."""
     return report(query_passive_dns(domain, max_results=max_results))
-
-
