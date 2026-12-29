@@ -1465,8 +1465,12 @@ hecate-agent hunt promote [HUNT_ID] [OPTIONS]
 
 ### Detection export
 
-Use `--hunt` and `--output` to export a hunt's CHECK query to `sigma`, `spl`,
-`kql` or `detection`. These are hunt-export modes, not pySigma backend names.
+Use `--hunt` and `--output` to export a hunt's stored Sigma rule (`sigma` or
+`detection`), or that rule converted to Splunk (`spl`) or Sentinel (`kql`). The rule
+comes from `queries/<hunt-id>/`, else the CHECK section, else the hunt's
+`detection_rule` file. The command exits with an error, and writes nothing, if there is no stored rule or it
+does not convert. It never exports a hand-written query as a rule.
+These are hunt-export modes, not pySigma backend names.
 Use Core's `transpile_sigma_rule(rule_yaml, targets=[...])` Python API for
 native Sigma conversion with target IDs such as `splunk_spl` and `sentinel_kql`.
 
@@ -1497,7 +1501,7 @@ hecate-agent hunt promote H-0042 --yes
 | --- | --- |
 | `-h`, `--hunt` | Hunt ID for export |
 | `-f`, `-o`, `--format`, `--output` | Export mode: `sigma`, `spl`, `kql`, `detection` |
-| `--query-index` | One-based CHECK query index; default `1` |
+| `--query-index` | Which stored Sigma rule to export, one-based; default `1` |
 | `--out`, `--output-file` | Destination output path |
 | `-y`, `--yes` | Skip the test-hunt promotion confirmation prompt |
 

@@ -65,7 +65,6 @@ def test_d2_generation_reports_a_rule_no_target_can_convert(tmp_path, monkeypatc
     assert not metadata["success"] or metadata["warnings"] or result.rejected
 
 
-@defect("D3", "publish_check ignores conversions that raise")
 def test_d3_publish_check_blocks_a_rule_that_does_not_convert():
     # Elastic has no mapping for this field on Linux, so conversion raises.
     rule = sigma("process_creation", {"Image|endswith": "/sh", "LogonId": "0x3e7"}, "linux")
@@ -97,7 +96,6 @@ def test_d6_a_rule_without_an_os_is_not_scoped_to_windows():
     assert scoped == []
 
 
-@defect("D7", "promote writes the hunt's query as comments or under another language's name")
 def test_d7_promote_never_exports_a_rule_or_query_that_cannot_run(tmp_path, monkeypatch):
     from hecate_agent.commands.demo import demo
     from hecate_agent.commands.hunt import hunt

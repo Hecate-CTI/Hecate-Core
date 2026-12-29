@@ -364,3 +364,23 @@ level: high
                                      "address:\n    DestinationIp|cidr: ['0.0.0.0/0', '::/0']\n"
                                      "  condition: selection_proc and address and not filter_internal")
     assert evaluate_hunt("", [("worker.yml", guarded)]).verdict == "pass"
+
+
+def test_a_rule_with_no_query_for_a_required_target_blocks() -> None:
+    rule = """
+title: Shell with an odd logon
+logsource: {category: process_creation, product: linux}
+detection:
+  selection: {Image|endswith: /sh, LogonId: '0x3e7'}
+  condition: selection
+"""
+    report = evaluate_hunt("Some text", [("rule.yml", rule)])
+    (finding,) = [item for item in report.blocking() if item.check == "conversion"]
+    assert "elastic_eql (unsupported)" in finding.message
+
+
+def test_an_unchecked_conversion_is_not_a_pass(monkeypatch) -> None:
+    monkeypatch.setattr("hecate_agent.core.sigma_transpiler.PYSIGMA_AVAILABLE", False)
+    report = evaluate_hunt("Some text", [("powershell", _CLEAN)])
+    assert report.verdict != "pass"
+    assert any("no query was checked" in item.message for item in report.findings)
