@@ -58,6 +58,8 @@ class SigmaGenerationInput:
     # passages, and list behaviours no rule covers. Off unless asked: it costs
     # one model call per model rule plus one.
     review_rules: bool = False
+    # Targets a rule must serve: one that converts for none of them is rejected.
+    targets: List[str] = field(default_factory=lambda: ["elastic_eql"])
 
     def query_literals(self) -> List[Dict[str, Any]]:
         from hecate_agent.core.query_literals import literals_from_artifacts
@@ -77,6 +79,8 @@ class SigmaRule:
     #: "model" for a rule the model drafted, "deterministic" for one built from
     #: indicators, guidance or verified artifacts. Only model rules are reviewed.
     origin: str = "model"
+    #: Conversion status per target (sigma_transpiler.conversion_summary).
+    conversions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     @property
     def filename(self) -> str:

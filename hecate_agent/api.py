@@ -193,29 +193,47 @@ def generate_sigma_with_metrics(
     out_dir: Optional[Path] = None,
     hunt_id: Optional[str] = None,
     workspace: Optional[Path] = None,
+    llm_enabled: bool = True,
 ) -> Tuple[SigmaGenerationOutput, List[Path], Dict[str, Any]]:
-    """Generate Sigma rules and return usage metadata, including failures."""
+    """Generate Sigma rules and return usage metadata, including failures.
+
+    ``metadata["conversions"]`` lists each kept rule's status on every target. A
+    rule with a query for none of ``payload["targets"]`` is rejected.
+    """
     known = set(SigmaGenerationInput.__dataclass_fields__)
     agent_input = SigmaGenerationInput(**{k: v for k, v in payload.items() if k in known})
     if hunt_id and not agent_input.hunt_id:
         agent_input.hunt_id = hunt_id
 
     config = {"workspace": workspace} if workspace else None
-    result = SigmaGeneratorAgent(config=config, llm_enabled=True).execute(agent_input)
+    result = SigmaGeneratorAgent(config=config, llm_enabled=llm_enabled).execute(agent_input)
     output = result.data or SigmaGenerationOutput(logsources_considered=[])
 
     # Defend the API/file boundary even if another generator path supplies a
     # rejected proposal. Downstream code only receives accepted rule artifacts.
     from hecate_agent.core.sigma_review_policy import review_block_reason
+    from hecate_agent.core.sigma_transpiler import conversion_summary, failed_conversions, required_conversion_problem
     import yaml
 
     accepted = []
+    converted: List[Dict[str, Any]] = []
+    warnings = list(result.warnings)
     for rule in output.rules:
         reason = review_block_reason(yaml.safe_load(rule.rule_yaml))
         if reason:
             output.rejected.append(f"{rule.title}: reviewer: {reason}")
-        else:
-            accepted.append(rule)
+            continue
+        queries = transpile_sigma_rule(rule.rule_yaml)
+        problem = required_conversion_problem(queries, agent_input.targets)
+        if problem:
+            output.rejected.append(f"{rule.title}: {problem}")
+            continue
+        rule.conversions = conversion_summary(queries)
+        failures = failed_conversions(queries, queries)
+        if failures:
+            warnings.append(f"partial conversion: {rule.title}: " + "; ".join(failures))
+        accepted.append(rule)
+        converted.append(queries)
     output.rules = accepted
     if result.success and not output.rules:
         result.success = False
@@ -227,16 +245,15 @@ def generate_sigma_with_metrics(
         target.mkdir(parents=True, exist_ok=True)
         from hecate_agent.agents.llm.sigma_generator import rule_filenames
 
-        for rule, filename in zip(output.rules, rule_filenames(output.rules)):
-            path = target / filename
-            from hecate_agent.core.sigma_transpiler import write_generated_rule
+        from hecate_agent.core.sigma_transpiler import write_generated_rule
 
-            trans_queries = transpile_sigma_rule(rule.rule_yaml)
-            written_paths.extend(write_generated_rule(path, rule.rule_yaml, trans_queries))
+        for rule, filename, queries in zip(output.rules, rule_filenames(output.rules), converted):
+            written_paths.extend(write_generated_rule(target / filename, rule.rule_yaml, queries))
 
     success = result.success and result.data is not None
     metadata = dict(result.metadata)
-    metadata.update({"success": success, "error": result.error, "warnings": result.warnings})
+    metadata.update({"success": success, "error": result.error, "warnings": warnings})
+    metadata["conversions"] = [{"title": rule.title, "targets": rule.conversions} for rule in output.rules]
     return output, written_paths, metadata
 
 

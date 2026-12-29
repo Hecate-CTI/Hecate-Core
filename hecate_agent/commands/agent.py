@@ -215,40 +215,29 @@ def _run_sigma_generator(
     """
     import json as _json
 
-    from hecate_agent.agents.llm.sigma_generator import SigmaGenerationInput, SigmaGeneratorAgent
+    from hecate_agent.api import generate_sigma_with_metrics
 
     if not input_json:
         console.print("[red]Error: --input-json required for sigma-generator[/red]")
         raise click.Abort()
 
-    payload = _json.loads(Path(input_json).read_text())
-    known = set(SigmaGenerationInput.__dataclass_fields__)
-    agent_input = SigmaGenerationInput(**{k: v for k, v in payload.items() if k in known})
-    if hunt_id and not agent_input.hunt_id:
-        agent_input.hunt_id = hunt_id
-
-    result = SigmaGeneratorAgent(llm_enabled=llm).execute(agent_input)
-
-    written: List[str] = []
-    if result.data and out_dir:
-        target = Path(out_dir)
-        target.mkdir(parents=True, exist_ok=True)
-        from hecate_agent.agents.llm.sigma_generator import rule_filenames
-
-        for rule, filename in zip(result.data.rules, rule_filenames(result.data.rules)):
-            path = target / filename
-            path.write_text(rule.rule_yaml)
-            written.append(str(path))
+    payload = _json.loads(Path(input_json).read_text(encoding="utf-8"))
+    output, files, metadata = generate_sigma_with_metrics(
+        {**payload, "hunt_id": payload.get("hunt_id") or hunt_id or ""},
+        out_dir=Path(out_dir) if out_dir else None,
+        llm_enabled=llm,
+    )
+    written = [str(path) for path in files]
 
     if output_format == "json":
         console.print_json(
             _json.dumps(
                 {
-                    "success": result.success,
-                    "error": result.error,
-                    "warnings": result.warnings,
-                    "logsources_considered": result.data.logsources_considered if result.data else [],
-                    "rejected": result.data.rejected if result.data else [],
+                    "success": metadata["success"],
+                    "error": metadata["error"],
+                    "warnings": metadata["warnings"],
+                    "logsources_considered": output.logsources_considered,
+                    "rejected": output.rejected,
                     "files": written,
                     "rules": [
                         {
@@ -257,24 +246,25 @@ def _run_sigma_generator(
                             "level": r.level,
                             "techniques": r.techniques,
                             "rule_yaml": r.rule_yaml,
+                            "conversions": r.conversions,
                         }
-                        for r in (result.data.rules if result.data else [])
+                        for r in output.rules
                     ],
                 }
             )
         )
         return
 
-    if not result.success or result.data is None:
-        console.print(f"[red]Sigma generation failed:[/red] {result.error}")
+    if not metadata["success"]:
+        console.print(f"[red]Sigma generation failed:[/red] {metadata['error']}")
         raise click.Abort()
 
-    console.print(f"[green]Generated {len(result.data.rules)} Sigma rule(s)[/green]")
-    for rule in result.data.rules:
+    console.print(f"[green]Generated {len(output.rules)} Sigma rule(s)[/green]")
+    for rule in output.rules:
         console.print(f"  [{rule.level}] {rule.logsource_category}: {rule.title}")
     for written_path in written:
         console.print(f"  wrote {written_path}")
-    for warning in result.warnings:
+    for warning in metadata["warnings"]:
         console.print(f"  [yellow]! {warning}[/yellow]")
 
 

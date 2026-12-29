@@ -57,7 +57,6 @@ def test_d1_a_pipe_aggregation_is_rejected_when_the_rule_is_built():
     assert rule is None and problem
 
 
-@defect("D2", "generation reports success with no warning when every conversion fails")
 def test_d2_generation_reports_a_rule_no_target_can_convert(tmp_path, monkeypatch):
     output = SigmaGenerationOutput(rules=[SigmaRule("process_creation", "Burst of shells", COUNT_RULE)])
     agent = SimpleNamespace(execute=lambda _: AgentResult(True, output))

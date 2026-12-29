@@ -16,9 +16,9 @@ import re
 import stat
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, cast
+from typing import Any, Callable, ClassVar, Dict, Iterable, Iterator, List, Optional, cast
 from weakref import WeakValueDictionary
 
 import yaml
@@ -709,9 +709,66 @@ class TranspiledQuery:
     dialect: str
     file_extension: str
     query: Optional[str]
-    success: bool
+    success: bool = False
     error_message: Optional[str] = None
     validation: Optional[QueryValidationResult] = None
+    #: ok, unsupported, unmapped_fields, invalid or error. Decides ``success`` when given.
+    status: str = ""
+    unmapped_fields: List[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.status:
+            self.success = self.status == "ok"
+        else:
+            self.status = "ok" if self.success else "error"
+
+
+#: A rule must convert for one of these to be kept, and for all of them to be published.
+REQUIRED_TARGETS = ("elastic_eql",)
+
+
+def conversion_summary(results: Dict[str, TranspiledQuery]) -> Dict[str, Dict[str, Any]]:
+    """What happened on each target, without the query text."""
+    return {
+        target: {
+            "status": result.status,
+            "unmapped_fields": list(result.unmapped_fields),
+            "error": " ".join((result.error_message or "").split())[:300],
+        }
+        for target, result in results.items()
+    }
+
+
+def failed_conversions(results: Dict[str, TranspiledQuery], targets: Iterable[str]) -> List[str]:
+    """``target (status): reason`` for each of ``targets`` without a usable query."""
+    failures = []
+    for target in targets:
+        result = results.get(target)
+        if result is None:
+            failures.append(f"{target} (error): not converted")
+        elif result.status != "ok" or not (result.query or "").strip():
+            reason = " ".join((result.error_message or "no query").split())[:200]
+            failures.append(f"{target} ({result.status if result.status != 'ok' else 'error'}): {reason}")
+    return failures
+
+
+def required_conversion_problem(results: Dict[str, TranspiledQuery], required: Iterable[str]) -> Optional[str]:
+    """Why a rule cannot be used: none of its required targets has a query."""
+    targets = list(required) or list(REQUIRED_TARGETS)
+    failures = failed_conversions(results, targets)
+    return "converts for no required target: " + "; ".join(failures) if len(failures) == len(targets) else None
+
+
+_UNKNOWN_FIELD_RE = re.compile(r"Invalid SigmaDetectionItem field name encountered: ([^\s.]+)\.")
+
+
+def _failure_status(exc: Exception) -> tuple[str, List[str]]:
+    """Separate a target that cannot express a rule from a crash in the conversion."""
+    fields = list(dict.fromkeys(_UNKNOWN_FIELD_RE.findall(str(exc))))
+    if fields:
+        return "unmapped_fields", fields
+    refused = isinstance(exc, (ValueError, NotImplementedError)) or type(exc).__module__.startswith("sigma.")
+    return ("unsupported" if refused else "error"), []
 
 
 class SigmaTranspiler:
@@ -902,7 +959,7 @@ class SigmaTranspiler:
                         dialect=meta["dialect"],
                         file_extension=meta["extension"],
                         query=query,
-                        success=False,
+                        status="invalid",
                         error_message=f"Syntax validation failed: {'; '.join(val_res.error_messages)}",
                         validation=val_res,
                     )
@@ -918,14 +975,16 @@ class SigmaTranspiler:
                     )
             except Exception as exc:
                 logger.debug("Transpilation failed for target %s: %s", target, exc)
+                status, unmapped = _failure_status(exc)
                 results[target] = TranspiledQuery(
                     target=target,
                     platform_name=meta["name"],
                     dialect=meta["dialect"],
                     file_extension=meta["extension"],
                     query=None,
-                    success=False,
-                    error_message=str(exc),
+                    status=status,
+                    unmapped_fields=unmapped,
+                    error_message=str(exc) or type(exc).__name__,
                 )
 
         return results

@@ -285,6 +285,21 @@ def _drop_model_rules_covered_by_guidance(rules: List[SigmaRule]) -> Tuple[List[
     return kept, dropped
 
 
+def _convert(rule_yaml: str, targets: List[str]) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
+    """Convert a rendered rule for every target; a problem means it serves none of the required ones.
+
+    The last gate: this checks what an operator would actually run, and its
+    message goes back to the model as the reason to retry.
+    """
+    from hecate_agent.core.sigma_transpiler import SigmaTranspiler, conversion_summary, required_conversion_problem
+
+    problem = _pysigma_problem(rule_yaml)
+    if problem:
+        return {}, problem
+    results = SigmaTranspiler().transpile(rule_yaml)
+    return conversion_summary(results), required_conversion_problem(results, targets)
+
+
 class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput]):
     """Drafts Sigma rules covering each log source a hunt applies to."""
 
@@ -406,6 +421,10 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         for pair in pairs.values():
             if pair.sigma:
+                conversions, problem = _convert(pair.sigma, input_data.targets)
+                if problem:
+                    rejected.append(f"process_creation ({pair.title}): {problem}")
+                    continue
                 rules.append(
                     SigmaRule(
                         logsource_category="process_creation",
@@ -413,6 +432,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                         rule_yaml=pair.sigma,
                         origin="deterministic",
                         level="low",
+                        conversions=conversions,
                     )
                 )
         if linux:
@@ -1315,7 +1335,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         if input_data.hunt_id:
             document["hunt_id"] = input_data.hunt_id
         rule_yaml = yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=100)
-        problem = _pysigma_problem(rule_yaml)
+        conversions, problem = _convert(rule_yaml, input_data.targets)
         if problem:
             return None, f"{category} ({label}): {problem}"
         return (
@@ -1326,6 +1346,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 level=level,
                 techniques=rule_techniques,
                 origin="deterministic",
+                conversions=conversions,
             ),
             None,
         )
@@ -1595,7 +1616,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         # Last gate, on the rendered rule rather than the model's JSON: this is
         # the artifact an operator would actually run.
-        problem = _pysigma_problem(rule_yaml)
+        conversions, problem = _convert(rule_yaml, input_data.targets)
         if problem:
             return None, f"{category}: {problem}"
 
@@ -1606,6 +1627,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 rule_yaml=rule_yaml,
                 techniques=techniques,
                 level=level,
+                conversions=conversions,
             ),
             None,
         )
