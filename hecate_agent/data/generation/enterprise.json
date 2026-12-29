@@ -1,0 +1,629 @@
+{
+  "WIN-01": {
+    "techniques": [
+      "T1059"
+    ],
+    "title": "Office directly starts a command or script interpreter",
+    "fields": [
+      "@timestamp",
+      "event.category",
+      "event.type",
+      "host.id",
+      "host.os.type",
+      "process.executable",
+      "process.parent.executable"
+    ],
+    "sigma": {
+      "title": "Office directly starts a Windows interpreter",
+      "description": "Investigate direct child interpreters of Word, Excel, PowerPoint, OneNote or Access. Review approved automation before escalation.",
+      "references": [
+        "https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference"
+      ],
+      "tags": [
+        "attack.execution",
+        "attack.t1059"
+      ],
+      "logsource": {
+        "product": "windows",
+        "category": "process_creation"
+      },
+      "detection": {
+        "office": {
+          "ParentImage|endswith": [
+            "\\winword.exe",
+            "\\excel.exe",
+            "\\powerpnt.exe",
+            "\\onenote.exe",
+            "\\msaccess.exe"
+          ]
+        },
+        "interpreter": {
+          "Image|endswith": [
+            "\\cmd.exe",
+            "\\powershell.exe",
+            "\\pwsh.exe",
+            "\\cscript.exe",
+            "\\wscript.exe"
+          ]
+        },
+        "condition": "office and interpreter"
+      },
+      "falsepositives": [
+        "Approved document automation and macros",
+        "Business add-ins launching approved helpers"
+      ],
+      "level": "low"
+    }
+  },
+  "WIN-02": {
+    "techniques": [
+      "T1059"
+    ],
+    "title": "Script hosts referencing a script in a user profile",
+    "fields": [
+      "@timestamp",
+      "event.category",
+      "event.type",
+      "host.id",
+      "host.os.type",
+      "process.command_line",
+      "process.executable"
+    ],
+    "sigma": {
+      "title": "Script host referencing a script under Downloads or local Temp",
+      "description": "Review Windows Script Host or PowerShell command lines ending in a script path within a standard user profile. Arguments after the script are outside this narrow pass.",
+      "references": [
+        "https://www.microsoft.com/en-us/security/blog/2025/08/21/think-before-you-clickfix-analyzing-the-clickfix-social-engineering-technique/"
+      ],
+      "tags": [
+        "attack.execution",
+        "attack.t1059"
+      ],
+      "logsource": {
+        "product": "windows",
+        "category": "process_creation"
+      },
+      "detection": {
+        "powershell": {
+          "Image|endswith": [
+            "\\powershell.exe",
+            "\\pwsh.exe"
+          ],
+          "CommandLine|re|i": " -file +(\"[a-zA-Z]:\\\\users\\\\[^\\\\\":]+\\\\(downloads|appdata\\\\local\\\\temp)\\\\[^\":]+\\.ps1\"|[a-zA-Z]:\\\\users\\\\[^ \\\\\":]+\\\\(downloads|appdata\\\\local\\\\temp)\\\\[^ \":]+\\.ps1)$"
+        },
+        "wsh": {
+          "Image|endswith": [
+            "\\wscript.exe",
+            "\\cscript.exe"
+          ],
+          "CommandLine|re|i": "^\"?([a-zA-Z]:\\\\([^\"\\\\]+\\\\)*)?(cscript|wscript)\\.exe\"? +(\"[a-zA-Z]:\\\\users\\\\[^\\\\\":]+\\\\(downloads|appdata\\\\local\\\\temp)\\\\[^\":]+\\.(js|vbs|wsf)\"|[a-zA-Z]:\\\\users\\\\[^ \\\\\":]+\\\\(downloads|appdata\\\\local\\\\temp)\\\\[^ \":]+\\.(js|vbs|wsf))$"
+        },
+        "condition": "powershell or wsh"
+      },
+      "falsepositives": [
+        "IT support scripts and approved installations",
+        "Developer test scripts"
+      ],
+      "level": "low"
+    }
+  },
+  "WIN-03": {
+    "techniques": [
+      "T1218.010",
+      "T1218.011"
+    ],
+    "title": "Rundll32 or Regsvr32 references a DLL under a user profile",
+    "fields": [
+      "@timestamp",
+      "event.category",
+      "event.type",
+      "host.id",
+      "host.os.type",
+      "process.command_line",
+      "process.executable"
+    ],
+    "sigma": {
+      "title": "Windows library utilities referencing a profile DLL",
+      "description": "Review DLL references in user Downloads or local Temp paths. Validate the utility signer and module separately. No module load is inferred.",
+      "references": [
+        "https://attack.mitre.org/detectionstrategies/DET0475/",
+        "https://attack.mitre.org/detectionstrategies/DET0282/"
+      ],
+      "tags": [
+        "attack.t1218.010",
+        "attack.t1218.011"
+      ],
+      "logsource": {
+        "product": "windows",
+        "category": "process_creation"
+      },
+      "detection": {
+        "selection": {
+          "Image|endswith": [
+            "\\rundll32.exe",
+            "\\regsvr32.exe"
+          ],
+          "CommandLine|re|i": " (\"[A-Za-z]:\\\\Users\\\\[^\\\\\":]+\\\\(Downloads|AppData\\\\Local\\\\Temp)\\\\[^\":]+\\.dll\"|[A-Za-z]:\\\\Users\\\\[^\\\\\":]+\\\\(Downloads|AppData\\\\Local\\\\Temp)\\\\[^ \":]+\\.dll)(,| |$)"
+        },
+        "condition": "selection"
+      },
+      "falsepositives": [
+        "Approved application installation",
+        "Vendor support or software repair"
+      ],
+      "level": "low"
+    }
+  },
+  "WIN-04": {
+    "techniques": [
+      "T1685"
+    ],
+    "title": "Defender reports that a protection component was disabled",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.provider_name"
+    ],
+    "sigma": {
+      "title": "Microsoft Defender Antivirus reports a protection component disabled",
+      "description": "Review reported real-time or scanning protection interruptions. Compare with device role, policy and subsequent recovery.",
+      "references": [
+        "https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-microsoft-defender-antivirus",
+        "https://attack.mitre.org/detectionstrategies/DET0497/"
+      ],
+      "tags": [
+        "attack.t1685"
+      ],
+      "logsource": {
+        "product": "windows",
+        "service": "windefend"
+      },
+      "detection": {
+        "selection": {
+          "Channel": "Microsoft-Windows-Windows Defender/Operational",
+          "Provider_Name": "Microsoft-Windows-Windows Defender",
+          "EventID": [
+            5001,
+            5010,
+            5012
+          ]
+        },
+        "condition": "selection"
+      },
+      "falsepositives": [
+        "Approved security product transition",
+        "Planned maintenance"
+      ],
+      "level": "low"
+    }
+  },
+  "AD-01": {
+    "techniques": [
+      "T1098.007"
+    ],
+    "title": "Direct additions to privileged directory groups",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.TargetSid",
+      "winlog.provider_name"
+    ],
+    "sigma": {
+      "title": "Direct additions to three privileged Active Directory groups",
+      "description": "Review global and universal security group additions by target group SID on authorized domain controllers. Validate the domain SID, member and initiating principal.",
+      "references": [
+        "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/advanced-audit-policy-configuration",
+        "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups",
+        "https://attack.mitre.org/techniques/T1098/007/"
+      ],
+      "tags": [
+        "attack.t1098.007"
+      ],
+      "logsource": {
+        "product": "windows",
+        "service": "security"
+      },
+      "detection": {
+        "selection": {
+          "Channel": "Security",
+          "Provider_Name": "Microsoft-Windows-Security-Auditing",
+          "EventID": [
+            4728,
+            4756
+          ],
+          "TargetSid|re|i": "^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-(512|518|519)$"
+        },
+        "condition": "selection"
+      },
+      "falsepositives": [
+        "Approved provisioning",
+        "Authorized emergency or temporary privilege grant"
+      ],
+      "level": "low"
+    }
+  },
+  "AD-02": {
+    "techniques": [
+      "T1078.002"
+    ],
+    "title": "Privileged network logon outside an approved source list",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.IpAddress",
+      "winlog.event_data.LogonType",
+      "winlog.event_data.TargetUserSid",
+      "winlog.provider_name"
+    ],
+    "native": "any where host.os.type : \"windows\" and winlog.channel : \"Security\" and winlog.provider_name : \"Microsoft-Windows-Security-Auditing\" and event.code == \"4624\" and winlog.event_data.TargetUserSid : __IDENTITY__ and winlog.event_data.LogonType in (\"3\",\"10\") and winlog.event_data.IpAddress regex \"(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\" and not (winlog.event_data.IpAddress : (__SOURCES__, \"0.0.0.0\", \"255.255.255.255\", \"127.*\"))"
+  },
+  "AD-03": {
+    "techniques": [
+      "T1003.006"
+    ],
+    "title": "Directory replication extended right outside expected activity",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.AccessMask",
+      "winlog.event_data.Properties",
+      "winlog.provider_name"
+    ],
+    "sigma": {
+      "title": "Directory replication extended right outside expected activity",
+      "description": "Inspect domain controller event 4662 with the exact control access mask 0x100 and the braced DS-Replication-Get-Changes-All GUID in Properties. Keep expected clients visible for comparison.",
+      "references": [
+        "https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4662",
+        "https://learn.microsoft.com/en-us/windows/win32/adschema/r-ds-replication-get-changes-all",
+        "https://attack.mitre.org/techniques/T1003/006/"
+      ],
+      "tags": [
+        "attack.t1003.006"
+      ],
+      "logsource": {
+        "product": "windows",
+        "service": "security"
+      },
+      "detection": {
+        "selection": {
+          "Channel": "Security",
+          "Provider_Name": "Microsoft-Windows-Security-Auditing",
+          "EventID": 4662,
+          "AccessMask": "0x100",
+          "Properties|contains": "{1131f6ad-9c07-11d1-f79f-00c04fc2dcd2}"
+        },
+        "condition": "selection"
+      },
+      "falsepositives": [
+        "Authorized directory synchronization",
+        "Domain controller replication or backup"
+      ],
+      "level": "low"
+    }
+  },
+  "AD-04": {
+    "techniques": [
+      "T1098"
+    ],
+    "title": "Added values on Active Directory delegation attributes",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.AttributeLDAPDisplayName",
+      "winlog.event_data.OperationType",
+      "winlog.provider_name"
+    ],
+    "sigma": {
+      "title": "Added values on Active Directory delegation attributes",
+      "description": "Review domain controller 5136 Value Added records for msDS-AllowedToDelegateTo or msDS-AllowedToActOnBehalfOfOtherIdentity. Accept the raw operation code %%14674 or English Value Added.",
+      "references": [
+        "https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-5136",
+        "https://learn.microsoft.com/en-us/windows/win32/adschema/a-msds-allowedtodelegateto",
+        "https://learn.microsoft.com/en-us/windows/win32/adschema/a-msds-allowedtoactonbehalfofotheridentity",
+        "https://attack.mitre.org/techniques/T1098/"
+      ],
+      "tags": [
+        "attack.t1098"
+      ],
+      "logsource": {
+        "product": "windows",
+        "service": "security"
+      },
+      "detection": {
+        "selection": {
+          "Channel": "Security",
+          "Provider_Name": "Microsoft-Windows-Security-Auditing",
+          "EventID": 5136,
+          "AttributeLDAPDisplayName": [
+            "msDS-AllowedToDelegateTo",
+            "msDS-AllowedToActOnBehalfOfOtherIdentity"
+          ],
+          "OperationType": [
+            "%%14674",
+            "Value Added"
+          ]
+        },
+        "condition": "selection"
+      },
+      "falsepositives": [
+        "Application provisioning",
+        "Approved service migration"
+      ],
+      "level": "low"
+    }
+  },
+  "M365-01": {
+    "techniques": [
+      "T1114.003"
+    ],
+    "title": "External forwarding destinations in Exchange changes",
+    "fields": [
+      "@timestamp",
+      "event.action",
+      "event.dataset",
+      "event.outcome",
+      "m365.destination_scope",
+      "m365.parameter",
+      "organization.id"
+    ],
+    "sigma": {
+      "title": "External forwarding destinations in Exchange changes",
+      "description": "Which successful Exchange changes set an external forwarding destination outside approved business routing? Requires the documented scalar field mapping.",
+      "references": [
+        "https://learn.microsoft.com/en-us/purview/audit-log-identify-mailbox-rules",
+        "https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/new-inboxrule?view=exchange-ps",
+        "https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/set-mailbox?view=exchange-ps",
+        "https://attack.mitre.org/techniques/T1114/003/"
+      ],
+      "tags": [
+        "attack.t1114.003"
+      ],
+      "logsource": {
+        "product": "m365",
+        "service": "exchange"
+      },
+      "detection": {
+        "selection0": {
+          "event.outcome": "success",
+          "event.dataset": "m365.exchange",
+          "m365.destination_scope": "external",
+          "event.action": [
+            "New-InboxRule",
+            "Set-InboxRule"
+          ],
+          "m365.parameter": [
+            "ForwardTo",
+            "RedirectTo",
+            "ForwardAsAttachmentTo"
+          ]
+        },
+        "selection1": {
+          "event.outcome": "success",
+          "event.dataset": "m365.exchange",
+          "m365.destination_scope": "external",
+          "event.action": "Set-Mailbox",
+          "m365.parameter": "ForwardingSmtpAddress"
+        },
+        "condition": "selection0 or selection1"
+      },
+      "falsepositives": [
+        "Approved external archive",
+        "Managed support forwarding"
+      ],
+      "level": "low"
+    }
+  },
+  "M365-02": {
+    "techniques": [
+      "T1098.003"
+    ],
+    "title": "Selected Microsoft Graph permission grants to applications",
+    "fields": [
+      "@timestamp",
+      "event.action",
+      "event.dataset",
+      "event.outcome",
+      "m365.category",
+      "m365.grant_type",
+      "m365.permission",
+      "m365.resource_app_id",
+      "organization.id"
+    ],
+    "sigma": {
+      "title": "Selected Microsoft Graph permission grants to applications",
+      "description": "Did a new or unexpected client receive mail modification or directory role management permissions? Requires the documented scalar field mapping.",
+      "references": [
+        "https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-perms-audit-logs",
+        "https://learn.microsoft.com/en-us/graph/permissions-reference",
+        "https://learn.microsoft.com/en-us/entra/identity/monitoring-health/reference-audit-activities",
+        "https://learn.microsoft.com/en-us/graph/permissions-grant-via-msgraph",
+        "https://attack.mitre.org/techniques/T1098/003/"
+      ],
+      "tags": [
+        "attack.t1098.003"
+      ],
+      "logsource": {
+        "product": "m365",
+        "service": "auditlogs"
+      },
+      "detection": {
+        "selection0": {
+          "event.outcome": "success",
+          "event.dataset": "m365.directory",
+          "m365.category": "ApplicationManagement",
+          "m365.resource_app_id": "00000003-0000-0000-c000-000000000000",
+          "m365.permission": [
+            "Mail.ReadWrite",
+            "RoleManagement.ReadWrite.Directory"
+          ],
+          "event.action": "Add delegated permission grant",
+          "m365.grant_type": "delegated"
+        },
+        "selection1": {
+          "event.outcome": "success",
+          "event.dataset": "m365.directory",
+          "m365.category": "ApplicationManagement",
+          "m365.resource_app_id": "00000003-0000-0000-c000-000000000000",
+          "m365.permission": [
+            "Mail.ReadWrite",
+            "RoleManagement.ReadWrite.Directory"
+          ],
+          "event.action": [
+            "Add app role assignment to service principal",
+            "Add app role assignment to the service principal"
+          ],
+          "m365.grant_type": "application"
+        },
+        "condition": "selection0 or selection1"
+      },
+      "falsepositives": [
+        "Authorized mail processing",
+        "Approved identity governance client"
+      ],
+      "level": "low"
+    }
+  },
+  "M365-03": {
+    "techniques": [
+      "T1556.006"
+    ],
+    "title": "Security info registration followed by a risky successful sign-in",
+    "fields": [
+      "@timestamp",
+      "event.action",
+      "event.dataset",
+      "event.outcome",
+      "m365.category",
+      "m365.risk",
+      "organization.id",
+      "user.id"
+    ],
+    "native": "sequence by organization.id, user.id with maxspan=30m\n  [any where organization.id != null and user.id != null and organization.id != \"\" and user.id != \"\" and event.outcome : \"success\" and event.dataset : \"m365.directory\" and event.action : \"User registered security info\" and m365.category : \"UserManagement\"]\n  [any where organization.id != null and user.id != null and organization.id != \"\" and user.id != \"\" and event.outcome : \"success\" and event.dataset : \"m365.signin\" and event.action : \"SignIn\" and m365.risk : (\"medium\", \"high\")]"
+  },
+  "M365-04": {
+    "techniques": [
+      "T1098.003"
+    ],
+    "title": "Global Administrator and Privileged Role Administrator grants or activations",
+    "fields": [
+      "@timestamp",
+      "event.action",
+      "event.dataset",
+      "event.outcome",
+      "m365.category",
+      "m365.role_template_id",
+      "organization.id"
+    ],
+    "sigma": {
+      "title": "Global Administrator and Privileged Role Administrator grants or activations",
+      "description": "Did an unexpected principal obtain a direct grant, a permanent assignment or a completed PIM activation of either monitored role? Requires the documented scalar field mapping.",
+      "references": [
+        "https://learn.microsoft.com/en-us/entra/identity/monitoring-health/reference-audit-activities",
+        "https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference",
+        "https://learn.microsoft.com/en-us/graph/api/resources/unifiedroleassignmentschedule?view=graph-rest-1.0",
+        "https://attack.mitre.org/techniques/T1098/003/"
+      ],
+      "tags": [
+        "attack.t1098.003"
+      ],
+      "logsource": {
+        "product": "m365",
+        "service": "auditlogs"
+      },
+      "detection": {
+        "selection0": {
+          "event.outcome": "success",
+          "event.dataset": "m365.directory",
+          "m365.category": "RoleManagement",
+          "m365.role_template_id": [
+            "62e90394-69f5-4237-9190-012177145e10",
+            "e8611ab8-c189-46e8-94e1-60213ab1f814"
+          ],
+          "event.action": [
+            "Add member to role",
+            "Add member to role in PIM completed (permanent)",
+            "Add member to role outside of PIM (permanent)",
+            "Add member to role completed (PIM activation)"
+          ]
+        },
+        "condition": "selection0"
+      },
+      "falsepositives": [
+        "Approved PIM activation",
+        "Authorized emergency administration"
+      ],
+      "level": "low"
+    }
+  },
+  "RANS-01": {
+    "techniques": [
+      "T1490"
+    ],
+    "title": "Recovery service settings",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.Details",
+      "winlog.event_data.TargetObject",
+      "winlog.provider_name"
+    ],
+    "native": "any where host.os.type:\"windows\" and host.id != null and event.code:\"13\" and\n  winlog.provider_name:\"Microsoft-Windows-Sysmon\" and winlog.channel:\"Microsoft-Windows-Sysmon/Operational\" and\n  winlog.event_data.TargetObject regex~ \"HKLM\\\\\\\\SYSTEM\\\\\\\\(CurrentControlSet|ControlSet[0-9]{3})\\\\\\\\Services\\\\\\\\(VSS|wbengine)\\\\\\\\Start\" and\n  winlog.event_data.Details regex~ \"DWORD \\\\(0x00000004\\\\)\""
+  },
+  "RANS-02": {
+    "techniques": [
+      "T1569.002"
+    ],
+    "title": "Repeated remote service installations",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "source.ip",
+      "winlog.channel",
+      "winlog.event_data.LogonType",
+      "winlog.event_data.ServiceName",
+      "winlog.event_data.SubjectLogonId",
+      "winlog.event_data.SubjectUserSid",
+      "winlog.event_data.TargetLogonId",
+      "winlog.event_data.TargetUserSid",
+      "winlog.provider_name"
+    ],
+    "native": "sequence by host.id with maxspan=10m\n  [any where host.os.type:\"windows\" and winlog.provider_name:\"Microsoft-Windows-Security-Auditing\" and winlog.channel:\"Security\" and\n    event.code:\"4624\" and winlog.event_data.LogonType:\"3\" and\n    winlog.event_data.TargetUserSid regex~ \"S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+\" and\n    winlog.event_data.TargetLogonId regex~ \"0x[1-9a-f][0-9a-f]*\" and source.ip != null and\n    not cidrMatch(source.ip, \"127.0.0.0/8\", \"::1/128\", \"0.0.0.0/32\", \"::/128\")]\n    by winlog.event_data.TargetUserSid, winlog.event_data.TargetLogonId\n  [any where host.os.type:\"windows\" and winlog.provider_name:\"Microsoft-Windows-Security-Auditing\" and winlog.channel:\"Security\" and\n    event.code:\"4697\" and winlog.event_data.ServiceName != null and winlog.event_data.ServiceName != \"\"]\n    by winlog.event_data.SubjectUserSid, winlog.event_data.SubjectLogonId"
+  },
+  "RANS-03": {
+    "techniques": [
+      "T1486"
+    ],
+    "title": "Rapid changes across shared folders",
+    "fields": [
+      "@timestamp",
+      "event.category",
+      "event.type",
+      "file.path",
+      "host.id",
+      "host.os.type",
+      "process.entity_id",
+      "user.id"
+    ],
+    "native": "file where host.os.type:\"windows\" and event.type:\"change\" and host.id != null and\n  user.id != null and process.entity_id != null and\n  file.path regex~ \"\\\\\\\\\\\\\\\\[^\\\\\\\\]+\\\\\\\\[^\\\\\\\\]+\\\\\\\\.+\""
+  }
+}
