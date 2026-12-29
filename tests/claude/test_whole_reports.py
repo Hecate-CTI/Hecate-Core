@@ -163,3 +163,23 @@ def test_the_hypothesis_sees_every_section_locally(api, private):
     prompt = hypothesis_prompt(text)
     assert LAST in prompt and "ransomware" not in prompt
     assert len(prompt) < len(hypothesis_prompt("A short report.")) + 14_000
+
+
+CUT_OFF = {"message": {"content": "Paragraph 0"}, "done_reason": "length", "eval_count": 1500, "prompt_eval_count": 7}
+
+
+def test_a_section_with_too_many_passages_is_read_again_in_halves(api, private):
+    api.local_replies = [CUT_OFF, *[copy_last] * 40]
+    text = f"{LAST}\n" + report(30_000)
+    assert LAST in hypothesis_prompt(text)
+    first, half = (sent_text(body) for body in api.requests[:2])
+    assert len(half) < len(first) * 0.7
+
+
+def test_a_model_that_never_finishes_is_an_error_not_a_partial_report(api, private):
+    from hecate_agent.core.llm_provider import LLMTruncatedError
+
+    api.local_replies = [CUT_OFF] * 60
+    with pytest.raises(LLMTruncatedError):
+        hypothesis_prompt(report(30_000))
+    assert len(api.requests) < 10  # it gives up on the first section it cannot read
