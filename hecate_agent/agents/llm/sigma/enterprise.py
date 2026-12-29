@@ -190,45 +190,6 @@ def ecs_field(name: str) -> str:
     return known.get(name, "winlog.event_data." + name)
 
 
-def _predicate(key: str, value: Any) -> str:
-    """Render the closed set of Sigma operators in these ECS mappings."""
-    field, _, modifier = key.partition("|")
-    field = ecs_field(field)
-    if modifier in {"re|i", "re"}:
-        # EQL matches whole terms. Sigma regexes search substrings by default.
-        pattern = str(value)
-        pattern = pattern[1:] if pattern.startswith("^") else ".*" + pattern
-        if pattern.endswith("(,| |$)"):
-            pattern = pattern[:-7] + "((,| ).*)?"
-        else:
-            pattern = pattern[:-1] if pattern.endswith("$") else pattern + ".*"
-        op = "regex~" if modifier == "re|i" else "regex"
-        return f"{field} {op} " + json.dumps(pattern.replace('"', r"\""))
-    if modifier not in {"", "endswith", "contains"}:
-        raise ValueError("Unsupported profile operator")
-    vals = value if isinstance(value, list) else [value]
-    literals = [json.dumps(("*" if modifier else "") + str(v) + ("*" if modifier == "contains" else "")) for v in vals]
-    return field + " : " + (literals[0] if len(vals) == 1 else "(" + ", ".join(literals) + ")")
-
-
-def _render(doc: dict[str, Any]) -> str:
-    """Preserve the pilot's event family, raw ECS paths and process start constraint."""
-    source = doc["logsource"]
-    prefix = "any where "
-    if source.get("category") == "process_creation":
-        prefix = 'process where event.type == "start" and '
-    if source["product"] == "windows":
-        prefix += 'host.os.type : "windows" and '
-    det = doc["detection"]
-    parts = det["condition"].split()
-    if not parts or len(parts) % 2 == 0 or any(op not in {"and", "or"} for op in parts[1::2]):
-        raise ValueError("Unsupported profile condition")
-    for i in range(0, len(parts), 2):
-        terms = det[parts[i]]
-        parts[i] = "(" + " and ".join(_predicate(k, v) for k, v in terms.items()) + ")"
-    return prefix + "(" + " ".join(parts) + ")"
-
-
 def enterprise_rule(text: str) -> EnterpriseRule | None:
     route = _route(text)
     if not route:
@@ -242,7 +203,6 @@ def enterprise_rule(text: str) -> EnterpriseRule | None:
         doc.update(
             id=str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(doc, sort_keys=True))), status="experimental", author="Hecate"
         )
-        doc["x_hecate_profile"] = {"id": profile, "values": list(values)}
         sigma = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
         SigmaCollection.from_yaml(sigma)
         from hecate_agent.core.sigma_transpiler import SigmaTranspiler
@@ -300,28 +260,3 @@ def _definition(profile: str, values: tuple[str, ...]) -> tuple[str, dict[str, A
                     doc.pop(key, None)
     spec.update(title=title, native=eql)
     return code, spec
-
-
-def profile_eql(doc: dict[str, Any]) -> str:
-    """Only apply the pilot field mapping to a verified, unmodified profile."""
-    marker = doc["x_hecate_profile"]
-    if not isinstance(marker, dict) or set(marker) != {"id", "values"}:
-        raise ValueError("Invalid profile metadata")
-    name, values = marker["id"], marker["values"]
-    if not isinstance(name, str) or name not in _specs() or not isinstance(values, list):
-        raise ValueError("Unknown profile")
-    if values:
-        forms = {
-            "WIN-01": "On Windows, {} launched {}",
-            "AD-01": "Active Directory: member added to group RID {}",
-            "M365-02": "Microsoft Graph: application granted permission {}",
-        }
-        if name not in forms or len(values) != forms[name].count("{}") or not all(isinstance(v, str) for v in values):
-            raise ValueError("Invalid profile parameters")
-        if specific_event(forms[name].format(*values)) != (name, tuple(values)):
-            raise ValueError("Invalid profile literals")
-    _, spec = _definition(name, tuple(values))
-    expected = spec.get("sigma")
-    if not expected or any(doc.get(k) != expected[k] for k in ("logsource", "detection")):
-        raise ValueError("Profile semantics changed. Review the mapping before translation")
-    return _render(expected)

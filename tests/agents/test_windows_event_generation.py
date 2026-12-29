@@ -176,4 +176,4 @@ def test_non_template_windows_rules_still_use_the_default_pipeline():
     result = SigmaTranspiler().transpile(other, ["elastic_eql"])["elastic_eql"]
     assert result.success
     assert "winlog.event_data.ProcessName" not in result.query
-    assert "host.os.type" not in result.query
+    assert 'host.os.type:"windows"' in result.query

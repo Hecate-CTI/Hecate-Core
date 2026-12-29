@@ -258,7 +258,8 @@ detection:
         assert eq.success is True
         assert eq.dialect == "eql"
         assert eq.file_extension == ".eql"
-        assert "process.executable.caseless" in eq.query
+        assert "process.executable" in eq.query
+        assert ".caseless" not in eq.query
         assert "DTHelper.exe" in eq.query
 
     def test_transpile_network_connection(self, sample_network_rule):
@@ -854,7 +855,7 @@ def test_elastic_audit_fields_keep_dataset_scope_and_conjunctions():
     [
         ("^(.*; *)?SESSID=[^;]*%60.*$", "(.*; *)?SESSID=[^;]*%60.*"),
         ("^[^;]*[$]$", "[^;]*[$]"),
-        (r"cost\$", r"cost\\$"),
+        (r"cost\$", r".*cost\\$.*"),
     ],
 )
 def test_elastic_full_field_regex_anchors(pattern: str, expected: str) -> None:
@@ -1076,3 +1077,23 @@ detection:
     assert results["crowdstrike_cql"].query == f'"cs-cookie"=/^Token$/{flag}'
     prefix = "(?i)" if flag else ""
     assert f'regex cs-cookie="{prefix}^Token$"' in (results["splunk_spl"].query or "")
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (r"^Token$", r"Token"),
+        (r"^foo", r"foo.*"),
+        (r"foo$", r".*foo"),
+        (r"cost\$", r".*cost\$.*"),
+        (r"a|b", r".*a.*|.*b.*"),
+        (r"^a|b$", r"a.*|.*b"),
+        (r"^(a|b)$", r"(a|b)"),
+        (r"foo(,| |$)", r".*foo((,| ).*)?"),
+    ],
+)
+def test_sigma_re_to_fullmatch_preserves_substring_and_branch_semantics(raw: str, expected: str) -> None:
+    from hecate_agent.core.sigma_transpiler import _sigma_re_to_fullmatch
+
+    assert _sigma_re_to_fullmatch(raw) == expected

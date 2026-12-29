@@ -88,25 +88,20 @@ def test_inputs_change_selectors_without_polluting_other_builds(first, other, li
         assert yaml.safe_load(rule.sigma)["id"] != yaml.safe_load(different.sigma)["id"]
 
 
-@pytest.mark.parametrize("field", ["detection", "logsource", "parameter", "profile"])
-def test_profile_translation_is_bound_to_verified_predicates(field):
+def test_enterprise_rules_use_generic_sigma_transpiler_without_profile_bypass():
     from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 
     rule = enterprise_rule("On a Windows workstation, comet.exe launched orbit.exe.")
-    translator = SigmaTranspiler()
-    query = translator.transpile(rule.sigma, ["elastic_eql"])["elastic_eql"]
-    assert query.success and query.query == rule.eql
-    doc = yaml.safe_load(rule.sigma)
-    if field == "parameter":
-        doc["x_hecate_profile"]["values"][0] = "*.exe"
-    elif field == "profile":
-        doc["x_hecate_profile"]["id"] = "WIN-02"
-    elif field == "logsource":
-        doc["logsource"]["product"] = "linux"
-    else:
-        doc["detection"] = {"selection": {"Image": "comet.exe"}, "condition": "selection"}
-    result = translator.transpile(yaml.safe_dump(doc), ["elastic_eql"])["elastic_eql"]
-    assert not result.success and not result.query
+    assert rule and rule.sigma and "x_hecate_profile" not in rule.sigma
+    result = SigmaTranspiler().transpile(rule.sigma, ["elastic_eql"])["elastic_eql"]
+    assert result.success and result.query == rule.eql
+    assert ".caseless" not in rule.eql
+    assert 'event.type=="start"' in rule.eql
+    assert 'host.os.type:"windows"' in rule.eql
+
+    defender = enterprise_rule("Windows Defender reported disabled real-time protection.")
+    assert defender and defender.sigma and "x_hecate_profile" not in defender.sigma
+    assert 'host.os.type:"windows"' in defender.eql
 
 
 def test_agent_uses_the_same_exact_profile_once_and_excludes_secondary_context():
