@@ -168,8 +168,12 @@ def test_rejects_product_names_as_platform_and_generic_or_passive_verbs():
         [{"id": 1, "subject": "actors", "action": "exfiltrated", "object": "files", "platform": "SharePoint", "family": "network"}],
     )
     assert len(result["events"]) == 1
+    assert not result["incomplete"]
     assert result["events"][0]["platform"] is None
     assert result["issues"][0]["reason"] == "unsupported_platform_removed"
+    from hecate_agent.core.behavior_extraction import verified_events
+
+    assert len(verified_events(sharepoint_text, result)) == 1
 
     # Generic / stative verbs rejected.
     generic, _ = run(
