@@ -11,8 +11,8 @@ that a production detection fired.
 | Component | Responsibility |
 | --- | --- |
 | Hecate-Core | Functional engine, CLI, Python API and bundled reference material |
-| [Hecate-Runner](https://github.com/Hecate-Org/Hecate-Runner) | Scheduling, feeds, execution approvals, BAS, Slack and publication |
-| [Hecate-Public](https://github.com/Hecate-Org/Hecate-Public) | Shared content catalog and starter workspace |
+| [Hecate-Runner](https://github.com/Hecate-CTI/Hecate-Runner) | Scheduling, feeds, execution approvals, BAS, Slack and publication |
+| [Hecate-Public](https://github.com/Hecate-CTI/Hecate-Public) | Shared content catalog and starter workspace |
 | Your private workspace | Enterprise knowledge, ignored credentials, operational results and state |
 
 `HECATE_WORKSPACE` selects the workspace. Its `knowledge/environment.md` describes
@@ -26,7 +26,7 @@ workspace `.env`, or secret store; repositories do not supply working keys.
 Use Python 3.11.5+ and uv. For Core alone:
 
 ```bash
-git clone https://github.com/Hecate-Org/Hecate-Core.git
+git clone https://github.com/Hecate-CTI/Hecate-Core.git
 cd Hecate-Core
 uv sync --locked --extra all --extra dev
 source .venv/bin/activate

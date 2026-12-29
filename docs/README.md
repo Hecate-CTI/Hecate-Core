@@ -18,7 +18,7 @@ Start with [onboarding](ONBOARDING.md) for installation or
 | Review illustrative records | [Showcase](SHOWCASE.md) |
 | Understand package/workspace boundaries | [Architecture](ARCHITECTURE.md), [compatibility](COMPATIBILITY.md) |
 | Check local Sigma evaluation limits | [Evaluator capabilities](SIGMA_EVALUATOR.md) |
-| Configure Runner operations | [Runner onboarding](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/ONBOARDING.md) |
+| Configure Runner operations | [Runner onboarding](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md) |
 
 ## Core Framework Docs
 

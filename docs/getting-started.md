@@ -5,9 +5,9 @@ Models, live queries and background automation are optional additions.
 
 ## Step 1: Choose Your Setup Path
 
-For a source installation, follow [Core onboarding](https://github.com/Hecate-Org/Hecate-Core/blob/main/docs/ONBOARDING.md)
-or [Runner onboarding](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/ONBOARDING.md)
-for the combined application. [Installation options](https://github.com/Hecate-Org/Hecate-Core/blob/main/docs/INSTALL.md)
+For a source installation, follow [Core onboarding](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/ONBOARDING.md)
+or [Runner onboarding](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md)
+for the combined application. [Installation options](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/INSTALL.md)
 cover prerequisites and optional dependencies.
 
 You can read and use the LOCK documentation without Python. Use the CLI when
@@ -59,7 +59,7 @@ Complete the [LOCK sections](lock-pattern.md):
 - **Check:** Record bounded queries, approvals and actual results.
 - **Keep:** Separate supported findings from unknowns and document next steps.
 
-Review [worked examples](https://github.com/Hecate-Org/Hecate-Core/blob/main/docs/SHOWCASE.md)
+Review [worked examples](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/SHOWCASE.md)
 for complete records. Preserve the generated YAML frontmatter; it supports search,
 metrics and ATT&CK coverage. Structural validation does not prove a detection works.
 
@@ -76,7 +76,7 @@ hecate-agent context --hunt H-0001 --format json
 ```
 
 Replace example IDs with IDs returned by `hunt list`. Similarity search needs its
-optional dependency. See the [configuration reference](https://github.com/Hecate-Org/Hecate-Core/blob/main/docs/CONFIGURATION.md)
+optional dependency. See the [configuration reference](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/CONFIGURATION.md)
 for models, endpoints and credentials.
 
 Research must precede an AI-generated hypothesis. Configure the model and optional
@@ -100,7 +100,7 @@ Start with one integration from the [integration guides](../integrations/README.
 Verify access and field mappings with a bounded, read-only query. Use count-first
 checks, time bounds and result limits; obtain approval before live execution.
 
-For existing catalog hunts, Runner's [sweep workflow](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/ONBOARDING.md#existing-hunt-execution)
+For existing catalog hunts, Runner's [sweep workflow](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md#existing-hunt-execution)
 is separate from CTI intake and new-hunt generation. Keep its query provider
 `mock` while practicing.
 
@@ -126,4 +126,4 @@ different outcomes. Record the evidence each check actually provides.
 | Inspect command options | `hecate-agent <command> --help` |
 
 For complete options, use the [CLI reference](CLI_REFERENCE.md). For adoption and
-team ownership, see [Using Hecate](https://github.com/Hecate-Org/Hecate-Core/blob/main/docs/USING_HECATE.md).
+team ownership, see [Using Hecate](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/USING_HECATE.md).

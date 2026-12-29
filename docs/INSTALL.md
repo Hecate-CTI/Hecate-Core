@@ -5,7 +5,7 @@
 Requirements: Python 3.11.5+, Git and uv. For Core alone:
 
 ```bash
-git clone https://github.com/Hecate-Org/Hecate-Core.git
+git clone https://github.com/Hecate-CTI/Hecate-Core.git
 cd Hecate-Core
 uv sync --locked --extra all --extra dev
 source .venv/bin/activate
@@ -145,7 +145,7 @@ hecate-agent --version
 Editable source changes apply to new processes; dependency changes require
 resolving/installing again. Restart long-running applications after reviewed
 updates. Protected installed service runtimes are separate from source checkouts;
-follow [Runner service isolation](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/SERVICE_ISOLATION.md)
+follow [Runner service isolation](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/SERVICE_ISOLATION.md)
 for their update and recovery procedure.
 
 ## Uninstalling Hecate

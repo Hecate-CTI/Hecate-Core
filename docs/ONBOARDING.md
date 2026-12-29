@@ -12,9 +12,9 @@ For the full developer setup, use one environment and sibling repositories:
 ```bash
 mkdir hecate-dev
 cd hecate-dev
-git clone https://github.com/Hecate-Org/Hecate-Core.git
-git clone https://github.com/Hecate-Org/Hecate-Runner.git
-git clone https://github.com/Hecate-Org/Hecate-Public.git
+git clone https://github.com/Hecate-CTI/Hecate-Core.git
+git clone https://github.com/Hecate-CTI/Hecate-Runner.git
+git clone https://github.com/Hecate-CTI/Hecate-Public.git
 uv venv .venv
 source .venv/bin/activate
 uv pip install -e './Hecate-Core[all,dev]' -e './Hecate-Runner[dev]'
@@ -27,7 +27,7 @@ hecate-agent hunt list
 
 For Core-only installation and optional extras, see [INSTALL.md](INSTALL.md).
 The complete shared-shell setup and existing-hunt/generation paths are documented
-in [Runner onboarding](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/ONBOARDING.md).
+in [Runner onboarding](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md).
 
 ## What Core reads and writes
 
@@ -74,7 +74,7 @@ synthetic matching, a promotion check or native query export does not prove live
 coverage. To run existing catalog hunts without generating new ones, use Runner's
 `sweep` workflow and a separately configured query provider. For production autonomous
 nodes running 24/7 continuous threat intelligence intake, scheduled sweeps, and background
-systemd services, follow [Runner background services](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/SERVICES.md).
+systemd services, follow [Runner background services](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/SERVICES.md).
 
 ## Tests and docs
 

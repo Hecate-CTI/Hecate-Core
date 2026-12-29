@@ -5,8 +5,8 @@ approve outputs; they do not need to initiate every intake or drafting step.
 
 This guide describes design patterns. Named roles and example scenarios are not
 an automatically installed multi-agent service. For implemented commands and
-services, use [Runner onboarding](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/ONBOARDING.md)
-and [BAS automation](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/BAS_AUTOMATION.md).
+services, use [Runner onboarding](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md)
+and [BAS automation](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/BAS_AUTOMATION.md).
 
 ## What Changes at Level 4
 
@@ -93,7 +93,7 @@ checks. Conceptual simulation review cannot enable it.
 4. Review drafts and recovery records; correct failures before adding schedules.
 5. Enable only the required credentials and destinations, then monitor outcomes.
 
-For deployment and rollback, use [Runner's service guide](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/SERVICES.md).
+For deployment and rollback, use [Runner's service guide](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/SERVICES.md).
 Workspace records coordinate content; execution also requires the application's
 locks and durable state.
 
@@ -132,4 +132,4 @@ These patterns are architectural options, not a list of enabled integrations.
 - [Maturity model](maturity-model.md)
 - [Getting started](getting-started.md)
 - [Integration guides](../integrations/README.md)
-- [Runner operating recipes](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/HOW_TO.md)
+- [Runner operating recipes](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/HOW_TO.md)

@@ -54,7 +54,7 @@ for supported fields; retain IDs and metadata needed by validation and metrics.
 ## Integration Patterns
 
 For catalog sweeps, CTI intake, Slack, publishing and BAS, follow
-[Runner onboarding](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/ONBOARDING.md).
+[Runner onboarding](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md).
 Each live integration needs its own credentials, destinations and approval boundary.
 Keep mock execution while verifying setup.
 

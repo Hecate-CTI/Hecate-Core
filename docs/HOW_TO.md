@@ -67,4 +67,4 @@ reviewed gold scoring; model-assisted pipeline replay can consume tokens and mus
 use a scratch workspace.
 
 For existing-hunt sweeps, CTI feeds, Slack, service installation, token metrics,
-public review and BAS, use [Runner's operating guide](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/HOW_TO.md).
+public review and BAS, use [Runner's operating guide](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/HOW_TO.md).
