@@ -152,10 +152,10 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Hecate-Org/Hecate-Core"
-Documentation = "https://github.com/Hecate-Org/Hecate-Core/tree/main/docs"
-Repository = "https://github.com/Hecate-Org/Hecate-Core"
-Issues = "https://github.com/Hecate-Org/Hecate-Core/issues"
+Homepage = "https://github.com/Hecate-CTI/Hecate-Core"
+Documentation = "https://github.com/Hecate-CTI/Hecate-Core/tree/main/docs"
+Repository = "https://github.com/Hecate-CTI/Hecate-Core"
+Issues = "https://github.com/Hecate-CTI/Hecate-Core/issues"
 
 [project.scripts]
 hecate-agent = "hecate_agent.cli:main"

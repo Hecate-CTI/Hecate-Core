@@ -18,5 +18,5 @@ eliminating review.
 - Tests must not load operator dotenv files or contact external systems implicitly.
   Temporary fixtures and mocked transports are part of the test contract.
 
-See [Runner's constraints](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/CHALLENGES.md)
+See [Runner's constraints](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/CHALLENGES.md)
 for scheduler, publication, replay and BAS boundaries.

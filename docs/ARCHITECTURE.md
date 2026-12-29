@@ -26,5 +26,5 @@ simulation evidence separate from operational telemetry.
 
 Runner owns feed polling, generation scheduling, active-hunt execution, approval
 queues, BAS providers, Slack operations and external publication. Public supplies
-shareable content. See the canonical [system architecture](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/ARCHITECTURE.md)
+shareable content. See the canonical [system architecture](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ARCHITECTURE.md)
 and [workspace setup](ONBOARDING.md).

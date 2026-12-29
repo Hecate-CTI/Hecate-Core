@@ -17,6 +17,6 @@ Conversion, saved-query deployment and live query execution have different
 capability matrices; a conversion target is not necessarily an execution provider.
 
 Scheduling, feeds, execution approvals, BAS and publishers are provided by Runner.
-See the [platform feature guide](https://github.com/Hecate-Org/Hecate-Runner/blob/main/docs/FEATURES.md),
+See the [platform feature guide](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/FEATURES.md),
 [CLI reference](CLI_REFERENCE.md), [configuration](CONFIGURATION.md) and
 [Python API](../hecate_agent/api.py).

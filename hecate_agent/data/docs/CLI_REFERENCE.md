@@ -101,12 +101,12 @@ version's complete, authoritative command and option list.
 ## Installation
 
 ```bash
-git clone https://github.com/Hecate-Org/Hecate-Core.git
+git clone https://github.com/Hecate-CTI/Hecate-Core.git
 cd Hecate-Core
 pip install -e .
 ```
 
-See [INSTALL.md](https://github.com/Hecate-Org/Hecate-Core/blob/main/docs/INSTALL.md) for detailed installation instructions.
+See [INSTALL.md](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/INSTALL.md) for detailed installation instructions.
 
 ---
 
@@ -3325,7 +3325,7 @@ jobs:
       - uses: actions/setup-python@v4
         with:
           python-version: '3.11'
-      - run: pip install "git+https://github.com/Hecate-Org/Hecate-Core.git"
+      - run: pip install "git+https://github.com/Hecate-CTI/Hecate-Core.git"
       - run: hecate-agent hunt validate
 ```
 
@@ -3352,8 +3352,8 @@ done
 ## See Also
 
 - [Getting Started Guide](getting-started.md)
-- [Installation Guide](https://github.com/Hecate-Org/Hecate-Core/blob/main/docs/INSTALL.md)
-- [Hunt Format Guidelines](https://github.com/Hecate-Org/Hecate-Core/blob/main/docs/CLI_REFERENCE.md#hecate-agent-hunt-validate)
+- [Installation Guide](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/INSTALL.md)
+- [Hunt Format Guidelines](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/CLI_REFERENCE.md#hecate-agent-hunt-validate)
 - [MITRE ATT&CK Framework](https://attack.mitre.org/)
 
 ---
@@ -3361,5 +3361,5 @@ done
 ## Need Help?
 
 - **CLI help**: `hecate-agent --help` or `hecate-agent <command> --help`
-- **GitHub Issues**: [Report bugs or request features](https://github.com/Hecate-Org/Hecate-Core/issues)
+- **GitHub Issues**: [Report bugs or request features](https://github.com/Hecate-CTI/Hecate-Core/issues)
 - **Documentation**: [docs/getting-started.md](getting-started.md)

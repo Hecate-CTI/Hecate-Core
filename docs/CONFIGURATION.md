@@ -2,7 +2,7 @@
 
 This guide describes Core configuration, workspace YAML and model setup. The
 feature stubs in [Core `.env.example`](../.env.example) and
-[Runner `.env.example`](https://github.com/Hecate-Org/Hecate-Runner/blob/main/.env.example)
+[Runner `.env.example`](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/.env.example)
 are companion references for current integrations. Runner scheduling, BAS,
 publication and services are documented in its operating guides.
 
