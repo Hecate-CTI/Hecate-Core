@@ -12,21 +12,10 @@ from typing import Any, Dict, Set, Tuple, cast
 
 from hecate_agent.core.http_pool import pooled_get
 from hecate_agent.enrichment.cache import BoundedLRUCache
+from hecate_agent.enrichment._compat import _setting, refang
 
 
 logger = logging.getLogger(__name__)
-
-
-def _setting(name: str, default: str = "") -> str:
-    from hecate_agent.orchestrator import enrichment
-
-    return enrichment._setting(name, default)
-
-
-def refang(value: str) -> str:
-    from hecate_agent.orchestrator import enrichment
-
-    return enrichment.refang(value)
 
 
 _TOR_EXIT_CACHE: Dict[str, Any] = {"data": set(), "ts": 0.0}
