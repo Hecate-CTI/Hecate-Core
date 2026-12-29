@@ -95,6 +95,8 @@ def test_unsupported_fields_keep_the_source_and_reason(key):
         ("Alex moved either a volume or a ledger.", "moved", "a volume", "ambiguous_action_target"),
         ("Alex moved a volume and a ledger.", "moved", "a volume and a ledger", "ambiguous_target"),
         ("Alex moved a volume and froze a ledger.", "moved", "a ledger", "ambiguous_action_target"),
+        ("Alex moved a volume or a ledger.", "moved", "a volume", "ambiguous_action_target"),
+        ("Alex moved a volume, or froze a ledger.", "moved", "a volume", "ambiguous_action_target"),
         ("Alex moved a drawer.", "moved", "a drawer", "insufficient_target"),
         ("Alex indexed a volume.", "indexed", "a volume", "unsupported_operation"),
     ],
@@ -102,6 +104,15 @@ def test_unsupported_fields_keep_the_source_and_reason(key):
 def test_refuse_weak_or_mixed_claims(text, verb, target, reason):
     result = compose([event(text, verb, target)], inventory())
     assert not result["candidates"] and result["gaps"][0]["details"][0]["reason"] == reason
+
+
+def test_unrelated_clause_disjunction_does_not_block_clear_event():
+    text = "By probing or scanning hosts, Alex froze a ledger, enabling faster triage or review."
+    result = compose([event(text, "froze", "a ledger")], inventory())
+    assert len(result["candidates"]) == 1
+    assert result["candidates"][0]["terms"] == [
+        {"event.dataset": "archive.records", "archive.op": "freeze", "asset.class": "ledger"}
+    ]
 
 
 def test_ambiguous_dataset_cannot_be_chosen_by_order():

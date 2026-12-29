@@ -139,7 +139,26 @@ def _select(obs: Observation, inventory: Inventory) -> tuple[Selection | None, l
         return None, [{"reason": "non_specific_action"}]
     start = e["action_start"] - e["start"] + len(e["action"])
     end = e["object_start"] - e["start"]
-    if e["evidence"][start:end].strip() or re.search(r"\b(?:or|either|unless|except)\b", e["evidence"], re.I):
+    obj_end = end + len(e["object"])
+    clause_left = (
+        max(
+            e["evidence"].rfind(",", 0, e["action_start"] - e["start"]),
+            e["evidence"].rfind(";", 0, e["action_start"] - e["start"]),
+        )
+        + 1
+    )
+    next_comma = e["evidence"].find(",", obj_end)
+    next_semi = e["evidence"].find(";", obj_end)
+    clause_bounds = [pos for pos in (next_comma, next_semi) if pos != -1]
+    clause_right = min(clause_bounds) if clause_bounds else len(e["evidence"])
+    clause = e["evidence"][clause_left:clause_right]
+    trailing_disjunct = bool(re.match(r"^\s*[,;]\s*or\b", e["evidence"][obj_end:], re.I))
+    if (
+        e["evidence"][start:end].strip()
+        or re.search(r"\b(?:either|unless|except)\b", e["evidence"], re.I)
+        or re.search(r"\bor\b", clause, re.I)
+        or trailing_disjunct
+    ):
         return None, [{"reason": "ambiguous_action_target"}]
     candidates = []
     failures: list[dict[str, Any]] = []
