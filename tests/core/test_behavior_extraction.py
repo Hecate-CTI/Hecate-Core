@@ -158,3 +158,40 @@ def test_direct_pair_is_verified_without_model_and_respects_heading():
     provider.complete.assert_not_called()
     assert [(e["subject"], e["object"]) for e in result["events"]] == [("comet.exe", "orbit.exe")]
     assert result["gaps"][-1]["reason"] == "advice"
+
+
+def test_rejects_product_names_as_platform_and_generic_or_passive_verbs():
+    # Product name in passage must not be accepted as a platform enum.
+    sharepoint_text = "During SharePoint exploitation, actors exfiltrated files."
+    result, _ = run(
+        sharepoint_text,
+        [{"id": 1, "subject": "actors", "action": "exfiltrated", "object": "files", "platform": "SharePoint", "family": "network"}],
+    )
+    assert len(result["events"]) == 1
+    assert result["events"][0]["platform"] is None
+    assert result["issues"][0]["reason"] == "unsupported_platform_removed"
+
+    # Generic / stative verbs rejected.
+    generic, _ = run(
+        "ActorX uses a custom algorithm for encryption.",
+        [{"id": 1, "subject": "ActorX", "action": "uses", "object": "a custom algorithm for encryption", "platform": "", "family": "network"}],
+    )
+    assert generic["events"] == [] and generic["issues"][0]["reason"] == "non_specific_action"
+
+    # Passive voice verb rejected, while active verb with passive relative clause stays valid.
+    passive, _ = run(
+        "SampleX has been downloaded as lsass.exe.",
+        [{"id": 1, "subject": "SampleX", "action": "downloaded", "object": "as lsass.exe", "platform": "", "family": "file"}],
+    )
+    assert passive["events"] == [] and passive["issues"][0]["reason"] == "passive_voice"
+
+    mixed, _ = run(
+        "LoaderA decrypts PayloadB, which was stored in encrypted blobs.",
+        [{"id": 1, "subject": "LoaderA", "action": "decrypts", "object": "PayloadB", "platform": "", "family": "other"}],
+    )
+    assert not mixed["incomplete"] and [e["action"] for e in mixed["events"]] == ["decrypts"]
+
+    # Capability phrasing blocked pre-model.
+    cap, provider = run("ToolZ has a module for loading PowerShell scripts.", [])
+    provider.complete.assert_not_called()
+    assert cap["gaps"][0]["reason"] == "capability" and cap["events"] == []
