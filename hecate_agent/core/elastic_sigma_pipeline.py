@@ -99,11 +99,28 @@ def windows_event_pipeline() -> ProcessingPipeline:
     )
 
 
+def _strip_caseless_suffix(mapping: dict[str, Any]) -> dict[str, Any]:
+    """Use plain ECS keyword fields instead of Elastic Defend-only .caseless subfields."""
+    cleaned: dict[str, Any] = {}
+    for key, value in mapping.items():
+        if isinstance(value, str):
+            cleaned[key] = value.removesuffix(".caseless")
+        elif isinstance(value, list):
+            cleaned[key] = [v.removesuffix(".caseless") if isinstance(v, str) else v for v in value]
+        else:
+            cleaned[key] = value
+    return cleaned
+
+
 def windows_pipeline() -> ProcessingPipeline:
     pipeline = ecs_windows()
     for item in pipeline.items:
         if item.identifier == "values_to_str" and isinstance(item.transformation, ConvertTypeTransformation):
             item.transformation = _EcsStringValues(target_type="str")
+        elif isinstance(item.transformation, FieldMappingTransformation) and any(
+            ".caseless" in str(v) for v in item.transformation.mapping.values()
+        ):
+            item.transformation = FieldMappingTransformation(_strip_caseless_suffix(item.transformation.mapping))
     hash_items = [
         ProcessingItem(
             transformation=_WindowsHashes(prefix),

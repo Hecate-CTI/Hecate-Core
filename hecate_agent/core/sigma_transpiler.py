@@ -75,6 +75,97 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+def _ends_with_unescaped_dollar(pattern: str) -> bool:
+    if not pattern.endswith("$"):
+        return False
+    prefix = pattern[:-1]
+    return (len(prefix) - len(prefix.rstrip("\\"))) % 2 == 0
+
+
+def _split_top_level_alt(pattern: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    in_class = False
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+        elif ch == "[":
+            in_class = True
+            if i + 1 < len(pattern) and pattern[i + 1] == "^":
+                i += 1
+            if i + 1 < len(pattern) and pattern[i + 1] == "]":
+                i += 1
+        elif ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == "|" and depth == 0:
+            parts.append(pattern[start:i])
+            start = i + 1
+        i += 1
+    parts.append(pattern[start:])
+    return parts
+
+
+def _rewrite_trailing_alt_dollar(branch: str) -> str | None:
+    """Convert trailing unescaped (a|b|$) into ((a|b).*)? for Lucene full-string regex."""
+    if not branch.endswith("|$)"):
+        return None
+    # Walk backwards to find the matching '(' of this trailing group.
+    # Refuse if there are nested parens or escaped '$' / '(' before it.
+    depth = 0
+    open_idx = -1
+    i = len(branch) - 1
+    while i >= 0:
+        # Count preceding backslashes to skip escaped delimiters.
+        bs = 0
+        j = i - 1
+        while j >= 0 and branch[j] == "\\":
+            bs += 1
+            j -= 1
+        if bs % 2 == 0:
+            if branch[i] == ")":
+                depth += 1
+            elif branch[i] == "(":
+                depth -= 1
+                if depth == 0:
+                    open_idx = i
+                    break
+        i -= 1
+    if open_idx < 0:
+        return None
+    inner = branch[open_idx + 1 : -1]
+    if any(ch in inner for ch in "()"):
+        return None
+    alts = [part for part in _split_top_level_alt(inner) if part != "$"]
+    if not alts or len(alts) == len(_split_top_level_alt(inner)):
+        return None
+    return branch[:open_idx] + f"(({'|'.join(alts)}).*)?"
+
+
+def _sigma_re_to_fullmatch(raw: str) -> str:
+    """Convert Sigma substring regex semantics to Lucene full-string regex syntax."""
+    rewritten: list[str] = []
+    for branch in _split_top_level_alt(raw):
+        has_start = branch.startswith("^")
+        body = branch[1:] if has_start else branch
+        if _ends_with_unescaped_dollar(body):
+            body = body[:-1]
+        elif (alt_tail := _rewrite_trailing_alt_dollar(body)) is not None:
+            body = alt_tail
+        else:
+            body = body + ".*"
+        rewritten.append(body if has_start else ".*" + body)
+    return "|".join(rewritten)
+
 _BACKEND_CACHE: Dict[str, Any] = {}
 _CACHE_LOCK = threading.Lock()
 # Only immutable query text is shared. Validation results and public result
@@ -758,7 +849,7 @@ class SigmaTranspiler:
                     # Hash-only process/library rules are OS-neutral; forcing
                     # Windows emits Sysmon winlog.event_data.Hashes and Win-only CQL.
                     pass
-                elif category in endpoint_cats or windows_values:
+                elif category in endpoint_cats or (windows_values and category not in {"webserver", "proxy"}):
                     logsource["product"] = "windows"
                     parsed["logsource"] = logsource
 
@@ -862,13 +953,7 @@ class SigmaTranspiler:
         with _QUERY_CACHE_LOCK:
             query = _QUERY_CACHE.get(key) if cacheable else None
         if query is None:
-            doc = yaml.safe_load(rule_yaml) if target == self.TARGET_ELASTIC and "x_hecate_profile" in rule_yaml else None
-            if isinstance(doc, dict) and "x_hecate_profile" in doc:
-                from hecate_agent.agents.llm.sigma.enterprise import profile_eql
-
-                query = profile_eql(doc)
-            else:
-                query = self._transpile_single_target(self.normalize_rule_for_backend(rule_yaml, target), target)
+            query = self._transpile_single_target(self.normalize_rule_for_backend(rule_yaml, target), target)
         validation = self.validator.validate(target, query)
         if "x_hecate_file_activity" in rule_yaml and target not in {self.TARGET_ELASTIC, self.TARGET_MDE}:
             doc = yaml.safe_load(rule_yaml)
@@ -1311,18 +1396,17 @@ class SigmaTranspiler:
                 re_escape = ('"',)
 
                 def convert_value_re(self, value: Any, state: Any) -> str:
-                    # Lucene matches the entire field. PCRE outer anchors would
-                    # otherwise be interpreted as literal characters in EQL.
-                    pattern = cast(str, super().convert_value_re(value, state))
-                    raw = str(value.regexp)
+                    # Lucene matches the entire field, whereas Sigma regexes
+                    # match substrings unless anchored. Rewrite anchors on the
+                    # raw Sigma regex before backend escaping so backslashes
+                    # and quotes remain escaped accurately for EQL.
+                    from sigma.types import SigmaRegularExpression
+
+                    raw = _sigma_re_to_fullmatch(str(value.regexp))
+                    pattern = cast(str, super().convert_value_re(SigmaRegularExpression(raw), state))
                     # EQL parses the string before Lucene parses the pattern.
                     # Keep literal quotes escaped at both layers.
-                    pattern = pattern.replace(r'\"', r'\\\"')
-                    if raw.startswith("^") and raw.endswith("$"):
-                        prefix = raw[:-1]
-                        if (len(prefix) - len(prefix.rstrip("\\"))) % 2 == 0:
-                            return pattern.removeprefix("^").removesuffix("$")
-                    return pattern
+                    return pattern.replace(r'\"', r'\\\"')
 
                 def convert_condition_field_eq_val_num(self, cond: Any, state: Any) -> str:
                     return f"{self.escape_and_quote_field(cond.field)}=={cond.value}"
@@ -1453,9 +1537,16 @@ class SigmaTranspiler:
                 guard = (
                     'event.type in ("creation", "change")' if source.category == "file_event" else "dns.question.name != null"
                 )
+                if source.product == "windows" and not any("host.os.type" in q for q in queries):
+                    guard = f'{guard} and host.os.type:"windows"'
                 queries = [scope_eql(q, guard) for q in queries]
-            elif winlog or (source and source.product == "windows" and source.category == "process_creation"):
-                queries = [scope_eql(q, 'host.os.type:"windows"') for q in queries]
+            elif winlog or (source and source.product == "windows"):
+                guard = (
+                    'event.type=="start" and host.os.type:"windows"'
+                    if source and source.product == "windows" and source.category == "process_creation"
+                    else 'host.os.type:"windows"'
+                )
+                queries = [scope_eql(q, guard) for q in queries]
             if not queries:
                 raise ValueError("No query returned from Elastic EQL backend")
             return "\n\n".join(queries)
