@@ -33,6 +33,7 @@ class SourceExtractionSession:
         max_tokens: int = 256000,
         cache_path: Optional[Path] = None,
         cache_ttl_sec: int = 86400,
+        provider: Any = None,
     ) -> None:
         if max_calls < 1 or max_tokens < 1 or cache_ttl_sec < 0:
             raise ValueError("Source budgets must be positive and cache TTL nonnegative")
@@ -44,7 +45,7 @@ class SourceExtractionSession:
         self.tokens_used = 0
         self.exhausted = False
         self.attempts: List[Dict[str, Any]] = []
-        self._provider: Any = None
+        self._provider: Any = provider
         self._source = ""
 
     def bind_source(self, url: str, text: str) -> None:
@@ -134,6 +135,8 @@ class SourceExtractionSession:
                 attr: getattr(backend, attr, None)
                 for attr in ("provider_name", "model", "model_id", "base_url", "region", "num_ctx", "think")
             }
+            if (schema := getattr(backend, "response_schema", None)) is not None:
+                identity["response_schema"] = schema
             key = self._hash([EXTRACTOR_VERSION, self._source, identity, messages, 3000, 0.0])
             cached = self._cache_read(key)
             if cached is not None and validate(cached):
