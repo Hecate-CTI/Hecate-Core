@@ -71,7 +71,6 @@ def test_d3_publish_check_blocks_a_rule_that_does_not_convert():
     assert any(finding.severity == "block" for finding in _check_rule("rule.yml", rule))
 
 
-@defect("D4", "the query validator accepts text that is not a query")
 def test_d4_the_validator_rejects_nonsense():
     nonsense = {
         "sentinel_kql": "hello world",

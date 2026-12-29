@@ -39,6 +39,16 @@ class QueryValidationResult:
     is_valid: bool
     sanity_score: float
     issues: List[ValidationIssue] = field(default_factory=list)
+    #: The parser that accepted or refused the query. Empty means that no parser
+    #: checked it: ``is_valid`` then says only that no simple check failed.
+    parser: str = ""
+
+    @property
+    def verification(self) -> str:
+        """``parsed``, ``failed`` or ``unverified``. Only a real parser verifies a query."""
+        if not self.is_valid:
+            return "failed"
+        return "parsed" if self.parser else "unverified"
 
     @property
     def has_warnings(self) -> bool:
@@ -51,9 +61,48 @@ class QueryValidationResult:
     def summary(self) -> str:
         if self.is_valid:
             warn_txt = f" with {len(self.issues)} warning(s)" if self.issues else ""
-            return f"VALID (score: {self.sanity_score:.2f}{warn_txt})"
+            label = f"PARSED by {self.parser}" if self.parser else "UNVERIFIED, no simple check failed"
+            return f"{label} (score: {self.sanity_score:.2f}{warn_txt})"
         errs = "; ".join(self.error_messages)
         return f"INVALID (score: {self.sanity_score:.2f}): {errs}"
+
+
+_LITERALS_RE = re.compile(r'@"[^"]*"|@\'[^\']*\'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+_REGEX_LITERAL_RE = re.compile(r"/(?:\\.|[^/\\\n])+/i?")
+_DANGLING_RE = re.compile(
+    r"\b(?:and|or|not)\s+(?:and|or)\b|(?:\(|\bwhere)\s*(?:and|or)\b|\b(?:and|or|not)\s*(?:\)|\||$)", re.IGNORECASE
+)
+_KQL_SOURCE_RE = re.compile(r"(?:let|union|search|find|print|datatable|externaldata)\b|\w+(?:\s*\(.*\))?\s*(?:\||;|$)|\(")
+
+
+def _dangling_operator(query: str) -> List[ValidationIssue]:
+    """An AND, OR or NOT with nothing to join, outside quoted text."""
+    match = _DANGLING_RE.search(_REGEX_LITERAL_RE.sub('""', _LITERALS_RE.sub('""', query)).strip())
+    if not match:
+        return []
+    return [ValidationIssue("error", "DANGLING_OPERATOR", f"Operator without an operand near '{' '.join(match.group().split())}'")]
+
+
+def _parse_eql(query: str) -> Tuple[str, Optional[str]]:
+    """``(parser, error)`` from the optional eql package; an empty parser means unverified.
+
+    eql 1.0.1 refuses ``with runs=`` even where Elastic accepts it, so its answer
+    about such a query is not used either way.
+    """
+    if re.search(r"\bwith\s+runs\s*=", _LITERALS_RE.sub('""', query), re.IGNORECASE):
+        return "", None
+    try:
+        import eql  # type: ignore[import-not-found, import-untyped, unused-ignore]
+        from eql.parser import elasticsearch_syntax  # type: ignore[import-not-found, import-untyped, unused-ignore]
+    except ImportError:
+        return "", None
+    name = f"eql {eql.__version__}"
+    try:
+        with elasticsearch_syntax:
+            eql.parse_query(query)
+    except eql.EqlError as exc:
+        return name, " ".join(str(exc).split())[:240]
+    return name, None
 
 
 def _split_unquoted_pipe(query: str) -> List[str]:
@@ -202,6 +251,15 @@ class QueryValidator:
             issues.extend(self._validate_spl(query))
         elif dialect == "eql":
             issues.extend(self._validate_eql(query))
+        if dialect in {"kql", "leql", "s1ql", "eql"}:
+            issues.extend(_dangling_operator(query))
+
+        # 3. A real parser, where there is one
+        parser = ""
+        if dialect == "eql" and not any(i.severity == "error" for i in issues):
+            parser, problem = _parse_eql(query)
+            if problem:
+                issues.append(ValidationIssue("error", "EQL_PARSE_ERROR", f"{parser} cannot parse the query: {problem}"))
 
         # Calculate score and validity
         error_count = sum(1 for i in issues if i.severity == "error")
@@ -217,6 +275,7 @@ class QueryValidator:
             is_valid=is_valid,
             sanity_score=round(score, 2),
             issues=issues,
+            parser=parser,
         )
 
     def _validate_general_hygiene(self, query: str) -> List[ValidationIssue]:
@@ -402,6 +461,10 @@ class QueryValidator:
         if not lines:
             return issues
 
+        source = next((line for line in lines if not line.startswith("//")), "")
+        if not _KQL_SOURCE_RE.match(source):
+            issues.append(ValidationIssue("error", "KQL_NO_TABLE", f"KQL query does not start with a table: '{source[:60]}'"))
+
         # Check pipe operators
         for line in lines:
             if line.startswith("|"):
@@ -481,6 +544,10 @@ class QueryValidator:
                     message="LEQL prefers uppercase boolean operators (AND, OR)",
                 )
             )
+
+        unknown = re.search(r"~~|===|<>|&&|\|\|", _REGEX_LITERAL_RE.sub('""', _LITERALS_RE.sub('""', stripped)))
+        if unknown:
+            issues.append(ValidationIssue("error", "LEQL_UNKNOWN_OPERATOR", f"LEQL has no operator '{unknown.group()}'"))
 
         return issues
 

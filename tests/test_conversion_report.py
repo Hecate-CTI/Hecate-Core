@@ -37,10 +37,16 @@ def test_every_target_gets_a_row_with_its_error_or_raw_fields(report, tmp_path, 
 
 
 def test_only_a_real_parser_can_call_a_query_parsed(report):
-    assert report.parse_query("splunk_spl", 'Image="x"') == ("unverified", None)
+    rule = """title: T
+logsource: {category: process_creation, product: windows}
+detection:
+  s: {Image|endswith: /cmd.exe}
+  condition: s
+"""
+    rows = {row["target"]: row["parsed"] for row in report.report_rule("rule", rule, report.SigmaTranspiler())}
+    assert rows["splunk_spl"] == "unverified"
     pytest.importorskip("eql")
-    assert report.parse_query("elastic_eql", 'process where process.name : "cmd.exe"')[0] == "ok"
-    assert report.parse_query("elastic_eql", 'process where and or (Image == "x")')[0] == "failed"
+    assert rows["elastic_eql"] == "ok"
 
 
 def test_field_names_inside_values_are_not_unmapped_fields(report):

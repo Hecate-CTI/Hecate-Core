@@ -754,6 +754,13 @@ class TranspiledQuery:
         else:
             self.status = "ok" if self.success else "error"
 
+    @property
+    def verification(self) -> str:
+        """``parsed`` when a real parser accepted the query, else ``failed`` or ``unverified``."""
+        if not self.success:
+            return "failed"
+        return self.validation.verification if self.validation else "unverified"
+
 
 #: A rule must convert for one of these to be kept, and for all of them to be published.
 REQUIRED_TARGETS = ("elastic_eql",)
@@ -764,6 +771,7 @@ def conversion_summary(results: Dict[str, TranspiledQuery]) -> Dict[str, Dict[st
     return {
         target: {
             "status": result.status,
+            "verification": result.verification,
             "unmapped_fields": list(result.unmapped_fields),
             "error": " ".join((result.error_message or "").split())[:300],
         }
@@ -1408,7 +1416,7 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_ELASTIC:
-            from sigma.types import SigmaRegularExpressionFlag
+            from sigma.types import SigmaNumber, SigmaRegularExpressionFlag
 
             from hecate_agent.core.elastic_sigma_pipeline import (
                 audit_datasets, audit_pipeline, uses_windows_event_data, windows_event_pipeline, windows_pipeline,
@@ -1495,6 +1503,8 @@ class SigmaTranspiler:
                         "process.pid", "process.parent.pid", "http.response.status_code",
                     }:
                         return False
+                    if any(isinstance(getattr(arg, "value", None), SigmaNumber) for arg in cond.args):
+                        return False  # `like~` takes strings only, whatever the field
                     return cast(bool, super().decide_convert_condition_as_in_expression(cond, state))
 
             winlog = bool(col.rules) and all(uses_windows_event_data(rule) for rule in col.rules)

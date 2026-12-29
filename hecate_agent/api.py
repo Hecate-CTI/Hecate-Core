@@ -591,6 +591,7 @@ def validate_transpiled_query(
         "dialect": res.dialect,
         "query": res.query,
         "is_valid": res.is_valid,
+        "verification": res.verification,
         "sanity_score": res.sanity_score,
         "summary": res.summary(),
         "error_messages": res.error_messages,

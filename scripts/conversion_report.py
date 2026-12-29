@@ -20,13 +20,15 @@ import re
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional
 
 import yaml
 
 from hecate_agent.agents.llm.sigma.logsources import _LOGSOURCE_FIELDS
+from hecate_agent.core.query_validator import QueryValidator
 from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 
+VALIDATOR = QueryValidator()
 TARGETS = list(SigmaTranspiler.SUPPORTED_TARGETS)
 _SYSMON = {"process_creation", "network_connection", "dns_query", "file_event", "registry_event", "image_load"}
 #: How each target's queries scope to one OS. Targets that never do are absent.
@@ -78,23 +80,6 @@ def unmapped_fields(query: str, fields: Iterable[str], target: str, category: st
     ]
 
 
-def parse_query(target: str, query: str) -> Tuple[str, Optional[str]]:
-    """``(ok | failed | unverified, detail)`` from a real parser."""
-    if target != "elastic_eql":
-        return "unverified", None
-    try:
-        import eql
-        from eql.parser import elasticsearch_syntax
-    except ImportError:
-        return "unverified", "eql package not installed"
-    try:
-        with elasticsearch_syntax:
-            eql.parse_query(query)
-    except eql.EqlError as exc:
-        return "failed", " ".join(str(exc).split())[:240]
-    return "ok", None
-
-
 def report_rule(name: str, raw: str, transpiler: SigmaTranspiler) -> List[Dict[str, Any]]:
     """One row per target for one rule."""
     document = yaml.safe_load(raw)
@@ -106,7 +91,9 @@ def report_rule(name: str, raw: str, transpiler: SigmaTranspiler) -> List[Dict[s
     rows = []
     for target, result in transpiler.transpile(raw, targets=TARGETS).items():
         query = result.query or ""
-        parsed, detail = parse_query(target, query) if query else ("not_converted", None)
+        check = VALIDATOR.validate(target, query) if query else None
+        parsed = {"parsed": "ok"}.get(check.verification, check.verification) if check else "not_converted"
+        detail = "; ".join(check.error_messages) or None if check else None
         scope = _OS_SCOPE.get(target)
         match = scope.search(query) if scope else None
         found = match.group(1).lower() if match else None
