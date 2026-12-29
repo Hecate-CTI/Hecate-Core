@@ -192,7 +192,7 @@ _OBSERVED_RE = re.compile(
 #: comparisons ("UAT-8302 ... sideloading ... no lure match"). It describes
 #: someone else's tradecraft, so it neither supports nor rules out a mapping.
 _CONTEXT_RE = re.compile(
-    r"\b(unc|uat|apt|ta|fin|dev)-?\d{2,5}\b|\bearth [a-z]+\b|\bno (ioc|lure|infrastructure|windows)\b[^.]{0,30}\bmatch\b"
+    r"\b(unc|uat|apt|ta(?!00\d{2}\b)|fin|dev)-?\d{2,5}\b|\bearth [a-z]+\b|\bno (ioc|lure|infrastructure|windows)\b[^.]{0,30}\bmatch\b"
     r"|\bdifferent malware\b|\bpublished (chains|access|reporting)\b|\b(an|the) unrelated\b"
     # A description of what a legitimate subsystem does, not of this intrusion:
     # "BTM ... is used to track anything that installs itself to run

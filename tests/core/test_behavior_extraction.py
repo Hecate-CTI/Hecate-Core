@@ -333,3 +333,33 @@ def test_campaign_opener_sets_primary_actor_without_weakening_comparisons():
 
     multi = "Operation Y was a campaign conducted by APT28 and APT29. During Operation Y, APT28 exfiltrated records."
     assert [reason for _, reason in report_passages(multi)] == ["context", "context"]
+
+
+def test_headings_preserve_tactic_sections_and_exclude_mitigations_and_boilerplate():
+    from hecate_agent.core.behavior_extraction import report_passages
+
+    doc = (
+        "### Initial Access\n"
+        "Actors exploited the following known vulnerabilities across edge device products:\n"
+        "### Execution, Persistence, Stealth, and Defense Impairment\n"
+        "Actors disabled security software.\n"
+        "### Privilege Escalation\n"
+        "Actors bypassed UAC controls.\n"
+        "## Mitigations\n"
+        "Organizations should patch firewalls.\n"
+        "## Indicators of Compromise\n"
+        "WIN-EXAMPLE123\n"
+    )
+    reasons = [(p.text[:35], reason) for p, reason in report_passages(doc)]
+    assert reasons == [
+        ("### Initial Access", "context"),
+        ("Actors exploited the following know", ""),
+        ("### Execution, Persistence, Stealth", "context"),
+        ("Actors disabled security software.", ""),
+        ("### Privilege Escalation", "context"),
+        ("Actors bypassed UAC controls.", ""),
+        ("## Mitigations", "advice"),
+        ("Organizations should patch firewall", "advice"),
+        ("## Indicators of Compromise", "context"),
+        ("WIN-EXAMPLE123", "context"),
+    ]

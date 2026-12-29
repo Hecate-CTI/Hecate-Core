@@ -90,6 +90,8 @@ def test_analyst_instruction_does_not_become_observed_run_key_persistence() -> N
 def test_another_actors_tradecraft_is_context_not_evidence() -> None:
     text = "UAT-8302 used Windows SNOWLIGHT, government intrusions, sideloading and different malware; no lure match."
     assert map_behaviours([("primary source", text)]) == []
+    assert sentence_status("Actors used PsExec for lateral movement [ TA0008 ].") == "observed"
+    assert sentence_status("TA505 used PsExec for lateral movement.") == "context"
 
 
 def test_a_bare_fileless_label_does_not_establish_reflective_loading() -> None:
