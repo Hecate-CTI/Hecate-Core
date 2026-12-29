@@ -109,6 +109,14 @@ def test_invalid_response_is_not_a_clean_negative(reply):
     assert result["incomplete"] and result["gaps"][0]["reason"] == "invalid_response"
 
 
+def test_accepts_single_json_code_fence_from_chat_models():
+    fenced = f"```json\n{json.dumps({'events': [EVENT]})}\n```"
+    result, _ = run(TEXT, [], raw=fenced)
+    assert not result["incomplete"] and len(result["events"]) == 1
+    trailing, _ = run(TEXT, [], raw=f"{fenced}\nExtra commentary.")
+    assert trailing["incomplete"] and not trailing["events"]
+
+
 def test_budget_and_batch_boundaries():
     result, provider = run("\n".join([TEXT] * 11), [EVENT], max_calls=1)
     assert result["incomplete"] and provider.complete.call_count == 1
