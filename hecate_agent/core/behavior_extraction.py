@@ -78,7 +78,18 @@ _PLATFORMS = frozenset(
 _NON_SPECIFIC_ACTIONS = frozenset({"has", "have", "had", "is", "are", "was", "were", "use", "uses", "used"})
 _NON_BLOCKING_ISSUES = frozenset({"unsupported_platform_removed"})
 _PASSIVE_PREFIX_RE = re.compile(r"\b(?:(?:has|have|had)\s+been|was|were|is|are|been)(?:\s+\w+ly)?\s+$", re.I)
-_SPLIT = re.compile(r"(?<=[.!?])\s+|[\r\n]+")
+_MONTH_MAY_RE = re.compile(
+    r"\b(?:in|of|since|from|between|until|through|during|early|mid[- ]?|late|as early as)\s+May\b"
+    r"|\bMay\s+(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b"
+    r"|\bMay\s+(?:19|20)\d{2}\b"
+)
+_COORD_PURPOSE_RE = re.compile(
+    r"\b(?:us(?:e|es|ed|ing)|reli(?:es|ed)|design(?:ed)?|configur(?:e|es|ed)|tr(?:y|ies|ied))\b[^;.]*\bto\s+[a-z]+\b[^;.]*\b(?:and|or)\s+$",
+    re.I,
+)
+_SPLIT = re.compile(
+    r"(?<=[!?])\s+|(?<=\.)(?<!\bU\.S\.)(?<!\bU\.K\.)(?<!\be\.g\.)(?<!\bE\.g\.)(?<!\bi\.e\.)(?<!\bI\.e\.)(?<!\bvs\.)\s+|[\r\n]+"
+)
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```\s*$", re.I)
 _KEYS = {"id", "subject", "action", "object", "platform", "family"}
 
@@ -143,7 +154,8 @@ def _hold(text: str) -> str:
     if text.endswith("?") or re.match(r"^(?:https?://|tags:|references:|source:|```|#)", text, re.I) or len(text.split()) < 3:
         return "context"
     for reason, pattern in _HOLD:
-        if re.search(pattern, text, re.I):
+        sample = _MONTH_MAY_RE.sub("MONTH", text) if reason == "uncertain" else text
+        if re.search(pattern, sample, re.I):
             return reason
     # Standalone reports may name an actor directly without an attribution header.
     lead = re.match(r"^(?:Additionally, )?((?:apt|unc|ta|uat|fin|dev)-?\d{2,5})\b", text, re.I)
@@ -220,7 +232,10 @@ def _verify(item: Any, group: dict[int, Passage]) -> tuple[dict[str, Any] | None
         r"[;]|\b(?:but|whereas|while|instead)\b", p.text[subject.end() if subject else verb.start() : obj.start()], re.I
     ):
         return None, "ambiguous_clause"
-    purpose = bool(re.search(r"\bto\s+$", p.text[: verb.start()], re.I))
+    prefix = p.text[: verb.start()]
+    purpose = bool(
+        re.search(r"\bto\s+$", prefix, re.I) or (not verb_lower.endswith("ed") and _COORD_PURPOSE_RE.search(prefix))
+    )
     if re.search(r"\b(?:allows?|allowing|enabl\w+|supports?)\b", p.text[: verb.start()], re.I):
         return None, "capability_clause"
     event = {
