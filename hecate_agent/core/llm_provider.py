@@ -827,6 +827,7 @@ class OllamaProvider(LLMProvider):
             Ollama log before this was set, on research and artifact-extraction
             prompts. Override via ``HECATE_OLLAMA_NUM_CTX`` or the ``num_ctx``
             config key.
+        response_schema: Optional JSON schema for constrained local decoding.
         think: Whether a reasoning model thinks before it answers. ``None``
             leaves the model's own default and sends nothing, which is what a
             model without the feature needs: Ollama rejects the option for one.
@@ -843,11 +844,13 @@ class OllamaProvider(LLMProvider):
         timeout_sec: int = 180,
         num_ctx: Optional[int] = None,
         think: Optional[bool] = None,
+        response_schema: Optional[Dict[str, Any]] = None,
     ):
         self.model = model
         self.timeout_sec = timeout_sec
         self.num_ctx = num_ctx
         self.think = think
+        self.response_schema = response_schema
         self.base_url = base_url.rstrip("/")
 
     @property
@@ -882,6 +885,7 @@ class OllamaProvider(LLMProvider):
             "model": self.model,
             "messages": messages,
             "stream": False,
+            **({"format": self.response_schema} if self.response_schema is not None else {}),
             "options": {
                 "num_predict": max_tokens,
                 "temperature": temperature,

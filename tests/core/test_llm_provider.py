@@ -244,6 +244,11 @@ class TestOllamaProvider:
             provider.complete(messages=[{"role": "user", "content": "test"}])
         return json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
 
+    def test_ollama_schema_is_opt_in(self):
+        schema = {"type": "object"}
+        assert "format" not in self._sent_body(OllamaProvider(model="local"))
+        assert self._sent_body(OllamaProvider(model="local", response_schema=schema))["format"] == schema
+
     def test_ollama_provider_sends_think_only_when_set(self):
         """qwen3.6 and gemma4 think by default and returned an empty answer; a model without thinking rejects the option."""
         assert "think" not in self._sent_body(OllamaProvider(model="llama3"))
