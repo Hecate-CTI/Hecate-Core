@@ -54,6 +54,7 @@ def test_a_failed_local_model_stops_the_job_and_never_falls_back(name: str, labe
 def test_search_fetch_and_enrichment_are_refused(label: str, tmp_path: Path) -> None:
     out = run("services", label, tmp_path)
     assert (out["search"], out["fetch"], out["enrich"]) == ("DataRuleError",) * 3
+    assert "not contacted" in out["evidence"]
     assert out["reached"] == []
 
 

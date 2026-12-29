@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from hecate_agent.core.data_rules import require_outside
+from hecate_agent.core.data_rules import DataRuleError, require_outside
 from hecate_agent.core.public_http import (
     DISALLOWED_EXTENSIONS,
     DISALLOWED_PATHS,
@@ -1327,11 +1327,13 @@ def extract_source_evidence(
     evidence = SourceEvidence(url=url)
     try:
         if page_text is None:
+            # Before the address check: that looks the host name up.
+            require_outside("the report's web page")
             assert_safe_fetch_url(url)
             text = fetch_page_text(url)
         else:
             text = page_text
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, ValueError, DataRuleError) as exc:
         evidence.error = f"fetch failed: {exc}"
         return evidence
     text = strip_page_furniture(strip_repeated_body(report_body_text(text)))

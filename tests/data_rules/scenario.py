@@ -132,6 +132,9 @@ def main(name: str, label: str) -> dict:
 
             out["search"] = attempt(lambda: TavilySearchClient(cache_enabled=False).search("client thing"))
             out["fetch"] = attempt(lambda: fetch_page_text("https://client.example/report"))
+            from hecate_agent.core.source_evidence import extract_source_evidence
+
+            out["evidence"] = extract_source_evidence("https://client.example/report").error
             out["enrich"] = attempt(lambda: generate_enrichment_summary("seen at 198.51.100.7 and evil.example"))
         elif name == "raw_http":
             out["raw"] = attempt(raw_http)

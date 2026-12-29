@@ -513,6 +513,7 @@ def guarded_model_call(complete: Callable[..., Any]) -> Callable[..., Any]:
             if label != PUBLIC and local and _permitted_call(where, _ollama_forwards, self.base_url, self.model):
                 raise LocalModelError("The local model is set to run in Ollama's cloud. Nothing was sent.")
         except LocalModelError as exc:
+            _log({"event": "model_refused", "label": current_label(), "model": None, "destination": None})
             if active is not None:
                 active.fail(str(exc))
             raise
