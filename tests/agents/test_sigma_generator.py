@@ -1502,18 +1502,12 @@ def test_cloud_control_plane_rules_generates_identity_and_cloud_audit():
     )
     rules = agent._cloud_control_plane_rules(input_data)
     assert len(rules) == 2
-    cats = {rule.logsource_category for rule, prob in rules if rule}
-    assert cats == {"identity_audit", "cloud_audit"}
-    assert all(prob is None for _, prob in rules)
+    # No Elastic field is known to hold the granted permission, so that rule
+    # could only match nothing. It is refused with the reason.
+    assert [prob for rule, prob in rules if rule is None and "permissions" in prob]
 
-    import yaml
-
-    id_rule = next(rule for rule, _ in rules if rule.logsource_category == "identity_audit")
-    id_doc = yaml.safe_load(id_rule.rule_yaml)
-    assert "Directory.ReadWrite.All" in id_doc["detection"]["selection"]["permissions|contains"]
-    assert id_doc["logsource"] == {"category": "identity_audit"}
-
-    cloud_rule = next(rule for rule, _ in rules if rule.logsource_category == "cloud_audit")
+    (cloud_rule,) = [rule for rule, _ in rules if rule]
+    assert cloud_rule.logsource_category == "cloud_audit"
     cloud_doc = yaml.safe_load(cloud_rule.rule_yaml)
     assert cloud_doc["detection"]["selection"]["eventSource"] == "sts.amazonaws.com"
     assert cloud_doc["logsource"] == {"category": "cloud_audit"}

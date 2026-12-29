@@ -478,15 +478,10 @@ level: medium
         assert mde.success is False
         assert "explicit deployed table and field mapping" in mde.error_message
         assert mde.query is None
-        r7 = results[SigmaTranspiler.TARGET_RAPID7]
-        assert r7.success is True
-        assert r"\/api\/v1\/admin" in r7.query
-        cs = results[SigmaTranspiler.TARGET_CROWDSTRIKE]
-        assert cs.success is True
-        assert "api" in cs.query and "admin" in cs.query
-        sp = results[SigmaTranspiler.TARGET_SPLUNK]
-        assert sp.success is True
-        assert "/api/v1/admin" in sp.query
+        # No mapping exists for these, and Sigma's own names would match nothing.
+        for target in (SigmaTranspiler.TARGET_RAPID7, SigmaTranspiler.TARGET_CROWDSTRIKE, SigmaTranspiler.TARGET_SPLUNK):
+            assert results[target].status == "unmapped_fields" and results[target].query is None
+            assert "cs-uri-stem" in results[target].unmapped_fields
         eq = results[SigmaTranspiler.TARGET_ELASTIC]
         assert eq.success is True
         assert "/api/v1/admin" in eq.query
@@ -564,7 +559,7 @@ detection:
         assert 'network.direction=="egress"' in res_linux[SigmaTranspiler.TARGET_ELASTIC].query
         # Rapid7 LEQL encodes direction as OUTBOUND/INBOUND string, not boolean
         assert res_linux[SigmaTranspiler.TARGET_RAPID7].success
-        assert 'direction="OUTBOUND"' in res_linux[SigmaTranspiler.TARGET_RAPID7].query
+        assert "direction=/^OUTBOUND$/i" in res_linux[SigmaTranspiler.TARGET_RAPID7].query
         assert "direction=true" not in res_linux[SigmaTranspiler.TARGET_RAPID7].query
         # SentinelOne S1QL does not have an Initiated field and must fail closed
         assert not res_linux[SigmaTranspiler.TARGET_SENTINELONE].success
@@ -594,8 +589,8 @@ detection:
         assert res_mac[SigmaTranspiler.TARGET_ELASTIC].query.startswith("network where ")
         assert "destination.ip" in res_mac[SigmaTranspiler.TARGET_ELASTIC].query
         assert not res_mac[SigmaTranspiler.TARGET_SENTINELONE].success
-        assert res_mac[SigmaTranspiler.TARGET_SPLUNK].success
-        assert "203.0.113.50" in res_mac[SigmaTranspiler.TARGET_SPLUNK].query
+        # Splunk's field names come from Sysmon, which macOS does not have.
+        assert res_mac[SigmaTranspiler.TARGET_SPLUNK].status == "unmapped_fields"
 
     def test_crowdstrike_parenthesizes_or_and_maps_non_windows_fields(self):
         proc_rule = """
@@ -685,7 +680,9 @@ detection:
       - ';id'
   condition: selection_vpn_stem and (selection_traversal or selection_query)
 """
-        res = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_SPLUNK])[SigmaTranspiler.TARGET_SPLUNK]
+        res = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_SPLUNK], ["cs-uri-stem", "cs-uri-query"])[
+            SigmaTranspiler.TARGET_SPLUNK
+        ]
         assert res.success, res.error_message
         assert '("cs-uri-stem" IN ("*/../*", "*/%2e%2e/*") OR "cs-uri-query" IN ("*../*", "*;id*"))' in res.query
 
@@ -704,7 +701,7 @@ detection:
     cs-method: POST
   condition: selection
 """
-        results = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_SPLUNK])
+        results = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_SPLUNK], ["cs-method"])
         written = list(write_transpiled_queries(rule_path, results, prune_stale=True))
         assert (tmp_path / "rule.spl") in written
         assert not stale_cql.exists()
@@ -812,27 +809,26 @@ def test_windows_complete_hashes_and_dns_answer_use_ecs_with_source_scope():
             "detection": {"s": selection, "condition": "s"},
         }
         result = SigmaTranspiler().transpile(yaml.safe_dump(rule), ["elastic_eql"])["elastic_eql"]
-        assert result.success, result.error_message
-        return result.query
+        return result.query or result.error_message
 
     sha = "a" * 64
     for category, prefix in [("process_creation", "process"), ("image_load", "file")]:
         eql = query(category, {"Hashes|contains": [f"SHA256={sha}", f"MD5={'b' * 32}"]})
         assert f'{prefix}.hash.sha256:"{sha}"' in eql and f"{prefix}.hash.md5" in eql
         assert 'host.os.type:"windows"' in eql and " or " in eql
-        assert "winlog.event_data.Hashes" in query(category, {"Hashes|contains": [f"SHA256={sha}", "IMPHASH=partial"]})
+        assert "no field mapping for Hashes" in query(category, {"Hashes|contains": [f"SHA256={sha}", "IMPHASH=partial"]})
     dns = query("dns_query", {"QueryName": "example.test", "QueryResults|contains": "192.0.2.5"})
     assert 'dns.answers.data:"*192.0.2.5*"' in dns and "dns.question.name" in dns
-    assert "winlog.event_data.QueryResults" in query("dns_query", {"QueryResults|contains": "type:  5 example.test;"})
+    assert "no field mapping for QueryResults" in query("dns_query", {"QueryResults|contains": "type:  5 example.test;"})
 
 
 @pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="pySigma not installed")
 def test_elastic_audit_fields_keep_dataset_scope_and_conjunctions():
     import yaml
 
-    def convert(source, selection):
+    def convert(source, selection, declared=()):
         rule = {"title": "Audit fixture", "logsource": source, "detection": {"s": selection, "condition": "s"}}
-        return SigmaTranspiler().transpile(yaml.safe_dump(rule), ["elastic_eql"])["elastic_eql"]
+        return SigmaTranspiler().transpile(yaml.safe_dump(rule), ["elastic_eql"], declared)["elastic_eql"]
 
     cloud = convert(
         {"category": "cloud_audit", "product": "aws"},
@@ -844,7 +840,9 @@ def test_elastic_audit_fields_keep_dataset_scope_and_conjunctions():
     identity = convert({"category": "identity_audit"}, {"eventName": "Consent to application"})
     assert identity.success and "azure.auditlogs" in identity.query and "aws.cloudtrail" not in identity.query
     assert 'event.action:"Consent to application"' in identity.query
-    native = convert({"category": "cloud_audit", "product": "custom"}, {"custom.operation": "Find"})
+    custom = ({"category": "cloud_audit", "product": "custom"}, {"custom.operation": "Find"})
+    assert convert(*custom).unmapped_fields == ["custom.operation"]
+    native = convert(*custom, ["custom.operation"])
     assert native.success and 'custom.operation:"Find"' in native.query and "event.dataset" not in native.query
 
 
@@ -863,12 +861,12 @@ logsource:
   category: webserver
 detection:
   selection:
-    cs-cookie|re: '{pattern}'
+    cs-user-agent|re: '{pattern}'
   condition: selection
 """
-    out = SigmaTranspiler().transpile(rule, ["elastic_eql", "splunk_spl"])
+    out = SigmaTranspiler().transpile(rule, ["elastic_eql", "splunk_spl"], ["cs-user-agent"])
     assert out["elastic_eql"].success
-    assert out["elastic_eql"].query == f'web where http.request.headers.cookie regex "{expected}"'
+    assert out["elastic_eql"].query == f'web where user_agent.original regex "{expected}"'
     if pattern.startswith("^"):
         assert pattern in (out["splunk_spl"].query or "")
 
@@ -880,10 +878,10 @@ logsource:
   category: webserver
 detection:
   selection:
-    cs-cookie|re: '^SESSID=[^;]*[.][.][/].*$'
+    cs-user-agent|re: '^SESSID=[^;]*[.][.][/].*$'
   condition: selection
 """
-    out = SigmaTranspiler().transpile(rule, ["elastic_eql", "crowdstrike_cql"])
+    out = SigmaTranspiler().transpile(rule, ["elastic_eql", "crowdstrike_cql"], ["cs-user-agent"])
     assert out["crowdstrike_cql"].success
     assert r"[\/]" in (out["crowdstrike_cql"].query or "")
     assert 'regex "SESSID=[^;]*[.][.][/].*"' in (out["elastic_eql"].query or "")
@@ -914,10 +912,10 @@ logsource:
   category: webserver
 detection:
   selection:
-    cs-cookie|re: '^a\/b$'
+    cs-user-agent|re: '^a\/b$'
   condition: selection
 """
-    out = SigmaTranspiler().transpile(rule, ["crowdstrike_cql"])
+    out = SigmaTranspiler().transpile(rule, ["crowdstrike_cql"], ["cs-user-agent"])
     assert r"/^a\/b$/" in (out["crowdstrike_cql"].query or "")
 
 
@@ -1017,7 +1015,10 @@ detection:
     assert 'HecateProcessPath endswith "/bin/sh"' in kql
     assert 'HecateParentPath endswith "/daemon"' in kql
     cql = results["crowdstrike_cql"].query or ""
-    assert "(ParentBaseFileName=/^daemon$/i or (ParentBaseFileName=/^python/i ParentCommandLine=" in cql
+    assert cql == "" and results["crowdstrike_cql"].unmapped_fields == ["ParentCommandLine"]
+    raw = raw.replace("ParentCommandLine", "CommandLine")
+    cql = SigmaTranspiler().transpile(raw, ["crowdstrike_cql"])["crowdstrike_cql"].query or ""
+    assert "(ParentBaseFileName=/^daemon$/i or (ParentBaseFileName=/^python/i CommandLine=" in cql
     assert r"ImageFileName=/\/bin\/sh$/i" in cql
 
 
@@ -1066,16 +1067,16 @@ def test_explicit_regex_case_matches_sigma_across_web_targets(flag: str) -> None
 logsource: {{category: webserver}}
 detection:
   selection:
-    cs-cookie|re{modifier}: '^Token$'
+    cs-user-agent|re{modifier}: '^Token$'
   condition: selection
 """
-    results = SigmaTranspiler().transpile(raw)
+    results = SigmaTranspiler().transpile(raw, native_fields=["cs-user-agent"])
     op = "regex~" if flag else "regex"
-    assert results["elastic_eql"].query == f'web where http.request.headers.cookie {op} "Token"'
-    assert results["rapid7_leql"].query == f"where(cookie=/^Token$/{flag})"
-    assert results["crowdstrike_cql"].query == f'"cs-cookie"=/^Token$/{flag}'
+    assert results["elastic_eql"].query == f'web where user_agent.original {op} "Token"'
+    assert results["rapid7_leql"].query == f"where(cs-user-agent=/^Token$/{flag})"
+    assert results["crowdstrike_cql"].query == f'"cs-user-agent"=/^Token$/{flag}'
     prefix = "(?i)" if flag else ""
-    assert f'regex cs-cookie="{prefix}^Token$"' in (results["splunk_spl"].query or "")
+    assert f'regex cs-user-agent="{prefix}^Token$"' in (results["splunk_spl"].query or "")
 
 
 @pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="requires pySigma")

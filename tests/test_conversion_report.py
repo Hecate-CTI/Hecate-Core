@@ -30,9 +30,8 @@ def test_every_target_gets_a_row_with_its_error_or_raw_fields(report, tmp_path, 
     rows = {row["target"]: row for row in json.loads(out.read_text())["rows"]}
     assert list(rows) == report.TARGETS
     assert not rows["sentinel_kql"]["converted"] and "NotARealField" in rows["sentinel_kql"]["error"]
-    assert rows["rapid7_leql"]["unmapped_fields"] == ["NotARealField"]
-    assert rows["elastic_eql"]["event_data_fields"] == ["winlog.event_data.NotARealField"]
-    assert rows["elastic_eql"]["os_scope"] == "windows" and not rows["elastic_eql"]["os_added"]
+    for target in ("rapid7_leql", "elastic_eql"):
+        assert rows[target]["status"] == "unmapped_fields" and rows[target]["unmapped_fields"] == ["NotARealField"]
     assert "sentinel_kql" in capsys.readouterr().out
 
 

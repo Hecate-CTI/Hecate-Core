@@ -376,7 +376,7 @@ detection:
 """
     report = evaluate_hunt("Some text", [("rule.yml", rule)])
     (finding,) = [item for item in report.blocking() if item.check == "conversion"]
-    assert "elastic_eql (unsupported)" in finding.message
+    assert "elastic_eql (unmapped_fields)" in finding.message
 
 
 def test_an_unchecked_conversion_is_not_a_pass(monkeypatch) -> None:

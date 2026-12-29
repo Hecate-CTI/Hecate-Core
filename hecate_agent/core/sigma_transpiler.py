@@ -18,12 +18,14 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, ClassVar, Dict, Iterable, Iterator, List, Optional, cast
 from weakref import WeakValueDictionary
 
 import yaml
 
 from hecate_agent.core.atomic_write import DEFAULT_FILE_MODE, atomic_write_text
+from hecate_agent.core.native_fields import UnmappedFields, require_native_fields
 from hecate_agent.core.query_validator import (
     QueryValidationResult,
     QueryValidator,
@@ -184,7 +186,6 @@ MAX_CACHED_QUERY_BYTES = 262144
 _ELASTIC_PROXY_MAPPING: Dict[str, str] = {
     "c-useragent": "user_agent.original",
     "cs-user-agent": "user_agent.original",
-    "cs-cookie": "http.request.headers.cookie",
     "cs-referrer": "http.request.referrer",
     "cs-method": "http.request.method",
     "sc-status": "http.response.status_code",
@@ -193,6 +194,11 @@ _ELASTIC_PROXY_MAPPING: Dict[str, str] = {
     "cs-uri-query": "url.query",
     "c-ip": "source.ip",
     "c-uri": "url.original",
+    "c-uri-stem": "url.path",
+    "c-uri-query": "url.query",
+    "c-uri-extension": "url.extension",
+    "src_ip": "source.ip",
+    "dst_ip": "destination.ip",
     "DestinationIp": "destination.ip",
     "DestinationPort": "destination.port",
 }
@@ -215,6 +221,17 @@ _ELASTIC_LINUX_MAPPING: Dict[str, str] = {
     "Protocol": "network.transport",
     "QueryName": "dns.question.name",
     "Initiated": "network.direction",
+}
+
+#: Only fields whose ECS definition is the same thing. A container rule's Image may
+#: be a program or a container image, so it is not mapped.
+_ELASTIC_CONTAINER_MAPPING: Dict[str, str] = {
+    "ContainerId": "container.id",
+    "ContainerName": "container.name",
+    "CommandLine": "process.command_line",
+    "User": "user.name",
+    "Namespace": "orchestrator.namespace",
+    "Privileged": "container.security_context.privileged",
 }
 
 _SENTINEL_ASIM_DNS_MAPPING: Dict[str, str] = {
@@ -251,8 +268,14 @@ def _has_unix_path(detection: Any) -> bool:
 ENDPOINT_CATEGORIES = frozenset(
     {"process_creation", "file_event", "image_load", "registry_event", "network_connection", "dns_query"}
 )
-#: Sysmon fields that only Windows records.
-_WINDOWS_FIELDS = frozenset({"OriginalFileName", "IntegrityLevel", "LogonId", "LogonGuid"})
+#: Fields that only Windows records.
+_WINDOWS_FIELDS = frozenset(
+    {
+        "OriginalFileName", "IntegrityLevel", "LogonId", "LogonGuid",
+        # Security event 4624 and its relatives
+        "TargetUserName", "SubjectUserName", "LogonType", "AuthenticationPackageName", "WorkstationName", "SubStatus",
+    }
+)
 # Variables are named because percent-encoded text (%20a%20) looks like one.
 _WINDOWS_TEXT_RE = re.compile(
     r"\.(?:exe|dll|ps1|bat|cmd|lnk|msi|scr|sys)\b"
@@ -507,48 +530,67 @@ def write_generated_rule(
     return [rule_path, *(p for p in desired if p != rule_path and desired[p] is not None)]
 
 
+_RAPID7_MAPPINGS: Dict[str, Dict[str, str]] = {
+    "process_creation": {
+        "Image": "process.exe_path",
+        "CommandLine": "process.cmd_line",
+        "OriginalFileName": "process.exe_file.orig_filename",
+        "CurrentDirectory": "process.working_dir",
+        "User": "process.username",
+        "ProcessId": "process.pid",
+        "Description": "process.exe_file.description",
+        "Product": "process.exe_file.product_name",
+        "FileVersion": "process.exe_file.version",
+        "ParentImage": "parent_process.exe_path",
+        "ParentCommandLine": "parent_process.cmd_line",
+        "ParentProcessId": "parent_process.pid",
+        "ParentUser": "parent_process.username",
+    },
+    # Firewall entries name no process.
+    "network_connection": {
+        "DestinationIp": "destination_address",
+        "DestinationPort": "destination_port",
+        "SourceIp": "source_address",
+        "SourcePort": "source_port",
+        "Protocol": "transport_protocol",
+        "Initiated": "direction",
+        "User": "user",
+    },
+    "dns_query": {"QueryName": "query", "User": "user"},
+    # `process` holds only a program name, so a Sigma Image path has no equivalent.
+    "file_event": {"TargetFilename": "file_path", "User": "user"},
+    "authentication": {
+        "TargetUserName": "destination_account",
+        "WorkstationName": "source_asset",
+        "IpAddress": "source_asset_address",
+    },
+    "proxy": {
+        "c-uri": "url",
+        "c-uri-stem": "url_path",
+        "c-uri-query": "url_query",
+        "c-useragent": "user_agent",
+        "cs-host": "url_host",
+        "cs-method": "http_method",
+        "src_ip": "source_ip",
+        "dst_ip": "destination_ip",
+    },
+}
+
+
 def build_insight_idr_pipeline() -> Optional[Any]:
-    """Build a comprehensive, modern pySigma processing pipeline for Rapid7 InsightIDR LEQL."""
+    """Map Sigma fields to Rapid7's log entry schemas, one mapping per log type.
+
+    The names are listed in :mod:`hecate_agent.core.native_fields`, with their source.
+    """
     if not PYSIGMA_AVAILABLE:
         return None
     return ProcessingPipeline(
         items=[
             ProcessingItem(
-                transformation=FieldMappingTransformation(
-                    {
-                        "ProcessId": "process.pid",
-                        "Image": "process.exe_path",
-                        "OriginalFileName": "process.name",
-                        "CommandLine": "process.cmd_line",
-                        "CurrentDirectory": "process.working_directory",
-                        "User": "process.username",
-                        "ParentProcessId": "parent_process.pid",
-                        "ParentImage": "parent_process.exe_path",
-                        "ParentCommandLine": "parent_process.cmd_line",
-                        "ParentUser": "parent_process.username",
-                        "TargetFilename": "file.path",
-                        "DestinationIp": "destination_address",
-                        "DestinationPort": "destination_port",
-                        "SourceIp": "source_address",
-                        "SourcePort": "source_port",
-                        "Protocol": "protocol",
-                        "Initiated": "direction",
-                        "QueryName": "query",
-                        "QueryResults": "query_results",
-                        "TargetObject": "registry.key",
-                        "Details": "registry.value",
-                        "TargetUserName": "account",
-                        "SubjectUserName": "account",
-                        "WorkstationName": "source_asset",
-                        "cs-method": "http_method",
-                        "cs-uri-stem": "uri_path",
-                        "cs-uri-query": "uri_query",
-                        "cs-cookie": "cookie",
-                        "c-useragent": "user_agent",
-                        "sc-status": "http_status",
-                    }
-                )
+                transformation=FieldMappingTransformation(dict(mapping)),
+                rule_conditions=[LogsourceCondition(category=category)],
             )
+            for category, mapping in _RAPID7_MAPPINGS.items()
         ]
     )
 
@@ -808,6 +850,8 @@ def _failure(exc: Exception, rule_yaml: str) -> tuple[str, List[str], str]:
     The SentinelOne and Kusto pipelines keep errors between conversions, so
     their message also names fields of earlier rules. Only this rule's count.
     """
+    if isinstance(exc, UnmappedFields):
+        return "unmapped_fields", exc.fields, str(exc)
     named = list(dict.fromkeys(_UNKNOWN_FIELD_RE.findall(str(exc))))
     if named:
         own = [name for name in named if re.search(rf"(?<![\w.\-]){re.escape(name)}(?![\w.\-])", rule_yaml)] or named[:1]
@@ -818,6 +862,9 @@ def _failure(exc: Exception, rule_yaml: str) -> tuple[str, List[str], str]:
 
 class SigmaTranspiler:
     """Multi-target query transpiler for Sigma detection rules."""
+
+    #: Set under the conversion lock, for the conversion in progress.
+    _declared: ClassVar[Any] = SimpleNamespace(fields=frozenset())
 
     TARGET_MDE = "sentinel_kql"
     TARGET_CROWDSTRIKE = "crowdstrike_cql"
@@ -922,12 +969,15 @@ class SigmaTranspiler:
         self,
         rule_yaml: str,
         targets: Optional[List[str]] = None,
+        native_fields: Iterable[str] = (),
     ) -> Dict[str, TranspiledQuery]:
         """Transpile a Sigma rule YAML string to multiple target EDR/SIEM query dialects.
 
         Args:
             rule_yaml: The canonical Sigma rule in YAML string format.
             targets: List of target identifiers to generate (defaults to all supported).
+            native_fields: Fields the deployment declares, for example in an approved telemetry
+                inventory. Never take them from a rule, a report or a model.
 
         Returns:
             Dictionary mapping target ID to TranspiledQuery instance.
@@ -951,11 +1001,13 @@ class SigmaTranspiler:
                 )
             return results
 
-        rule_digest = hashlib.sha256(rule_yaml.encode("utf-8")).digest()
+        declared = frozenset(native_fields)
+        # Declared fields change the answer, so they are part of the cache key.
+        rule_digest = hashlib.sha256("\0".join([rule_yaml, *sorted(declared)]).encode("utf-8")).digest()
         for target in targets:
             meta = self.TARGET_METADATA.get(target, {"name": target, "dialect": "txt", "extension": ".txt"})
             try:
-                query, val_res = self._validated_conversion(rule_yaml, rule_digest, target)
+                query, val_res = self._validated_conversion(rule_yaml, rule_digest, target, declared)
                 if not val_res.is_valid:
                     results[target] = TranspiledQuery(
                         target=target,
@@ -993,7 +1045,9 @@ class SigmaTranspiler:
 
         return results
 
-    def _validated_conversion(self, rule_yaml: str, digest: bytes, target: str) -> tuple[str, QueryValidationResult]:
+    def _validated_conversion(
+        self, rule_yaml: str, digest: bytes, target: str, declared: frozenset[str]
+    ) -> tuple[str, QueryValidationResult]:
         converter = self._transpile_single_target
         normalizer = self.normalize_rule_for_backend
         key = (digest, target, getattr(converter, "__func__", converter), getattr(normalizer, "__func__", normalizer))
@@ -1001,16 +1055,16 @@ class SigmaTranspiler:
         # share their output across instances without a declared settings key.
         cacheable = type(self) is SigmaTranspiler
         if not cacheable:
-            return self._convert_and_validate(rule_yaml, target, key, None)
+            return self._convert_and_validate(rule_yaml, target, key, None, declared)
         with _QUERY_CACHE_LOCK:
             lock = _QUERY_LOCKS.setdefault(key, threading.RLock())
         # A second caller for the same key must see the first caller's
         # validated result before deciding.
         with lock:
-            return self._convert_and_validate(rule_yaml, target, key, lock)
+            return self._convert_and_validate(rule_yaml, target, key, lock, declared)
 
     def _convert_and_validate(
-        self, rule_yaml: str, target: str, key: tuple[Any, ...], lock: threading.RLock | None
+        self, rule_yaml: str, target: str, key: tuple[Any, ...], lock: threading.RLock | None, declared: frozenset[str]
     ) -> tuple[str, QueryValidationResult]:
         cacheable = lock is not None
         with _QUERY_CACHE_LOCK:
@@ -1018,6 +1072,7 @@ class SigmaTranspiler:
         if query is None:
             normalized = self.normalize_rule_for_backend(rule_yaml, target)
             with _CONVERSION_LOCK:
+                self._declared.fields = declared
                 query = self._transpile_single_target(normalized, target)
         validation = self.validator.validate(target, query)
         if "x_hecate_file_activity" in rule_yaml and target not in {self.TARGET_ELASTIC, self.TARGET_MDE}:
@@ -1043,6 +1098,14 @@ class SigmaTranspiler:
                     _QUERY_CACHE.pop(key, None)
         return query, validation
 
+    @staticmethod
+    def _check_fields(col: Any, target: str, sources: List[tuple[Any, Any]], declared: Iterable[str]) -> None:
+        """Every field name the pipeline left on the rules must exist on the target."""
+        from hecate_agent.core.sigma_predicates import detection_items
+
+        for rule, (category, product) in zip(col.rules, sources, strict=True):
+            require_native_fields(target, category, product, (item.field for item in detection_items(rule)), declared)
+
     def _transpile_single_target(self, rule_yaml: str, target: str) -> str:
         """Internal helper to convert a Sigma rule for a specific backend."""
         # Always parse a fresh collection to avoid in-place pipeline AST mutation
@@ -1060,6 +1123,8 @@ class SigmaTranspiler:
         )
 
         col = SigmaCollection.from_yaml(rule_yaml)
+        # Pipelines rewrite the log source, so keep the rule's own.
+        sources = [(r.logsource.category, r.logsource.product) for r in col.rules]
         # A Linux rule using native ECS event constraints must not silently
         # lose the action or host filter on a non-ECS backend.
         if target != self.TARGET_ELASTIC and any(
@@ -1311,9 +1376,17 @@ class SigmaTranspiler:
             queries = cs_backend.convert(col)
             if not queries:
                 raise ValueError("No query returned from CrowdStrike backend")
+            self._check_fields(col, target, sources, self._declared.fields)
             return "\n\n".join(queries)
 
         if target == self.TARGET_RAPID7:
+            from sigma.types import SigmaBool, SigmaString
+
+            for item in (i for rule in col.rules for i in detection_items(rule) if i.field == "Initiated"):
+                # Rapid7's `direction` holds a word where Sigma has true or false.
+                item.value = [
+                    SigmaString("OUTBOUND" if v.boolean else "INBOUND") if isinstance(v, SigmaBool) else v for v in item.value
+                ]
             idr_backend: Any = _get_or_create_backend(
                 "rapid7_leql",
                 lambda: InsightIDRBackend(),
@@ -1321,6 +1394,7 @@ class SigmaTranspiler:
             queries = idr_backend.convert(col)
             if not queries:
                 raise ValueError("No query returned from Rapid7 InsightIDR backend")
+            self._check_fields(col, target, sources, self._declared.fields)
             return "\n\n".join(queries)
 
         if target == self.TARGET_SENTINELONE:
@@ -1413,13 +1487,14 @@ class SigmaTranspiler:
                 queries = [scope_spl_dns(q) for q in queries]
             if not queries:
                 raise ValueError("No query returned from Splunk backend")
+            self._check_fields(col, target, sources, self._declared.fields)
             return "\n\n".join(queries)
 
         if target == self.TARGET_ELASTIC:
             from sigma.types import SigmaNumber, SigmaRegularExpressionFlag
 
             from hecate_agent.core.elastic_sigma_pipeline import (
-                audit_datasets, audit_pipeline, uses_windows_event_data, windows_event_pipeline, windows_pipeline,
+                audit_datasets, audit_pipeline, registry_details, uses_windows_event_data, windows_event_pipeline, windows_pipeline,
             )
 
             source = col.rules[0].logsource if col.rules else None
@@ -1507,6 +1582,8 @@ class SigmaTranspiler:
                         return False  # `like~` takes strings only, whatever the field
                     return cast(bool, super().decide_convert_condition_as_in_expression(cond, state))
 
+            if source and source.product == "windows" and str(source.category).startswith("registry_"):
+                registry_details(col)
             winlog = bool(col.rules) and all(uses_windows_event_data(rule) for rule in col.rules)
             if winlog:
                 es_backend: Any = _get_or_create_backend(
@@ -1523,8 +1600,9 @@ class SigmaTranspiler:
                         if hasattr(item, "detection_items"):
                             pending.extend(item.detection_items)
                         elif item.field not in _ELASTIC_PROXY_MAPPING:
-                            raise ValueError(
-                                f"{col.rules[0].logsource.category.title()} ECS mapping does not support field {item.field!r}"
+                            raise UnmappedFields(
+                                [item.field],
+                                f"{col.rules[0].logsource.category.title()} ECS mapping does not support field {item.field!r}",
                             )
                 es_backend = _get_or_create_backend(
                     "elastic_proxy_webserver",
@@ -1536,6 +1614,11 @@ class SigmaTranspiler:
                 )
             elif col.rules and (
                 col.rules[0].logsource.product in {"linux", "macos", "osx"}
+                # ECS names no value for the BSDs' host.os.type, so those stay unscoped.
+                or (
+                    col.rules[0].logsource.product in {"freebsd", "openbsd", "netbsd", "bsd", "unix"}
+                    and col.rules[0].logsource.category in ENDPOINT_CATEGORIES
+                )
                 or (
                     not col.rules[0].logsource.product
                     and (
@@ -1566,7 +1649,9 @@ class SigmaTranspiler:
                         elif item.field not in _ELASTIC_LINUX_MAPPING and not (
                             supports_hashes and item.field in {"Hashes", "Hash"}
                         ):
-                            raise ValueError(f"Linux ECS mapping does not support field {item.field!r}")
+                            raise UnmappedFields(
+                                [item.field], f"Linux ECS mapping does not support field {item.field!r}"
+                            )
                 es_backend = _get_or_create_backend(
                     "elastic_linux",
                     lambda: _ElasticTypedEqlBackend(
@@ -1582,6 +1667,15 @@ class SigmaTranspiler:
                                 ],
                                 ProcessingItem(transformation=FieldMappingTransformation(_ELASTIC_LINUX_MAPPING)),
                             ]
+                        )
+                    ),
+                )
+            elif source and source.category == "container_runtime":
+                es_backend = _get_or_create_backend(
+                    "elastic_container",
+                    lambda: _ElasticTypedEqlBackend(
+                        processing_pipeline=ProcessingPipeline(
+                            items=[ProcessingItem(transformation=FieldMappingTransformation(_ELASTIC_CONTAINER_MAPPING))]
                         )
                     ),
                 )
@@ -1620,6 +1714,7 @@ class SigmaTranspiler:
                 queries = [scope_eql(q, guard) for q in queries]
             if not queries:
                 raise ValueError("No query returned from Elastic EQL backend")
+            self._check_fields(col, target, sources, self._declared.fields)
             return "\n\n".join(queries)
 
         raise ValueError(f"Unsupported transpilation target: {target}")

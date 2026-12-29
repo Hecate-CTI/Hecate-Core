@@ -80,7 +80,6 @@ def test_d4_the_validator_rejects_nonsense():
     assert [t for t, query in nonsense.items() if QueryValidator().validate(t, query).is_valid] == []
 
 
-@defect("D5", "an unknown Sigma field is copied into the query and counted as success")
 def test_d5_an_unmapped_field_is_not_a_successful_conversion():
     results = convert(sigma("process_creation", {"NotARealField": "x"}, "windows"))
     assert [target for target, result in results.items() if result.success] == []

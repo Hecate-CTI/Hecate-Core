@@ -228,8 +228,9 @@ def _candidate(steps: list[Selection], seconds: int | None = None) -> dict[str, 
     clauses = []
     for doc, step in zip(documents, steps, strict=True):
         # Stable ordering preserves existing rule IDs. Use the same validated
-        # backend for a single event and each event inside a sequence.
-        result = SigmaTranspiler().transpile(yaml.safe_dump(doc), ["elastic_eql"])["elastic_eql"]
+        # backend for a single event and each event inside a sequence. The
+        # inventory was checked for these fields when the step was selected.
+        result = SigmaTranspiler().transpile(yaml.safe_dump(doc), ["elastic_eql"], step.terms)["elastic_eql"]
         if not result.success or not result.query or not result.query.startswith("any where "):
             raise ValueError("No supported exact Elastic translation")
         # A backend alias, dropped predicate, wildcard or changed operator

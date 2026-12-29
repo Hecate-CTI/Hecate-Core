@@ -56,7 +56,7 @@ def test_each_failed_target_says_why():
     assert partial["elastic_eql"].status == "ok"
     assert partial["sentinelone_s1ql"].status == "unmapped_fields"
     assert partial["sentinelone_s1ql"].unmapped_fields == ["OriginalFileName"]
-    assert SigmaTranspiler().transpile(NO_ELASTIC)["elastic_eql"].status == "unsupported"
+    assert SigmaTranspiler().transpile(NO_ELASTIC)["elastic_eql"].status == "unmapped_fields"
 
 
 @pytest.mark.parametrize("target", ["sentinelone_s1ql", "sentinel_kql"])
@@ -92,7 +92,7 @@ def generate(monkeypatch, tmp_path, *rules, **payload):
 def test_a_partly_converted_rule_is_kept_and_its_failures_are_reported(monkeypatch, tmp_path):
     output, files, metadata = generate(monkeypatch, tmp_path, PARTIAL, NO_ELASTIC)
     assert [rule.title for rule in output.rules] == ["Renamed shell"]
-    assert any("Shell with an odd logon" in reason and "elastic_eql (unsupported)" in reason for reason in output.rejected)
+    assert any("Shell with an odd logon" in reason and "elastic_eql (unmapped_fields)" in reason for reason in output.rejected)
     assert any("Renamed shell" in warning and "sentinelone_s1ql" in warning for warning in metadata["warnings"])
     (kept,) = metadata["conversions"]
     assert kept["targets"]["elastic_eql"]["status"] == "ok"
