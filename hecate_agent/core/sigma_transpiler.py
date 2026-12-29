@@ -248,22 +248,51 @@ def _has_unix_path(detection: Any) -> bool:
     return False
 
 
-def _is_hashes_only(detection: Any) -> bool:
-    """Whether every field predicate in *detection* matches only ``Hashes``/``Hash``."""
-    if not isinstance(detection, dict):
+ENDPOINT_CATEGORIES = frozenset(
+    {"process_creation", "file_event", "image_load", "registry_event", "network_connection", "dns_query"}
+)
+#: Sysmon fields that only Windows records.
+_WINDOWS_FIELDS = frozenset({"OriginalFileName", "IntegrityLevel", "LogonId", "LogonGuid"})
+# Variables are named because percent-encoded text (%20a%20) looks like one.
+_WINDOWS_TEXT_RE = re.compile(
+    r"\.(?:exe|dll|ps1|bat|cmd|lnk|msi|scr|sys)\b"
+    r"|%(?:(?:local)?appdata|temp|tmp|userprofile|public|programdata|programfiles|windir|systemroot|comspec)%"
+    r"|^\*?(?:[A-Za-z]:)?\\|\w\\\w",
+    re.I,
+)
+_WINDOWS_PATTERN_RE = re.compile(r"\\?\.(?:exe|dll|ps1|bat|lnk|msi)\b|\\\\", re.I)
+
+
+def _windows_evidence(node: Any) -> bool:
+    """Whether a selection holds a Windows path, program or Windows-only field.
+
+    A regular expression's own escapes are not paths: ``curl\\s`` shows no OS.
+    """
+    if isinstance(node, list):
+        return any(_windows_evidence(item) for item in node)
+    if not isinstance(node, dict):
         return False
-    saw_field = False
-    for key, block in detection.items():
-        if key == "condition":
+    for key, value in node.items():
+        name, *modifiers = str(key).split("|")
+        if name in _WINDOWS_FIELDS:
+            return True
+        if isinstance(value, dict) or (isinstance(value, list) and any(isinstance(v, dict) for v in value)):
+            if _windows_evidence(value):
+                return True
             continue
-        if not isinstance(block, dict) or not block:
-            return False
-        for field_key in block:
-            field_name = str(field_key).split("|", 1)[0]
-            if field_name not in {"Hashes", "Hash"}:
-                return False
-            saw_field = True
-    return saw_field
+        pattern = _WINDOWS_PATTERN_RE if "re" in modifiers else _WINDOWS_TEXT_RE
+        if any(pattern.search(item) for item in (value if isinstance(value, list) else [value]) if isinstance(item, str)):
+            return True
+    return False
+
+
+def implied_os(category: str, detection: Any) -> str:
+    """The OS a rule shows by itself: ``windows``, ``unix`` (Linux or macOS), or "" when it shows none or both."""
+    if str(category).startswith("registry_"):
+        return "windows"  # no other OS has a registry
+    blocks = {name: block for name, block in detection.items() if name != "condition"} if isinstance(detection, dict) else {}
+    windows, unix = _windows_evidence(blocks), _has_unix_path(detection)
+    return "" if windows == unix else "windows" if windows else "unix"
 
 
 _HEX_DIGEST_RE = re.compile(r"^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$", re.IGNORECASE)
@@ -870,51 +899,10 @@ class SigmaTranspiler:
             if target == cls.TARGET_CROWDSTRIKE and product == "osx":
                 logsource["product"] = "macos"
 
-            # General Windows normalization for endpoint events
-            if not product and not service:
-                endpoint_cats = {
-                    "process_creation",
-                    "file_event",
-                    "image_load",
-                    "registry_event",
-                    "network_connection",
-                    "dns_query",
-                }
-                detection_str = str(parsed.get("detection", ""))
-                windows_values = "\\" in detection_str or ".exe" in detection_str.lower()
-                if target in {cls.TARGET_SENTINELONE, cls.TARGET_ELASTIC, cls.TARGET_CROWDSTRIKE} and (
-                    (
-                        category in {"dns_query", "file_event", "network_connection"}
-                        or (category == "process_creation" and target in {cls.TARGET_ELASTIC, cls.TARGET_SENTINELONE})
-                    )
-                    and windows_values
-                    and _has_unix_path(parsed.get("detection"))
-                ):
-                    # Mixed Windows and Unix paths do not imply a Windows source.
-                    return rule_yaml
-                if category in endpoint_cats and not windows_values and _has_unix_path(parsed.get("detection")):
-                    # Unix paths alone cannot justify an ECS Linux-only filter.
-                    # Use the same Unix field mappings without inventing an OS.
-                    if target != cls.TARGET_ELASTIC:
-                        logsource["product"] = "linux"
-                        parsed["logsource"] = logsource
-                elif (
-                    target == cls.TARGET_SENTINELONE
-                    and category in {"network_connection", "dns_query"}
-                    and not windows_values
-                ):
-                    # SentinelOne maps network/DNS categories across all OSes when
-                    # product is unset; forcing Windows drops Linux/macOS coverage.
-                    pass
-                elif (
-                    category in {"process_creation", "image_load"}
-                    and not windows_values
-                    and _is_hashes_only(parsed.get("detection"))
-                ):
-                    # Hash-only process/library rules are OS-neutral; forcing
-                    # Windows emits Sysmon winlog.event_data.Hashes and Win-only CQL.
-                    pass
-                elif category in endpoint_cats or (windows_values and category not in {"webserver", "proxy"}):
+            # Name an OS only when the rule itself shows it. Anything else stays
+            # unscoped: a guess hides the hunt's other systems without a word.
+            if not product and not service and category not in {"webserver", "proxy"}:
+                if implied_os(category, parsed.get("detection")) == "windows":
                     logsource["product"] = "windows"
                     parsed["logsource"] = logsource
 
@@ -1131,8 +1119,10 @@ class SigmaTranspiler:
             # Defender may supply a directory and a separate filename or an
             # already joined path. Compare Unix paths consistently in both tables.
             category = col.rules[0].logsource.category if col.rules else None
+            unix_paths = "\n---" not in rule_yaml and implied_os("", yaml.safe_load(rule_yaml).get("detection")) == "unix"
             if path_predicate and category in {"file_event", "process_creation"} and all(
-                r.logsource.category == category and r.logsource.product in {"linux", "macos", "osx"}
+                r.logsource.category == category
+                and (r.logsource.product in {"linux", "macos", "osx"} or (unix_paths and not r.logsource.product))
                 for r in col.rules
             ):
                 is_file = category == "file_event"
@@ -1245,6 +1235,8 @@ class SigmaTranspiler:
                                 "CrowdStrike FDR does not have a combined Hashes field; "
                                 "map SHA256/MD5 to SHA256HashData/MD5HashData explicitly"
                             )
+                if any(r.logsource.category == "process_creation" and not r.logsource.product for r in col.rules):
+                    raise ValueError("CrowdStrike process fields differ by operating system, and the rule names none")
                 if r0.logsource.category == "network_connection":
                     pending = list(r0.detection.detections.values())
                     while pending:

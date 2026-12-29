@@ -28,6 +28,7 @@ import logging
 import re
 import time
 import uuid
+from dataclasses import replace
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -504,6 +505,9 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             rules, review_rejected, review_gaps, review_warnings = self._review_rules(rules, input_data, completed_reviews)
             rejected.extend(review_rejected)
             warnings.extend(review_warnings)
+
+        rules, os_rejected = self._one_rule_per_os(rules, input_data)
+        rejected.extend(os_rejected)
 
         # Counting events needs a correlation rule, which no draft path writes yet.
         review_gaps.extend(
@@ -1723,6 +1727,45 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         return None
 
     @staticmethod
+    def _one_rule_per_os(rules: List[SigmaRule], input_data: SigmaGenerationInput) -> Tuple[List[SigmaRule], List[str]]:
+        """Give each OS of a multi-OS hunt its own rule, where the rule does not already name one.
+
+        Some targets cannot express an unscoped rule, and an analyst enables a
+        rule per fleet. A Unix path rules Windows out, and a Windows path the rest.
+        """
+        from hecate_agent.core.sigma_transpiler import ENDPOINT_CATEGORIES, implied_os
+
+        names = {"windows": "Windows", "linux": "Linux", "macos": "macOS"}
+        wanted = {p.strip().lower() for p in input_data.platforms}
+        scope = [name for name in names if name in wanted]
+        if len(scope) < 2:
+            return rules, []
+        kept: List[SigmaRule] = []
+        rejected: List[str] = []
+        for rule in rules:
+            document = yaml.safe_load(rule.rule_yaml)
+            source = document["logsource"]
+            if source.get("product") or source.get("service") or source.get("category") not in ENDPOINT_CATEGORIES:
+                kept.append(rule)
+                continue
+            shown = implied_os(source["category"], document["detection"])
+            fits = [name for name in scope if not shown or (name == "windows") == (shown == "windows")]
+            if not fits:
+                rejected.append(f"{rule.title}: its values do not fit any operating system of the hunt ({', '.join(scope)})")
+            for name in fits:
+                title = f"{rule.title[:110]} ({names[name]})" if len(fits) > 1 else rule.title
+                scoped = {**document, "title": title, "logsource": {**source, "product": name}}
+                if len(fits) > 1:
+                    scoped["id"] = str(uuid.uuid4())
+                rule_yaml = yaml.safe_dump(scoped, sort_keys=False, allow_unicode=True, width=100)
+                conversions, problem = _convert(rule_yaml, input_data.targets)
+                if problem:
+                    rejected.append(f"{title}: {problem}")
+                else:
+                    kept.append(replace(rule, title=title, rule_yaml=rule_yaml, conversions=conversions))
+        return kept, rejected
+
+    @staticmethod
     def _logsource_block(category: str, platforms: List[str], rule_platform: Optional[str] = None) -> Dict[str, str]:
         if category in EVENTS:
             if category == "process_access":
@@ -1736,9 +1779,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             return block
         # Sigma's `product` is an OS, not a vendor. Only set it when the hunt
         # is genuinely single-OS; a multi-platform hunt pinned to one product
-        # would silently stop matching the others. "Containers" is not an OS:
-        # a Containers + Linux hunt is a Linux hunt, and leaving the product
-        # unset there lets the transpiler default it to Windows.
+        # would silently stop matching the others; _one_rule_per_os splits it.
+        # "Containers" is not an OS: a Containers + Linux hunt is a Linux hunt.
         oses = {p.strip().lower() for p in platforms} - {"containers"}
         if len(oses) == 1 and next(iter(oses)) in ("windows", "linux", "macos"):
             block["product"] = next(iter(oses))

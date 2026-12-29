@@ -87,7 +87,6 @@ def test_d5_an_unmapped_field_is_not_a_successful_conversion():
     assert [target for target, result in results.items() if result.success] == []
 
 
-@defect("D6", "a rule that names no OS is scoped to Windows")
 def test_d6_a_rule_without_an_os_is_not_scoped_to_windows():
     results = convert(sigma("dns_query", {"QueryName": "updates.contoso-cdn.net"}))
     scoped = [

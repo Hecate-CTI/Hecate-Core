@@ -316,7 +316,7 @@ detection:
         assert results[SigmaTranspiler.TARGET_CROWDSTRIKE].success is True
         assert results[SigmaTranspiler.TARGET_RAPID7].success is True
 
-    def test_normalize_rule_infers_linux_from_unix_paths(self):
+    def test_unix_paths_do_not_invent_linux(self):
         rule_without_product = """
 title: Node launching sh
 id: 287970fb-1f86-4536-b929-cde93d7ccdfb
@@ -331,7 +331,7 @@ detection:
   condition: selection
 """
         normalized = SigmaTranspiler.normalize_rule_for_backends(rule_without_product)
-        assert "product: linux" in normalized
+        assert "product" not in normalized  # the same paths exist on macOS
         eql = SigmaTranspiler().transpile(rule_without_product, ["elastic_eql"])["elastic_eql"]
         assert eql.success and "process.parent.executable" in eql.query
         assert "host.os.type" not in eql.query
@@ -342,8 +342,7 @@ detection:
         assert file_eql.success and "file.path" in file_eql.query and "host.os.type" not in file_eql.query
 
         s1 = SigmaTranspiler().transpile(rule_without_product).get(SigmaTranspiler.TARGET_SENTINELONE)
-        if s1 is not None and s1.success:
-            assert 'EndpointOS = "windows"' not in s1.query
+        assert s1.success and "EndpointOS" not in s1.query
 
     def test_normalize_rule_leaves_web_paths_without_os(self):
         rule = """
