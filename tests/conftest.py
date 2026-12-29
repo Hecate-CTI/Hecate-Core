@@ -48,6 +48,14 @@ def _isolate_live_operator_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture
+def private_input(_public_test_input):
+    """Make the test's input private, for what public work never reads."""
+    from hecate_agent.core import data_rules
+
+    data_rules.include(data_rules.PRIVATE, "this test")
+
+
 @pytest.fixture(autouse=True)
 def _public_test_input(request):
     """Label test input public, as a person would, so these tests keep covering cloud and web paths.

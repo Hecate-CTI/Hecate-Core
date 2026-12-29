@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import re
 import threading
@@ -23,9 +24,11 @@ class Cloud(LLMProvider):
 
     def __init__(self) -> None:
         self.calls = 0
+        self.sent = ""
 
     def complete(self, messages, max_tokens=4096, temperature=0.7):  # noqa: ANN001, ANN201
         self.calls += 1
+        self.sent += str(messages)
         return LLMResponse(text="cloud", input_tokens=1, output_tokens=1, model=self.model, duration_ms=1, cost_usd=0.0)
 
 
@@ -58,16 +61,49 @@ def test_a_job_takes_the_strictest_label_and_keeps_it():
     assert job.summary()["reasons"] == ["private: a client file"]
 
 
-def test_loading_the_client_environment_makes_a_public_job_private(workspace):
+@pytest.fixture
+def environment(workspace):
+    (workspace / "knowledge").mkdir()
+    (workspace / "knowledge" / "environment.md").write_text("The user field is acme.user_id")
+    return workspace
+
+
+def test_a_public_job_skips_the_client_environment_and_stays_public(environment):
     from hecate_agent.core.hunting_knowledge import load_environment_context
 
     with rules.job("public") as job:
-        load_environment_context(workspace=workspace)
-        assert job.label == "public"  # nothing to load
-        (workspace / "knowledge").mkdir()
-        (workspace / "knowledge" / "environment.md").write_text("The user field is acme.user_id")
-        load_environment_context(workspace=workspace)
-        assert job.label == "private"
+        text = load_environment_context(workspace=environment)
+        assert "acme" not in text
+        assert "not included in public work" in text  # the model is told, so it does not guess
+        assert job.label == "public"
+
+
+@pytest.mark.parametrize("label", ["private", "restricted", None])
+def test_any_other_job_reads_the_client_environment(environment, label):
+    from hecate_agent.core.hunting_knowledge import load_environment_context
+
+    with rules.job(label) as job:
+        assert "acme.user_id" in load_environment_context(workspace=environment)
+        assert job.label != "public"
+
+
+def test_work_outside_a_job_reads_the_client_environment(environment):
+    from hecate_agent.core.hunting_knowledge import load_environment_context
+
+    assert "acme.user_id" in load_environment_context(workspace=environment)
+
+
+def test_a_public_hypothesis_reaches_the_cloud_without_the_client_environment(environment, monkeypatch):
+    from hecate_agent import api
+    from hecate_agent.agents.llm.hypothesis_generator import HypothesisGeneratorAgent
+
+    cloud = Cloud()
+    monkeypatch.setattr(HypothesisGeneratorAgent, "_get_provider", lambda self: cloud)
+    with rules.job("public") as job, contextlib.suppress(Exception):  # the fake reply is not a hypothesis
+        api.generate_hypothesis("A public report.", workspace=environment)
+    assert cloud.calls
+    assert "A public report." in cloud.sent and "acme" not in cloud.sent
+    assert job.label == "public"
 
 
 def test_stored_research_keeps_its_label_and_old_research_is_private(workspace):

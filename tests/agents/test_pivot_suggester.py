@@ -240,6 +240,7 @@ class TestPivotContextLoading:
         env = agent._load_environment()
         assert "coverage are unknown" in env
 
+    @pytest.mark.usefixtures("private_input")
     def test_load_environment_reads_file(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         knowledge = tmp_path / "knowledge"

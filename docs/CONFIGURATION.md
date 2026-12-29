@@ -564,9 +564,11 @@ person can label it public: `--public-by NAME` on `research new`, `agent run`,
 | `private` | Local model only, unless the client approved cloud models | Refused |
 | `restricted` (client logs, query results, credentials, host names) | Local model only, always | Refused |
 
-- A job takes the strictest label of anything in it. Loading
-  `knowledge/environment.md`, or a stored hunt or research file without
-  `data_label: public`, makes it private.
+- A job takes the strictest label of anything in it. A stored hunt or research
+  file without `data_label: public` makes it private.
+- Public work never reads `knowledge/environment.md` into a prompt, because that
+  file describes the client's systems. The model is told that local telemetry is
+  unknown. Private work reads it.
 - The local model is `HECATE_LOCAL_LLM_MODEL`, an Ollama model at
   `HECATE_LOCAL_LLM_BASE_URL` on this machine or network. Models that Ollama
   runs in its own cloud do not count, and neither do other local APIs, because

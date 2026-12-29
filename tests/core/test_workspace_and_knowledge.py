@@ -196,6 +196,7 @@ class TestCompactWorkspaceGuidance:
         )
         assert load_stage_guidance("hypothesis") == ""
 
+    @pytest.mark.usefixtures("private_input")
     def test_explicit_workspace_wins_over_cwd_and_environment(self, workspace, tmp_path, monkeypatch):
         other = tmp_path / "other"
         (other / "knowledge").mkdir(parents=True)
@@ -206,6 +207,7 @@ class TestCompactWorkspaceGuidance:
         assert "other-estate-marker" in load_environment_context(workspace=other)
         assert "OTHER" not in load_stage_guidance("hypothesis", workspace=workspace)
 
+    @pytest.mark.usefixtures("private_input")
     @pytest.mark.parametrize("budget", [0, 20, 100, 250, 4000])
     def test_complete_output_stays_within_budget(self, workspace, budget):
         assert len(load_stage_guidance("hypothesis", budget)) <= budget
@@ -215,6 +217,7 @@ class TestCompactWorkspaceGuidance:
         assert load_stage_guidance("hypothesis", workspace=tmp_path) == ""
         assert "coverage are unknown" in load_environment_context(workspace=tmp_path)
 
+    @pytest.mark.usefixtures("private_input")
     def test_oversized_profile_discloses_omitted_context(self, workspace):
         (workspace / "knowledge" / "environment.md").write_text("profile-line\n" * 1000)
         body = load_environment_context(500)

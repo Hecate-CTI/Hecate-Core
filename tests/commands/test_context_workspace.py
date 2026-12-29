@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from hecate_agent.commands.context import context
@@ -25,6 +26,7 @@ def test_context_export_reads_selected_workspace_from_another_checkout(tmp_path,
     assert "wrong-checkout-marker" not in result.output
 
 
+@pytest.mark.usefixtures("private_input")
 def test_explicit_api_workspace_reaches_environment_and_hypothesis_rules(tmp_path, monkeypatch):
     import hecate_agent.api as api
 
