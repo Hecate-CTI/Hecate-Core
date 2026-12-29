@@ -239,6 +239,15 @@ def _verify(item: Any, group: dict[int, Passage]) -> tuple[dict[str, Any] | None
         verb = spans["action"] = _purpose_verb(p.text, item["action"], obj)
     if not verb or not obj or (item["subject"] and not subject):
         return None, "unsupported_text"
+    # When a verb word repeats earlier in a noun phrase (e.g. "initial access ... to access victim networks"),
+    # anchor it to the occurrence immediately preceding the copied object span if unambiguous.
+    if p.text[verb.end() : obj.start()].strip():
+        verb_pat = r"(?<!\w)" + re.escape(verb.group()) + r"(?!\w)"
+        direct = re.search(verb_pat + r"\s+$", p.text[: obj.start()], re.I)
+        if direct and (not subject or subject.end() <= direct.start()):
+            anchored = re.compile(verb_pat, re.I).match(p.text, direct.start())
+            if anchored is not None:
+                verb = spans["action"] = anchored
     if not re.search(r"[a-zA-Z]{2}", verb.group()) or len(verb.group().split()) > 1 or not re.search(r"\w", obj.group()):
         return None, "invalid_action_or_target"
     verb_lower = verb.group().lower()
@@ -250,17 +259,27 @@ def _verify(item: Any, group: dict[int, Passage]) -> tuple[dict[str, Any] | None
     # such as "SharePoint" that happen to appear in the source passage.
     raw_platform = item["platform"].strip()
     platform_match = spans["platform"] if raw_platform.lower() in _PLATFORMS else None
-    # A literal substring is necessary but insufficient. Only accept direct
-    # subject-verb-object ordering here. Passive or ambiguous roles need review.
-    if verb.end() > obj.start() or (subject and subject.end() > verb.start()):
+    # A literal substring is necessary but insufficient. Accept direct SVO ordering
+    # or an explicit sentence-leading purpose clause ("To <verb> <obj>, <subject> ...").
+    fronted_purpose = bool(
+        subject
+        and obj.end() <= subject.start()
+        and re.match(r"^\s*To\s+", p.text, re.I)
+        and "," in p.text[obj.end() : subject.start()]
+    )
+    if verb.end() > obj.start() or (subject and subject.end() > verb.start() and not fronted_purpose):
         return None, "ambiguous_roles"
     if re.search(
-        r"[;]|\b(?:but|whereas|while|instead)\b", p.text[subject.end() if subject else verb.start() : obj.start()], re.I
+        r"[;]|\b(?:but|whereas|while|instead)\b",
+        p.text[subject.end() if (subject and not fronted_purpose) else verb.start() : obj.start()],
+        re.I,
     ):
         return None, "ambiguous_clause"
     prefix = p.text[: verb.start()]
     purpose = bool(
-        re.search(r"\bto\s+$", prefix, re.I) or (not verb_lower.endswith("ed") and _COORD_PURPOSE_RE.search(prefix))
+        fronted_purpose
+        or re.search(r"\bto\s+$", prefix, re.I)
+        or (not verb_lower.endswith("ed") and _COORD_PURPOSE_RE.search(prefix))
     )
     if re.search(r"\b(?:allows?|allowing|enabl\w+|supports?)\b", p.text[: verb.start()], re.I):
         return None, "capability_clause"

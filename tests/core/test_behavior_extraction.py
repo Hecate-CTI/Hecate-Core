@@ -363,3 +363,52 @@ def test_headings_preserve_tactic_sections_and_exclude_mitigations_and_boilerpla
         ("## Indicators of Compromise", "context"),
         ("WIN-EXAMPLE123", "context"),
     ]
+
+
+def test_fronted_purpose_clause_and_repeated_verb_anchoring():
+    fronted = "To pivot laterally through a network and identify files, ActorX used PsExec."
+    res, _ = run(
+        fronted,
+        [
+            {
+                "id": 1,
+                "subject": "ActorX",
+                "action": "pivot",
+                "object": "laterally through a network",
+                "platform": "",
+                "family": "network",
+            },
+            {
+                "id": 1,
+                "subject": "ActorX",
+                "action": "identify",
+                "object": "files",
+                "platform": "",
+                "family": "file",
+            },
+        ],
+    )
+    assert not res["incomplete"]
+    assert [(e["action"], e["claim"]) for e in res["events"]] == [
+        ("pivot", "reported_purpose"),
+        ("identify", "reported_purpose"),
+    ]
+
+    repeated = "ActorX sought initial access and used profiles to access victim networks."
+    r2, _ = run(
+        repeated,
+        [
+            {
+                "id": 1,
+                "subject": "ActorX",
+                "action": "access",
+                "object": "victim networks",
+                "platform": "",
+                "family": "authentication",
+            }
+        ],
+    )
+    assert not r2["incomplete"]
+    assert len(r2["events"]) == 1
+    assert r2["events"][0]["claim"] == "reported_purpose"
+    assert repeated[r2["events"][0]["action_start"] :].startswith("access victim networks")
