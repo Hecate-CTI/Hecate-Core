@@ -142,3 +142,24 @@ def test_a_prompt_the_local_model_would_silently_cut_is_an_error(api, monkeypatc
     with pytest.raises(LLMPromptTooLongError):
         provider.complete([{"role": "user", "content": report(20_000)}], max_tokens=512)
     assert api.requests == []
+
+
+def hypothesis_prompt(text: str) -> str:
+    from hecate_agent.agents.llm.hypothesis_generator import HypothesisGenerationInput, HypothesisGeneratorAgent
+
+    data = HypothesisGenerationInput(threat_intel=text, past_hunts=[], environment={})
+    return HypothesisGeneratorAgent(llm_enabled=True)._build_prompt(data)
+
+
+def test_the_hypothesis_sees_the_whole_report_with_sonnet(api):
+    text = report(40_000)
+    assert text in hypothesis_prompt(text)
+    assert api.requests == []
+
+
+def test_the_hypothesis_sees_every_section_locally(api, private):
+    api.local_replies = [copy_last] * 40
+    text = report(60_000)
+    prompt = hypothesis_prompt(text)
+    assert LAST in prompt and "ransomware" not in prompt
+    assert len(prompt) < len(hypothesis_prompt("A short report.")) + 14_000
