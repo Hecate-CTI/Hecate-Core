@@ -49,14 +49,37 @@ interpretation a hunt exists to offer.
 
 from __future__ import annotations
 
+import ipaddress
 import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 # Specific enough that an unsourced one is a fabrication rather than a
 # generalisation. Deliberately excludes bare filenames and process names,
 # which is what a behavioural rule is supposed to contain.
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-_DOMAIN_RE = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b", re.IGNORECASE)
+_IPV6_RE = re.compile(
+    r"(?<![0-9a-z:])"
+    r"(?:"
+    r"(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"
+    r"|::(?:ffff(?::0{1,4})?:)?(?:\d{1,3}\.){3}\d{1,3}"
+    r"|(?:[0-9a-f]{1,4}:){1,7}:"
+    r"|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}"
+    r"|(?:[0-9a-f]{1,4}:){1,5}(?::[0-9a-f]{1,4}){1,2}"
+    r"|(?:[0-9a-f]{1,4}:){1,4}(?::[0-9a-f]{1,4}){1,3}"
+    r"|(?:[0-9a-f]{1,4}:){1,3}(?::[0-9a-f]{1,4}){1,4}"
+    r"|(?:[0-9a-f]{1,4}:){1,2}(?::[0-9a-f]{1,4}){1,5}"
+    r"|[0-9a-f]{1,4}:(?::[0-9a-f]{1,4}){1,6}"
+    r"|:(?:(?::[0-9a-f]{1,4}){1,7}|:)"
+    r")"
+    r"(?![0-9a-z:]|\.[0-9])",
+    re.IGNORECASE,
+)
+_DOMAIN_RE = re.compile(
+    r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?|[a-z]{2,})\b",
+    re.IGNORECASE,
+)
 _HASH_RE = re.compile(r"\b[a-f0-9]{32}\b|\b[a-f0-9]{40}\b|\b[a-f0-9]{64}\b", re.IGNORECASE)
 _CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.IGNORECASE)
 #: An affected-version bound: "< V4.3.4.1", "prior to 2.1", "before version 10.0.2".
@@ -279,6 +302,7 @@ _FILE_SUFFIXES = frozenset(
 #: hypothesis generation inventing malware family names ("PureRAT and
 #: Overlord RAT") that then propagated into a hunt file as if reported.
 _ACTOR_DESIGNATOR_RE = re.compile(r"\b(?:APT|UNC|FIN|TA|TEMP)[-\s]?\d{2,5}\b", re.IGNORECASE)
+_TACTIC_ID_RE = re.compile(r"^TA0\d{3}$", re.IGNORECASE)
 
 #: Malware-category nouns, shared by the collocation pattern and the
 #: all-caps sentence scan so the two cannot drift apart.
@@ -528,7 +552,125 @@ def _is_generic_entity(cleaned: str) -> bool:
     return lowered in _ENTITY_STOPWORDS or lowered.endswith("-based")
 
 
-_YAML_BLOCK_RE = re.compile(r"```yaml\n(.*?)```", re.DOTALL)
+_YAML_BLOCK_RE = re.compile(r"```ya?ml[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _iter_strings(obj: Any) -> Iterator[str]:
+    """Yield raw scalar text values from a parsed YAML object without re-escaping."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, bool) or obj is None:
+        return
+    elif isinstance(obj, (int, float)):
+        yield str(obj)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _iter_strings(item)
+    elif isinstance(obj, dict):
+        for value in obj.values():
+            yield from _iter_strings(value)
+
+
+def _parse_condition_refs(expr: str, available: list[str]) -> tuple[set[str], set[str]] | None:
+    """Return ``(positive_names, negated_names)`` for a Sigma condition expression, or ``None`` if unparseable."""
+    head = expr.split("|", 1)[0]
+    if not re.fullmatch(r"(?:\s|\(|\)|[\w*])*", head):
+        return None
+    tokens = re.findall(r"\(|\)|[\w*]+", head.lower())
+    if not tokens:
+        return None
+    positive: set[str] = set()
+    negated_refs: set[str] = set()
+    pos = 0
+
+    def peek(offset: int = 0) -> str | None:
+        idx = pos + offset
+        return tokens[idx] if idx < len(tokens) else None
+
+    def expand(pattern: str) -> set[str]:
+        if pattern == "them":
+            return set(available)
+        rx = re.compile(re.escape(pattern).replace(r"\*", ".*"))
+        return {name for name in available if rx.fullmatch(name.lower())}
+
+    def parse_or(negated: bool) -> bool:
+        nonlocal pos
+        if not parse_and(negated):
+            return False
+        while peek() == "or":
+            pos += 1
+            if not parse_and(negated):
+                return False
+        return True
+
+    def parse_and(negated: bool) -> bool:
+        nonlocal pos
+        if not parse_not(negated):
+            return False
+        while peek() == "and":
+            pos += 1
+            if not parse_not(negated):
+                return False
+        return True
+
+    def parse_not(negated: bool) -> bool:
+        nonlocal pos
+        if peek() == "not":
+            pos += 1
+            return parse_not(not negated)
+        return parse_primary(negated)
+
+    def parse_primary(negated: bool) -> bool:
+        nonlocal pos
+        tok = peek()
+        if tok is None:
+            return False
+        if tok == "(":
+            pos += 1
+            if not parse_or(negated) or peek() != ")":
+                return False
+            pos += 1
+            return True
+        nxt = peek(1)
+        target = peek(2)
+        if (tok == "all" or tok.isdigit()) and nxt == "of" and target not in (None, "(", ")", "and", "or", "not"):
+            assert target is not None
+            pos += 3
+            (negated_refs if negated else positive).update(expand(target))
+            return True
+        if tok in ("and", "or", "not", ")", "of"):
+            return False
+        pos += 1
+        (negated_refs if negated else positive).update(expand(tok))
+        return True
+
+    if not parse_or(False) or pos != len(tokens):
+        return None
+    return positive, negated_refs
+
+
+def _exclusively_negated_names(detection: dict[Any, Any]) -> set[str]:
+    """Return selection names referenced only under negation across the condition(s)."""
+    condition = detection.get("condition")
+    if isinstance(condition, str):
+        exprs = [condition]
+    elif isinstance(condition, list) and all(isinstance(c, str) for c in condition):
+        exprs = condition
+    else:
+        return set()
+    if not exprs:
+        return set()
+    available = [str(k) for k in detection if str(k).lower() not in ("condition", "timeframe")]
+    positive: set[str] = set()
+    negated_refs: set[str] = set()
+    for expr in exprs:
+        parsed = _parse_condition_refs(expr, available)
+        if parsed is None:
+            return set()
+        pos_names, neg_names = parsed
+        positive |= pos_names
+        negated_refs |= neg_names
+    return negated_refs - positive
 
 
 def _detection_section(rule_body: str) -> str:
@@ -549,7 +691,7 @@ def _detection_section(rule_body: str) -> str:
     """
     lines = rule_body.splitlines()
     try:
-        start = next(i for i, line in enumerate(lines) if line.rstrip() == "detection:")
+        start = next(i for i, line in enumerate(lines) if re.match(r"^detection:[ \t]*(?:#.*)?$", line))
     except StopIteration:
         return ""
     collected: list[str] = []
@@ -562,7 +704,7 @@ def _detection_section(rule_body: str) -> str:
 
 
 def _without_filters(detection_text: str) -> str:
-    """The detection with its negated blocks removed.
+    """The detection with its exclusively negated blocks removed.
 
     A filter names what the rule excludes (``windowsupdate.com``,
     ``127.0.0.1``): benign values, not claims about the threat. The end-to-end
@@ -570,19 +712,43 @@ def _without_filters(detection_text: str) -> str:
     """
     import yaml
 
-    from hecate_agent.core.sigma_semantics import _negated_names
-
     try:
         detection = yaml.safe_load(detection_text)
     except yaml.YAMLError:
         return detection_text
     if not isinstance(detection, dict):
         return detection_text
-    negated = set(_negated_names(detection))
+    negated = _exclusively_negated_names(detection)
     if not negated:
         return detection_text
-    kept = {k: v for k, v in detection.items() if k not in negated}
+    kept = {k: v for k, v in detection.items() if str(k) not in negated}
     return yaml.safe_dump(kept, sort_keys=False, allow_unicode=True)
+
+
+def _detection_sections(rule_body: str) -> list[str]:
+    """Return auditable detection text for every YAML document in ``rule_body``."""
+    import yaml
+
+    try:
+        docs = list(yaml.safe_load_all(rule_body))
+    except yaml.YAMLError:
+        return [rule_body] if re.search(r"^---[ \t]*$", rule_body, re.M) else [_detection_section(rule_body) or rule_body]
+    non_empty = [doc for doc in docs if doc is not None]
+    if not non_empty:
+        return [rule_body]
+    sections: list[str] = []
+    for doc in non_empty:
+        if isinstance(doc, dict) and "detection" in doc and doc["detection"] is not None:
+            detection = doc["detection"]
+            if isinstance(detection, dict):
+                negated = _exclusively_negated_names(detection)
+                kept = {k: v for k, v in detection.items() if str(k) not in negated and str(k).lower() != "condition"}
+                sections.append("\n".join(_iter_strings(kept)))
+            else:
+                sections.append("\n".join(_iter_strings(detection)))
+        else:
+            sections.append(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+    return sections
 
 
 @dataclass
@@ -684,6 +850,8 @@ def _named_entities(prose: str) -> list[str]:
             found.append(cleaned)
 
     for match in _ACTOR_DESIGNATOR_RE.findall(prose):
+        if _TACTIC_ID_RE.fullmatch(match):
+            continue
         keep(match)
     for match in _MALWARE_COLLOCATION_RE.findall(prose):
         keep(match)
@@ -698,10 +866,18 @@ def _named_entities(prose: str) -> list[str]:
         for token in _ALLCAPS_FAMILY_RE.findall(sentence):
             # "T1036" fits the all-caps shape: H-0618's Grounding opened with five
             # technique IDs reported as "actor/malware name in no source".
-            if token.lower() in _ACRONYM_STOPWORDS or _TECHNIQUE_RE.fullmatch(token) or _CVE_RE.fullmatch(token):
+            if (
+                token.lower() in _ACRONYM_STOPWORDS
+                or _TECHNIQUE_RE.fullmatch(token)
+                or _TACTIC_ID_RE.fullmatch(token)
+                or _CVE_RE.fullmatch(token)
+            ):
                 continue
             keep(token)
     return found
+
+
+_UNC_PREFIX_RE = re.compile(r"(?:^|[\s'\"=,(\[;|]|(?<![A-Za-z])[A-Za-z0-9_.-]{2,}:)\\\\$")
 
 
 def _is_path_component(text: str, start: int) -> bool:
@@ -726,9 +902,11 @@ def _is_path_component(text: str, start: int) -> bool:
     if text[start - 1] not in "/\\":
         return False
     before = text[:start]
-    # `https://evil.com/x` and the protocol-relative `//evil.com` are URL
-    # authorities; the token there is the host, not a path segment.
-    return not before.endswith(("://", "//"))
+    # `https://evil.com/x`, protocol-relative `//evil.com`, and UNC
+    # `\\server\share` are authorities; the token there is a host, not a path segment.
+    if before.endswith(("://", "//")):
+        return False
+    return not _UNC_PREFIX_RE.search(before)
 
 
 def _looks_like_a_filename(value: str) -> bool:
@@ -738,8 +916,11 @@ def _looks_like_a_filename(value: str) -> bool:
 
 
 _PERMISSION_SCOPE_RE = re.compile(
-    r"^(?:[A-Za-z0-9_-]+)\.(?:(?:Read|ReadWrite|Write|Manage|Send|Access)(?:\.[A-Za-z0-9_-]+)?|All|Directory|Selected)$",
-    re.IGNORECASE,
+    r"^[A-Z][A-Za-z0-9_-]*\.(?:"
+    r"(?:Read|ReadWrite|Write|Manage|Send|Access|FullControl|ReadBasic)"
+    r"(?:\.(?:All|Directory|Selected|Shared|OwnedBy|Self|CreatedByApp|Organization|Restricted|AllProperties))?"
+    r"|Selected"
+    r")$"
 )
 
 
@@ -862,35 +1043,82 @@ def _names_unsupported(names: tuple[str, ...], evidence_words: set[str], techniq
     return True
 
 
-def technique_lacks_evidence(technique_id: str, names: tuple[str, ...], cti_text: str, research_text: str = "") -> bool:
+_AWS_REGION_RE = re.compile(
+    r"^(?:us|eu|ap|sa|ca|me|af|il|mx|cn)(?:-(?:gov|isob?|isoe))?"
+    r"-(?:north|south|east|west|central|northeast|northwest|southeast|southwest)-\d+$"
+)
+_T1078_EVIDENCE_RE = re.compile(
+    r"\b(?:valid\s+accounts?|compromised\s+credentials?|stolen\s+credentials?|default\s+credentials?)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_t1078(technique_id: str) -> bool:
+    return technique_id == "T1078" or technique_id.startswith("T1078.")
+
+
+def _technique_lacks_evidence(
+    technique_id: str,
+    names: tuple[str, ...],
+    combined_text: str,
+    evidence_words: set[str],
+) -> bool:
+    """Shared source-evidence check for both pre-draft filtering and post-draft auditing."""
+    if _is_t1078(technique_id):
+        return _T1078_EVIDENCE_RE.search(combined_text) is None
+    return _names_unsupported(names, evidence_words, technique_id)
+
+
+def _contains_token(text: str, value: str, kind: str) -> bool:
+    """Match ``value`` against ``text`` with token boundaries appropriate for ``kind``."""
+    escaped = re.escape(value.lower())
+    if kind == "ipv4":
+        pattern = rf"(?<![0-9a-z.]){escaped}(?![0-9]|\.[0-9])"
+    elif kind == "version":
+        pattern = rf"(?<![0-9.]){escaped}(?![0-9]|\.[0-9])"
+    elif kind == "ipv6":
+        pattern = rf"(?<![0-9a-z:]){escaped}(?![0-9a-z:]|\.[0-9])"
+    elif kind == "domain":
+        pattern = rf"(?<![a-z0-9.-]){escaped}(?![a-z0-9-]|\.[a-z0-9])"
+    elif kind == "hash":
+        pattern = rf"(?<![a-f0-9]){escaped}(?![a-f0-9])"
+    elif kind in ("cve", "entity"):
+        pattern = rf"(?<![a-z0-9]){escaped}(?![a-z0-9])"
+    else:
+        return value.lower() in text
+    return re.search(pattern, text) is not None
+
+
+def technique_lacks_evidence(
+    technique_id: str | None,
+    names: tuple[str, ...] | None,
+    cti_text: str | None,
+    research_text: str | None = "",
+) -> bool:
     """True when neither the CTI nor the research describes this technique.
 
     The same test the audit applies to a finished draft, available before the
     draft exists, so a model pick that would only be flagged UNSUPPORTED can
     be kept out of the frontmatter, the tactic list and the Sigma tags instead.
     """
-    upper = technique_id.upper()
-    combined = f"{cti_text}\n{research_text}".lower()
-    if upper.startswith("T1078"):
-        if not re.search(
-            r"\b(valid\s+accounts?|compromised\s+credentials?|stolen\s+credentials?|default\s+credentials?)\b",
-            combined,
-        ):
-            return True
-        return False
-    evidence_words = set(_WORD_RE.findall(cti_text.lower())) | set(_WORD_RE.findall(research_text.lower()))
-    return _names_unsupported(names, evidence_words, upper)
+    upper = technique_id.upper() if isinstance(technique_id, str) else ""
+    safe_names = tuple(n for n in (names or ()) if isinstance(n, str))
+    safe_cti = cti_text if isinstance(cti_text, str) else ""
+    safe_research = research_text if isinstance(research_text, str) else ""
+    combined = f"{safe_cti}\n{safe_research}".lower()
+    evidence_words = set(_WORD_RE.findall(combined))
+    return _technique_lacks_evidence(upper, safe_names, combined, evidence_words)
 
 
 def audit_draft(
     *,
-    draft_text: str,
-    cti_text: str,
-    research_text: str = "",
-    cti_techniques: list[str] | None = None,
+    draft_text: str | None,
+    cti_text: str | None,
+    research_text: str | None = "",
+    cti_techniques: Sequence[str | None] | None = None,
     technique_facts: dict[str, TechniqueFact] | None = None,
-    hunt_platforms: list[str] | None = None,
-    matched_techniques: list[str] | None = None,
+    hunt_platforms: Sequence[str | None] | None = None,
+    matched_techniques: Sequence[str | None] | None = None,
 ) -> GroundingReport:
     """Classify the draft's checkable claims against the evidence behind it.
 
@@ -906,32 +1134,37 @@ def audit_draft(
     uses (the deterministic phrase match), so they are reported as coming
     from the source's text rather than from the hypothesis.
     """
-    primary = cti_text.lower().replace("[.]", ".").replace("(.)", ".").replace("hxxp", "http").replace("[:]", ":")
-    secondary = research_text.lower().replace("[.]", ".").replace("(.)", ".").replace("hxxp", "http").replace("[:]", ":")
-    asserted_techniques = {t.upper() for t in (cti_techniques or [])}
-    wording_matched = {t.upper() for t in (matched_techniques or [])}
-    facts = {k.upper(): v for k, v in (technique_facts or {}).items()}
+    safe_draft = draft_text if isinstance(draft_text, str) else ""
+    safe_cti = cti_text if isinstance(cti_text, str) else ""
+    safe_research = research_text if isinstance(research_text, str) else ""
+    primary = safe_cti.lower().replace("[.]", ".").replace("(.)", ".").replace("hxxp", "http").replace("[:]", ":")
+    secondary = safe_research.lower().replace("[.]", ".").replace("(.)", ".").replace("hxxp", "http").replace("[:]", ":")
+    combined_evidence = f"{primary}\n{secondary}"
+    asserted_techniques = {t.upper() for t in (cti_techniques or []) if isinstance(t, str)}
+    wording_matched = {t.upper() for t in (matched_techniques or []) if isinstance(t, str)}
+    facts = {k.upper(): v for k, v in (technique_facts or {}).items() if isinstance(k, str) and v is not None}
 
-    def grade(value: str) -> tuple[str, str]:
+    def grade(value: str, kind: str = "") -> tuple[str, str]:
         """Rank one literal against primary then secondary evidence."""
         lowered = value.lower()
-        if lowered in primary:
+        if _contains_token(primary, lowered, kind):
             return "asserted", "in the source CTI"
-        if lowered in secondary:
+        if _contains_token(secondary, lowered, kind):
             return "corroborated", "only in the research document, which is itself generated"
-        endpoint_key = lowered
-        if endpoint_key not in _CLOUD_SERVICE_ENDPOINTS:
-            parts = endpoint_key.split(".")
-            if len(parts) >= 3 and parts[-2] == "amazonaws" and parts[-1] == "com":
-                base_service = parts[0] + ".amazonaws.com"
-                if base_service in _CLOUD_SERVICE_ENDPOINTS:
-                    endpoint_key = base_service
-        if endpoint_key in _CLOUD_SERVICE_ENDPOINTS:
-            aliases = _CLOUD_SERVICE_ENDPOINTS[endpoint_key]
-            if any(alias in primary for alias in aliases):
-                return "derived", "standard cloud service endpoint inferred from cited API / service in source CTI"
-            if any(alias in secondary for alias in aliases):
-                return "corroborated", "standard cloud service endpoint inferred from research context"
+        if kind == "domain":
+            endpoint_key = lowered
+            if endpoint_key not in _CLOUD_SERVICE_ENDPOINTS:
+                parts = endpoint_key.split(".")
+                if len(parts) == 4 and _AWS_REGION_RE.fullmatch(parts[1]) and parts[2] == "amazonaws" and parts[3] == "com":
+                    base_service = parts[0] + ".amazonaws.com"
+                    if base_service in _CLOUD_SERVICE_ENDPOINTS:
+                        endpoint_key = base_service
+            if endpoint_key in _CLOUD_SERVICE_ENDPOINTS:
+                aliases = _CLOUD_SERVICE_ENDPOINTS[endpoint_key]
+                if any(alias in primary for alias in aliases):
+                    return "derived", "standard cloud service endpoint inferred from cited API / service in source CTI"
+                if any(alias in secondary for alias in aliases):
+                    return "corroborated", "standard cloud service endpoint inferred from research context"
         return "unsupported", "in no source"
 
     report = GroundingReport()
@@ -944,7 +1177,8 @@ def audit_draft(
         seen.add(key)
         report.claims.append(GroundingClaim(kind=kind, value=value, status=status, note=note))
 
-    hunt_platforms = list(hunt_platforms or [])
+    safe_hunt_platforms = [p for p in (hunt_platforms or []) if isinstance(p, str)]
+    hunt_platforms_lower = {p.lower() for p in safe_hunt_platforms}
     evidence_words = set(_WORD_RE.findall(primary)) | set(_WORD_RE.findall(secondary))
 
     # --- ATT&CK techniques ------------------------------------------------
@@ -952,7 +1186,7 @@ def audit_draft(
     # asserted is stronger. The distinction is what a reviewer needs.
     # IDs listed as *not* mapped (capability only) are not claims: H-0618's
     # Grounding table listed T1113 after the draft had dropped it.
-    for technique in _TECHNIQUE_RE.findall(_BAS_SKIP_RE.sub(" ", _CAPABILITY_ONLY_RE.sub(" ", draft_text))):
+    for technique in _TECHNIQUE_RE.findall(_BAS_SKIP_RE.sub(" ", _CAPABILITY_ONLY_RE.sub(" ", safe_draft))):
         upper = technique.upper()
         fact = facts.get(upper)
 
@@ -977,19 +1211,21 @@ def audit_draft(
         # technique ATT&CK lists on eight or more platforms carries no scoping
         # signal and is excluded upstream, so it never reaches here with a
         # narrow list to contradict.
-        if fact is not None and fact.platforms and hunt_platforms and not (set(fact.platforms) & set(hunt_platforms)):
+        fact_platforms = tuple(p for p in (fact.platforms if fact is not None else ()) if isinstance(p, str))
+        if fact_platforms and hunt_platforms_lower and not ({p.lower() for p in fact_platforms} & hunt_platforms_lower):
             add(
                 "technique",
                 upper,
                 "unsupported",
                 "ATT&CK lists this technique on {} only, but the hunt scopes to {}".format(
-                    ", ".join(fact.platforms),
-                    ", ".join(hunt_platforms),
+                    ", ".join(fact_platforms),
+                    ", ".join(safe_hunt_platforms),
                 )
                 + note_suffix,
             )
             continue
 
+        fact_names = tuple(n for n in (fact.names if fact is not None else ()) if isinstance(n, str))
         if upper in asserted_techniques:
             add("technique", upper, "asserted", "named by the source CTI" + note_suffix)
         elif any(a.startswith(upper + ".") or upper.startswith(a + ".") for a in asserted_techniques):
@@ -1011,7 +1247,7 @@ def audit_draft(
                 "derived",
                 "matched in the source's wording; the source does not name the ID" + note_suffix,
             )
-        elif fact is not None and _names_unsupported(fact.names, evidence_words, upper):
+        elif fact_names and _technique_lacks_evidence(upper, fact_names, combined_evidence, evidence_words):
             # A real ID on the right platform can still be the wrong
             # technique. Observed on H-0002 (LabubaRAT): the source described
             # masquerading as NVIDIA software and abusing Microsoft build
@@ -1022,7 +1258,7 @@ def audit_draft(
                 "technique",
                 upper,
                 "unsupported",
-                "nothing in the CTI or research describes {}".format(" / ".join(f"'{n}'" for n in fact.names)) + note_suffix,
+                "nothing in the CTI or research describes {}".format(" / ".join(f"'{n}'" for n in fact_names)) + note_suffix,
             )
         else:
             add(
@@ -1035,52 +1271,72 @@ def audit_draft(
     # --- CVEs -------------------------------------------------------------
     # No generalisation story exists for a CVE: either a source names it or
     # the model made it up.
-    for cve in _CVE_RE.findall(draft_text):
-        status, note = grade(cve)
+    for cve in _CVE_RE.findall(safe_draft):
+        status, note = grade(cve, "cve")
         add("cve", cve.upper(), status, note)
 
     # --- Affected-version bounds --------------------------------------------
     # A cutoff decides which devices are in scope, and a model writes one as
     # readily as it writes a CVE: H-0021 and H-0025 scoped to "< V4.3.4.1"
     # with nothing in their claim evidence quoting it.
-    for version in _VERSION_BOUND_RE.findall(_YAML_BLOCK_RE.sub(" ", draft_text)):
-        status, note = grade(version)
+    prose = _YAML_BLOCK_RE.sub(" ", safe_draft)
+    for version in _VERSION_BOUND_RE.findall(prose):
+        status, note = grade(version, "version")
         add("version", version, status, f"affected-version bound {note}")
 
     # --- Named entities in prose ------------------------------------------
     # Rule bodies are excluded: a Sigma selection naming a family is derived
     # from the prose above it, not an independent claim, and auditing both
     # would double-count the same assertion.
-    prose = _YAML_BLOCK_RE.sub(" ", draft_text)
     for entity in _named_entities(prose):
-        status, note = grade(entity)
+        status, note = grade(entity, "entity")
         add("entity", entity, status, f"actor/malware name {note}")
 
     # --- Indicators inside generated rules --------------------------------
     # Scoped to each rule's `detection:` section because that is what would
     # actually be run. Prose legitimately paraphrases, and a rule's own
     # metadata legitimately cites sources -- see _detection_section.
-    for block in _YAML_BLOCK_RE.findall(draft_text):
+    for block in _YAML_BLOCK_RE.findall(safe_draft):
         # A block with no `detection:` key is not a runnable rule. Audit the
         # whole of it rather than skipping it: over-reporting on a malformed
         # rule is the safe error for an audit, and the Sigma validator
         # rejects those before they are ever attached to a hunt.
-        detection = _detection_section(block) or block
-        for pattern, label in ((_IPV4_RE, "ip"), (_DOMAIN_RE, "domain"), (_HASH_RE, "hash")):
-            # finditer, not findall: the filename check needs the character
-            # before the match, and a path separator never falls inside it.
-            for match in pattern.finditer(detection):
+        for detection in _detection_sections(block):
+            ipv6_spans: list[tuple[int, int]] = []
+            for match in _IPV6_RE.finditer(detection):
                 value = match.group(0)
+                if value == "::":
+                    continue
+                try:
+                    ipaddress.IPv6Address(value)
+                except ValueError:
+                    continue
+                ipv6_spans.append(match.span())
                 if _scaffolding(value):
                     continue
-                if label == "domain" and (
-                    _looks_like_a_filename(value)
-                    or _is_path_component(detection, match.start())
-                    or _looks_like_permission_scope(value)
-                ):
-                    continue
-                status, note = grade(value)
-                add("indicator", value, status, f"{label} {note}")
+                status, note = grade(value, "ipv6")
+                add("indicator", value, status, f"ip {note}")
+            for pattern, label, kind in (
+                (_IPV4_RE, "ip", "ipv4"),
+                (_DOMAIN_RE, "domain", "domain"),
+                (_HASH_RE, "hash", "hash"),
+            ):
+                # finditer, not findall: the path check needs the character
+                # before the match, and a path separator never falls inside it.
+                for match in pattern.finditer(detection):
+                    if kind == "ipv4" and any(start <= match.start() and match.end() <= end for start, end in ipv6_spans):
+                        continue
+                    value = match.group(0)
+                    if _scaffolding(value):
+                        continue
+                    if label == "domain" and (
+                        _looks_like_a_filename(value)
+                        or _is_path_component(detection, match.start())
+                        or _looks_like_permission_scope(value)
+                    ):
+                        continue
+                    status, note = grade(value, kind)
+                    add("indicator", value, status, f"{label} {note}")
 
     return report
 
