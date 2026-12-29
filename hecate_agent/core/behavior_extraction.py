@@ -168,7 +168,7 @@ def _report_primary_actor(passages: list[Passage]) -> str | None:
         if _CAMPAIGN_OPENER_RE.search(p.text) and not _ATTRIBUTION_UNCERTAIN_RE.search(p.text):
             actors = _ACTOR_ID_RE.findall(p.text)
             if len({a.lower().replace("-", "") for a in actors}) == 1:
-                return actors[0]
+                return str(actors[0])
         break
     return None
 
