@@ -104,6 +104,13 @@ def _passages(text: str) -> list[Passage]:
     return parts
 
 
+def report_passages(text: str) -> list[tuple[Passage, str]]:
+    """Share statement boundaries and heading exclusions across both readers."""
+    passages = _passages(text)
+    excluded = _exclusions(passages)
+    return [(p, excluded.get(p.id, "")) for p in passages]
+
+
 def _hold(text: str) -> str:
     if len(text.encode()) > 2300:
         return "oversize"
@@ -265,10 +272,22 @@ def extract_behaviors(text: str, session: SourceExtractionSession) -> dict[str, 
     events = []
     usage: dict[str, Any] = {}
     seen = set()
+    from hecate_agent.agents.llm.sigma.enterprise import process_pair
+
     gaps = _exclusions(passages)
     for p in passages:
         if p.id in gaps:
             continue
+        pair = process_pair(p.text)
+        if pair:
+            parent, verb, child = pair
+            event, reason = _verify(
+                {"id": p.id, "family": "process", "subject": parent, "action": verb, "object": child, "platform": "Windows"},
+                {p.id: p},
+            )
+            if event and not reason:
+                events.append(event)
+                continue
         if len(batch) >= 10 or sum(len(x.text.encode()) for x in [*batch.values(), p]) > 2350:
             batches.append(batch)
             batch = {}

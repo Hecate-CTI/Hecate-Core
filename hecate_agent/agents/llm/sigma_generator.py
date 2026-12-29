@@ -297,8 +297,27 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             platforms.append("linux")
 
         evidence = input_data.threat_intel or ""
+        from hecate_agent.agents.llm.sigma.enterprise import enterprise_rule, process_pair
         from hecate_agent.agents.llm.sigma.linux_events import linux_event
+        from hecate_agent.core.behavior_extraction import report_passages
 
+        # Use the exact same constrained process selector as report packs. A
+        # broad model proposal must not replace a stated parent-child pair.
+        pairs = {}
+        other_passages = False
+        if {p.lower() for p in platforms} == {"windows"} and (
+            not input_data.logsources or "process_creation" in input_data.logsources
+        ):
+            primary = evidence.partition("### VirusTotal Behavioral Pivot (Sandbox Execution Context)")[0]
+            for passage, excluded in report_passages(primary):
+                if excluded:
+                    continue
+                if process_pair(passage.text):
+                    profile = enterprise_rule(passage.text)
+                    if profile and profile.sigma:
+                        pairs[profile.code] = profile
+                else:
+                    other_passages = True
         linux = linux_event(evidence)
         if linux and (
             input_data.techniques != [linux.technique]
@@ -319,6 +338,10 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             logsources = _platform_consistent_logsources(logsources, platforms)
 
         model_sources = [] if linux else [name for name in logsources if name not in EVENTS]
+        if pairs:
+            model_sources = [src for src in model_sources if src != "process_creation"]
+            if "process_creation" not in logsources:
+                logsources = [*logsources, "process_creation"]
         if not self.llm_enabled and (model_sources or input_data.review_rules):
             return AgentResult(
                 success=False,
@@ -357,6 +380,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         from concurrent.futures import ThreadPoolExecutor
 
         omitted: List[str] = []
+        if pairs and other_passages:
+            warnings.append("Process coverage is limited to explicit parent-child pairs. Review other passages separately.")
         # Each worker owns its cache; merge only after it finishes. Reviews live
         # for this execution and are keyed by the complete reviewer prompt.
         completed_reviews: Dict[str, RuleReview] = {}
@@ -378,6 +403,17 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 elif rule_problems:
                     warnings.append(f"rejected rule: {source_name}: {'; '.join(rule_problems)}")
 
+        for pair in pairs.values():
+            if pair.sigma:
+                rules.append(
+                    SigmaRule(
+                        logsource_category="process_creation",
+                        title=pair.title,
+                        rule_yaml=pair.sigma,
+                        origin="deterministic",
+                        level="low",
+                    )
+                )
         if linux:
             generated, problem = self._ioc_rule(
                 input_data, category=linux.category, rule_platform="linux", label="Linux event",

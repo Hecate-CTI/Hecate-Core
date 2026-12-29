@@ -14,9 +14,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from hecate_agent.core.behavior_extraction import TELEMETRY
+from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 
 _FIELD = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*(?:\.[a-zA-Z_][a-zA-Z_0-9]*)+")
 _VALUE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_ .:/-]{0,119}")
@@ -97,9 +99,6 @@ class Selection:
     observation: Observation
     stream: Stream
     terms: dict[str, str]
-
-    def render(self) -> str:
-        return "any where " + " and ".join(f"{k} == {json.dumps(v)}" for k, v in sorted(self.terms.items()))
 
 
 def _matches(text: str, vocabulary: dict[str, list[str]]) -> list[str]:
@@ -207,15 +206,14 @@ def _select(obs: Observation, inventory: Inventory) -> tuple[Selection | None, l
     return candidates[0], []
 
 
-def _sigma(title: str, key: str, selection: Selection) -> dict[str, Any]:
+def _sigma(title: str, selection: Selection) -> dict[str, Any]:
     # The caller applies host or tenant scoping and the approved time window.
     return {
         "title": title,
-        "id": str(uuid.uuid5(uuid.NAMESPACE_URL, key)),
         "status": "experimental",
         "description": "Check the selected operation against approved changes and expected workflows.",
         "logsource": {"service": selection.stream.dataset.replace(".", "_").replace("-", "_")},
-        "detection": {"selection": {k + "|cased": v for k, v in selection.terms.items()}, "condition": "selection"},
+        "detection": {"selection": {k + "|cased": v for k, v in sorted(selection.terms.items())}, "condition": "selection"},
         "falsepositives": ["Authorized operations, scheduled automation and support workflows"],
         "level": "low",
     }
@@ -225,16 +223,39 @@ def _candidate(steps: list[Selection], seconds: int | None = None) -> dict[str, 
     first = steps[0]
     s = first.stream
     keys: list[str] = [s.scope]
-    query = first.render()
+    title = s.dataset + " · " + " then ".join(x.terms[s.operation_field] for x in steps)
+    documents = [_sigma(title, step) for step in steps]
+    clauses = []
+    for doc, step in zip(documents, steps, strict=True):
+        # Stable ordering preserves existing rule IDs. Use the same validated
+        # backend for a single event and each event inside a sequence.
+        result = SigmaTranspiler().transpile(yaml.safe_dump(doc), ["elastic_eql"])["elastic_eql"]
+        if not result.success or not result.query or not result.query.startswith("any where "):
+            raise ValueError("No supported exact Elastic translation")
+        # A backend alias, dropped predicate, wildcard or changed operator
+        # invalidates the mapping. Keep the inventory as the authority.
+        remaining = result.query.removeprefix("any where ")
+        for i, (field, literal) in enumerate(sorted(step.terms.items())):
+            prefix = (" and " if i else "") + field + " == "
+            if not remaining.startswith(prefix):
+                raise ValueError("Translation changed a mapped predicate")
+            value, end = json.JSONDecoder().raw_decode(remaining[len(prefix) :])
+            if value != literal:
+                raise ValueError("Translation changed a mapped literal")
+            remaining = remaining[len(prefix) + end :]
+        if remaining:
+            raise ValueError("Unexpected extra predicate")
+        clauses.append(result.query)
+    query = clauses[0]
     if seconds is not None:
         assert s.principal
         keys.append(s.principal)
         present = "".join(f' and {k} != null and {k} != ""' for k in keys)
         query = f"sequence by {', '.join(keys)} with maxspan={seconds}s\n" + "\n".join(
-            "  [" + step.render() + present + "]" for step in steps
+            "  [" + clause + present + "]" for clause in clauses
         )
     key = hashlib.sha256((s.scope + "\n" + query).encode()).hexdigest()
-    title = s.dataset + " · " + " then ".join(x.terms[s.operation_field] for x in steps)
+    documents[0]["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
     terms = [step.terms for step in steps]
     targets = [
         " and ".join(f"{k} = {v}" for k, v in sorted(step.terms.items()) if k not in {"event.dataset", s.operation_field})
@@ -260,7 +281,7 @@ def _candidate(steps: list[Selection], seconds: int | None = None) -> dict[str, 
         ]
         + (["The same subject maps to stable join keys. Event timestamps preserve the reported order."] if seconds else []),
         "evidence": [[step.observation.reference for step in steps]],
-        "sigma": None if seconds else _sigma(title, key, first),
+        "sigma": None if seconds else documents[0],
     }
 
 

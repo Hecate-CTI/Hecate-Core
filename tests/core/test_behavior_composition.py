@@ -144,3 +144,26 @@ def test_literal_paths_are_exact_and_platform_cannot_be_silently_dropped():
         ("/tmp/x.txt", "/tmp/x"),
     ]:
         assert not compose([event(f"Alex moved {target}.", "moved", span)], mapping)["candidates"]
+
+
+@pytest.mark.parametrize("change", ["dropped_field", "literal", "extra_condition"])
+def test_compilation_rejects_backend_semantic_drift(monkeypatch, change):
+    from types import SimpleNamespace
+
+    from hecate_agent.core.sigma_transpiler import SigmaTranspiler
+
+    original = SigmaTranspiler.transpile
+
+    def altered(*args, **kwargs):
+        query = original(*args, **kwargs)["elastic_eql"].query
+        if change == "literal":
+            query = query.replace("freeze", "other")
+        elif change == "dropped_field":
+            query = query.split(" and ")[0]
+        else:
+            query += " or true"
+        return {"elastic_eql": SimpleNamespace(success=True, query=query)}
+
+    monkeypatch.setattr(SigmaTranspiler, "transpile", altered)
+    with pytest.raises(ValueError):
+        compose(pair(), inventory())

@@ -862,7 +862,13 @@ class SigmaTranspiler:
         with _QUERY_CACHE_LOCK:
             query = _QUERY_CACHE.get(key) if cacheable else None
         if query is None:
-            query = self._transpile_single_target(self.normalize_rule_for_backend(rule_yaml, target), target)
+            doc = yaml.safe_load(rule_yaml) if target == self.TARGET_ELASTIC and "x_hecate_profile" in rule_yaml else None
+            if isinstance(doc, dict) and "x_hecate_profile" in doc:
+                from hecate_agent.agents.llm.sigma.enterprise import profile_eql
+
+                query = profile_eql(doc)
+            else:
+                query = self._transpile_single_target(self.normalize_rule_for_backend(rule_yaml, target), target)
         validation = self.validator.validate(target, query)
         if "x_hecate_file_activity" in rule_yaml and target not in {self.TARGET_ELASTIC, self.TARGET_MDE}:
             doc = yaml.safe_load(rule_yaml)

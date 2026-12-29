@@ -150,3 +150,11 @@ def test_damaged_batch_respects_budget_and_preserves_accepted_rows():
     assert len(result["events"]) == 1 and result["incomplete"]
     assert result["gaps"][0]["reason"] == "budget_exhausted"
     assert provider.complete.call_count == 1
+
+
+def test_direct_pair_is_verified_without_model_and_respects_heading():
+    sentence = "On Windows, comet.exe spawned orbit.exe."
+    result, provider = run(sentence + "\n# Recommendations\nOn Windows, other.exe launched example.exe.", [])
+    provider.complete.assert_not_called()
+    assert [(e["subject"], e["object"]) for e in result["events"]] == [("comet.exe", "orbit.exe")]
+    assert result["gaps"][-1]["reason"] == "advice"

@@ -86,3 +86,48 @@ def test_inputs_change_selectors_without_polluting_other_builds(first, other, li
     assert rule == enterprise_rule(first)
     if rule.sigma:
         assert yaml.safe_load(rule.sigma)["id"] != yaml.safe_load(different.sigma)["id"]
+
+
+@pytest.mark.parametrize("field", ["detection", "logsource", "parameter", "profile"])
+def test_profile_translation_is_bound_to_verified_predicates(field):
+    from hecate_agent.core.sigma_transpiler import SigmaTranspiler
+
+    rule = enterprise_rule("On a Windows workstation, comet.exe launched orbit.exe.")
+    translator = SigmaTranspiler()
+    query = translator.transpile(rule.sigma, ["elastic_eql"])["elastic_eql"]
+    assert query.success and query.query == rule.eql
+    doc = yaml.safe_load(rule.sigma)
+    if field == "parameter":
+        doc["x_hecate_profile"]["values"][0] = "*.exe"
+    elif field == "profile":
+        doc["x_hecate_profile"]["id"] = "WIN-02"
+    elif field == "logsource":
+        doc["logsource"]["product"] = "linux"
+    else:
+        doc["detection"] = {"selection": {"Image": "comet.exe"}, "condition": "selection"}
+    result = translator.transpile(yaml.safe_dump(doc), ["elastic_eql"])["elastic_eql"]
+    assert not result.success and not result.query
+
+
+def test_agent_uses_the_same_exact_profile_once_and_excludes_secondary_context():
+    from hecate_agent.agents.llm.sigma_generator import SigmaGenerationInput, SigmaGeneratorAgent
+
+    sentence = "On Windows, comet.exe launched orbit.exe."
+    source = "\n".join(
+        [
+            sentence,
+            sentence,
+            "### VirusTotal Behavioral Pivot (Sandbox Execution Context)",
+            "On Windows, unrelated.exe started other.exe.",
+        ]
+    )
+    result = SigmaGeneratorAgent(llm_enabled=False).execute(
+        SigmaGenerationInput(
+            hypothesis="Check direct process starts.",
+            platforms=["Windows"],
+            logsources=["process_creation"],
+            threat_intel=source,
+        )
+    )
+    assert result.success and len(result.data.rules) == 1
+    assert result.data.rules[0].rule_yaml == enterprise_rule(sentence).sigma

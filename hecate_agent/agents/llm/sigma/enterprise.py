@@ -103,11 +103,25 @@ def _specs() -> dict[str, Any]:
     return dict(json.loads(files("hecate_agent.data").joinpath("generation/enterprise.json").read_text(encoding="utf-8")))
 
 
-def _specific(text: str) -> tuple[str, tuple[str, ...]] | None:
+_EXE = r"([A-Za-z0-9_][A-Za-z0-9_-]{0,62}\.exe)"
+_PROCESS = re.compile(
+    rf"(?:On Windows, |Windows: |On a Windows workstation, |The Windows process ){_EXE} (spawned|launched|started) {_EXE}[.]?",
+    re.I | re.ASCII,
+)
+
+
+def process_pair(text: str) -> tuple[str, str, str] | None:
+    match = _PROCESS.fullmatch(text.strip())
+    if match:
+        return match[1], match[2], match[3]
+    return None
+
+
+def specific_event(text: str) -> tuple[str, tuple[str, ...]] | None:
     """Constrained names only. Do not accept paths, commands or query fragments."""
-    name = r"([A-Za-z0-9_][A-Za-z0-9_-]{0,62}\.exe)"
+    if pair := process_pair(text):
+        return "WIN-01", (pair[0], pair[2])
     for code, pattern in (
-        ("WIN-01", rf"(?:On Windows, |Windows: ){name} (?:spawned|launched|started) {name}"),
         ("AD-01", r"Active Directory: (?:a )?member (?:was )?added to (?:the )?group (?:with )?RID ([1-9][0-9]{0,8})"),
         (
             "M365-02",
@@ -129,7 +143,7 @@ def _route(text: str) -> tuple[str, tuple[str, ...]] | None:
         return None
     if text.endswith("?") or text.startswith(("`", "{", "<", ">")):
         return None
-    if exact := _specific(text):
+    if exact := specific_event(text):
         return exact
     if text.lower().startswith(("on windows, ", "windows: ", "microsoft graph: ", "active directory: ")):
         return None
@@ -220,6 +234,29 @@ def enterprise_rule(text: str) -> EnterpriseRule | None:
     if not route:
         return None
     profile, values = route
+    code, spec = _definition(profile, values)
+    title, doc = spec["title"], spec.get("sigma")
+    eql = spec.get("native", "")
+    sigma = None
+    if doc:
+        doc.update(
+            id=str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(doc, sort_keys=True))), status="experimental", author="Hecate"
+        )
+        doc["x_hecate_profile"] = {"id": profile, "values": list(values)}
+        sigma = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+        SigmaCollection.from_yaml(sigma)
+        from hecate_agent.core.sigma_transpiler import SigmaTranspiler
+
+        result = SigmaTranspiler().transpile(sigma, ["elastic_eql"])["elastic_eql"]
+        if not result.success or not result.query:
+            raise ValueError(f"Failed enterprise translation for {code}")
+        eql = result.query
+    if not eql:
+        raise ValueError("Missing profile query")
+    return EnterpriseRule(code, profile, title, tuple(spec["techniques"]), tuple(spec["fields"]), eql, sigma, values)
+
+
+def _definition(profile: str, values: tuple[str, ...]) -> tuple[str, dict[str, Any]]:
     spec = deepcopy(_specs()[profile])
     code = profile
     title = spec["title"]
@@ -261,14 +298,30 @@ def enterprise_rule(text: str) -> EnterpriseRule | None:
             for key in ("tags", "references"):
                 if not doc.get(key):
                     doc.pop(key, None)
-    sigma = None
-    if doc:
-        doc.update(
-            id=str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(doc, sort_keys=True))), status="experimental", author="Hecate"
-        )
-        sigma = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
-        SigmaCollection.from_yaml(sigma)
-        eql = _render(doc)
-    if not eql:
-        raise ValueError("Missing profile query")
-    return EnterpriseRule(code, profile, title, tuple(spec["techniques"]), tuple(spec["fields"]), eql, sigma, values)
+    spec.update(title=title, native=eql)
+    return code, spec
+
+
+def profile_eql(doc: dict[str, Any]) -> str:
+    """Only apply the pilot field mapping to a verified, unmodified profile."""
+    marker = doc["x_hecate_profile"]
+    if not isinstance(marker, dict) or set(marker) != {"id", "values"}:
+        raise ValueError("Invalid profile metadata")
+    name, values = marker["id"], marker["values"]
+    if not isinstance(name, str) or name not in _specs() or not isinstance(values, list):
+        raise ValueError("Unknown profile")
+    if values:
+        forms = {
+            "WIN-01": "On Windows, {} launched {}",
+            "AD-01": "Active Directory: member added to group RID {}",
+            "M365-02": "Microsoft Graph: application granted permission {}",
+        }
+        if name not in forms or len(values) != forms[name].count("{}") or not all(isinstance(v, str) for v in values):
+            raise ValueError("Invalid profile parameters")
+        if specific_event(forms[name].format(*values)) != (name, tuple(values)):
+            raise ValueError("Invalid profile literals")
+    _, spec = _definition(name, tuple(values))
+    expected = spec.get("sigma")
+    if not expected or any(doc.get(k) != expected[k] for k in ("logsource", "detection")):
+        raise ValueError("Profile semantics changed. Review the mapping before translation")
+    return _render(expected)
