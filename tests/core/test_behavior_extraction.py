@@ -233,3 +233,85 @@ def test_rejects_product_names_as_platform_and_generic_or_passive_verbs():
     cap, provider = run("ToolZ has a module for loading PowerShell scripts.", [])
     provider.complete.assert_not_called()
     assert cap["gaps"][0]["reason"] == "capability" and cap["events"] == []
+
+
+def test_prose_abbreviations_month_may_and_coordinated_infinitives():
+    # Abbreviations like U.S. must not split a single sentence into fragments.
+    abbr = "ActorX compromised six U.S. state networks in May 2021."
+    res, _ = run(
+        abbr,
+        [
+            {
+                "id": 1,
+                "subject": "ActorX",
+                "action": "compromised",
+                "object": "six U.S. state networks",
+                "platform": "",
+                "family": "network",
+            }
+        ],
+    )
+    assert res["passages"] == 1
+    assert not res["incomplete"] and [e["action"] for e in res["events"]] == ["compromised"]
+
+    # Capitalized month "May" in a date passes, while modal "may" stays blocked.
+    modal, provider = run("ActorX may compromise state networks.", [])
+    provider.complete.assert_not_called()
+    assert modal["gaps"][0]["reason"] == "uncertain"
+
+    early_may, _ = run(
+        "Initial access occurred as early as May 2021, and ActorX exfiltrated files.",
+        [
+            {
+                "id": 1,
+                "subject": "ActorX",
+                "action": "exfiltrated",
+                "object": "files",
+                "platform": "",
+                "family": "network",
+            }
+        ],
+    )
+    assert len(early_may["events"]) == 1 and not early_may["incomplete"]
+
+    # Coordinated infinitives stay reported_purpose, not completed reported_activity.
+    coord = "APT29 used phishing to compromise accounts and leverage their access."
+    c_res, _ = run(
+        coord,
+        [
+            {
+                "id": 1,
+                "subject": "APT29",
+                "action": "compromise",
+                "object": "accounts",
+                "platform": "",
+                "family": "account",
+            },
+            {
+                "id": 1,
+                "subject": "APT29",
+                "action": "leverage",
+                "object": "their access",
+                "platform": "",
+                "family": "account",
+            },
+        ],
+    )
+    assert [e["claim"] for e in c_res["events"]] == ["reported_purpose", "reported_purpose"]
+
+    # A completed past-tense verb after "and" stays reported_activity.
+    done = "Operator used a script to check status and deleted the log."
+    d_res, _ = run(
+        done,
+        [
+            {
+                "id": 1,
+                "subject": "Operator",
+                "action": "deleted",
+                "object": "the log",
+                "platform": "",
+                "family": "file",
+            }
+        ],
+    )
+    assert [e["claim"] for e in d_res["events"]] == ["reported_activity"]
