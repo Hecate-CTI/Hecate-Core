@@ -13,6 +13,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from hecate_agent.core.data_rules import client_system
+
 
 def _search_query(query: str) -> str:
     query = query.lstrip()
@@ -90,6 +92,7 @@ class SplunkClient:
             headers["Authorization"] = auth_header
         self.session.headers.update(headers)
 
+    @client_system()
     def _request(
         self,
         method: str,

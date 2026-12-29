@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 import click
 from rich.console import Console
 
+from hecate_agent.commands.data_rules import labelled_input
 from hecate_agent.core.cost_tracker import format_cost
 
 # soft_wrap=True: this file's human-readable agent output (bulleted
@@ -319,6 +320,7 @@ def _run_sigma_generator(
     default="table",
     help="Output format",
 )
+@labelled_input
 def run(  # noqa: C901
     agent_name: str,
     threat_intel: Optional[str],

@@ -49,6 +49,7 @@ version's complete, authoritative command and option list.
 | [`hecate-agent similar`](#hecate-agent-similar) | AI Optimization | Find similar hunts using semantic search |
 | [`hecate-agent monitor`](#hecate-agent-monitor) | Monitoring | Live terminal dashboard for pipeline activity, host resources, and usage |
 | [`hecate-agent eval`](#hecate-agent-eval) | Model Quality | Score a model against known-answer fixtures |
+| [`hecate-agent data-rules`](#hecate-agent-data-rules) | Data Rules | Show, approve or revoke cloud models for private data |
 | [`hecate-agent eval-suite`](#hecate-agent-eval-suite) | Model Quality | Run 20 frozen task cases with quality, latency and cost reports |
 | [`hecate-agent eval-compare`](#hecate-agent-eval-compare) | Model Quality | Compare compatible reports offline and check regressions |
 | [`hecate-agent mcp serve`](#hecate-agent-mcp-serve) | Integration | Serve Hecate operations as MCP tools |
@@ -90,6 +91,7 @@ version's complete, authoritative command and option list.
 - [hecate-agent investigate promote](#hecate-agent-investigate-promote)
 - [hecate-agent attack gap](#hecate-agent-attack-gap)
 - [hecate-agent eval](#hecate-agent-eval)
+- [hecate-agent data-rules](#hecate-agent-data-rules)
 - [hecate-agent eval-suite](#hecate-agent-eval-suite)
 - [hecate-agent eval-compare](#hecate-agent-eval-compare)
 - [hecate-agent mcp serve](#hecate-agent-mcp-serve)
@@ -2897,6 +2899,22 @@ hecate-agent attack gap --generate --limit 10
 ### Exit Codes
 
 - `0`: Success (or no STIX data, with a message)
+
+---
+
+## hecate-agent data-rules
+
+Show or change where this workspace's private data may go. See
+[Data rules](CONFIGURATION.md#data-rules).
+
+```bash
+hecate-agent data-rules status
+hecate-agent data-rules approve-cloud --by "Dana Client" --client-name acme.example --client-name ACME-
+hecate-agent data-rules revoke-cloud --by "Dana Client"
+```
+
+`research new`, `agent run`, `eval` and `eval-suite` take `--public-by NAME` to
+label their input public. Without it the input is private.
 
 ---
 

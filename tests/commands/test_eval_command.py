@@ -26,7 +26,7 @@ class TestEvalCommand:
     def test_table_output_shows_score(self, runner: CliRunner) -> None:
         with patch("hecate_agent.core.llm_provider.create_provider", return_value=MagicMock()):
             with patch("hecate_agent.core.eval_harness.run_eval", return_value=_fake_report()):
-                result = runner.invoke(eval_cmd, [])
+                result = runner.invoke(eval_cmd, ["--public-by", "Tester"])
 
         assert result.exit_code == 0
         assert "Score: 1/1" in result.output
@@ -35,7 +35,7 @@ class TestEvalCommand:
     def test_json_output_is_valid_json(self, runner: CliRunner) -> None:
         with patch("hecate_agent.core.llm_provider.create_provider", return_value=MagicMock()):
             with patch("hecate_agent.core.eval_harness.run_eval", return_value=_fake_report()):
-                result = runner.invoke(eval_cmd, ["--output", "json"])
+                result = runner.invoke(eval_cmd, ["--public-by", "Tester", "--output", "json"])
 
         assert result.exit_code == 0
         parsed = json.loads(result.output)
@@ -45,20 +45,20 @@ class TestEvalCommand:
     def test_provider_and_model_overrides_are_passed_through(self, runner: CliRunner) -> None:
         with patch("hecate_agent.core.llm_provider.create_provider", return_value=MagicMock()) as mock_create:
             with patch("hecate_agent.core.eval_harness.run_eval", return_value=_fake_report()):
-                runner.invoke(eval_cmd, ["--provider", "ollama", "--model", "qwen2.5:14b-instruct-q4_K_M"])
+                runner.invoke(eval_cmd, ["--public-by", "Tester", "--provider", "ollama", "--model", "qwen2.5:14b-instruct-q4_K_M"])
 
         mock_create.assert_called_once_with({"provider": "ollama", "model": "qwen2.5:14b-instruct-q4_K_M"})
 
     def test_no_overrides_passes_none_to_create_provider(self, runner: CliRunner) -> None:
         with patch("hecate_agent.core.llm_provider.create_provider", return_value=MagicMock()) as mock_create:
             with patch("hecate_agent.core.eval_harness.run_eval", return_value=_fake_report()):
-                runner.invoke(eval_cmd, [])
+                runner.invoke(eval_cmd, ["--public-by", "Tester"])
 
         mock_create.assert_called_once_with(None)
 
     def test_provider_creation_failure_aborts_cleanly(self, runner: CliRunner) -> None:
         with patch("hecate_agent.core.llm_provider.create_provider", side_effect=RuntimeError("no provider configured")):
-            result = runner.invoke(eval_cmd, [])
+            result = runner.invoke(eval_cmd, ["--public-by", "Tester"])
 
         assert result.exit_code != 0
         assert "no provider configured" in result.output
@@ -71,7 +71,7 @@ class TestEvalCommand:
         )
         with patch("hecate_agent.core.llm_provider.create_provider", return_value=MagicMock()):
             with patch("hecate_agent.core.eval_harness.run_eval", return_value=report):
-                result = runner.invoke(eval_cmd, [])
+                result = runner.invoke(eval_cmd, ["--public-by", "Tester"])
 
         assert "Failed fixtures" in result.output
         assert "T1003.001" in result.output
@@ -90,7 +90,7 @@ class TestEvalCommand:
                 ):
                     result = runner.invoke(
                         eval_cmd,
-                        ["--tier", "simple", "--write-gate", "research_synthesize", "--fail-under", "0.5"],
+                        ["--public-by", "Tester", "--tier", "simple", "--write-gate", "research_synthesize", "--fail-under", "0.5"],
                     )
         assert result.exit_code == 0
         assert "Demotion gate written" in result.output

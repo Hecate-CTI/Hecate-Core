@@ -108,6 +108,8 @@ class SourceExtractionSession:
         depth: int = 0,
         validate: Callable[[str], bool],
     ) -> str:
+        from hecate_agent.core.data_rules import effective_provider
+        from hecate_agent.core.llm_provider import LLMProvider
         from hecate_agent.core.llm_router import LLMRouter, create_router
 
         started = time.monotonic()
@@ -131,6 +133,8 @@ class SourceExtractionSession:
                 if isinstance(provider, LLMRouter)
                 else provider
             )
+            # Key the cache on the model that would really answer under the data rules.
+            backend = effective_provider(backend, messages) if isinstance(backend, LLMProvider) else backend
             identity = {
                 attr: getattr(backend, attr, None)
                 for attr in ("provider_name", "model", "model_id", "base_url", "region", "num_ctx", "think")

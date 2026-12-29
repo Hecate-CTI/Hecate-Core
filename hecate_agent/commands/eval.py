@@ -14,6 +14,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from hecate_agent.commands.data_rules import labelled_input, require_same_model
+
 console = Console()
 
 EVAL_EPILOG = """
@@ -118,6 +120,7 @@ def _print_eval_report(report: Any) -> None:
         "this locked capability for simple-tier routing (e.g. research_synthesize)."
     ),
 )
+@labelled_input
 def eval_cmd(
     provider: Optional[str],
     model: Optional[str],
@@ -153,6 +156,7 @@ def eval_cmd(
         console.print(f"[red]Could not create LLM provider: {exc}[/red]")
         raise click.Abort()
 
+    require_same_model(llm_provider)
     fixtures = build_grounded_fixtures() if grounded else None
 
     if output_format == "table":

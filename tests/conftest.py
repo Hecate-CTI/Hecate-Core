@@ -27,6 +27,8 @@ _ENV_VARS_TO_ISOLATE = (
     "HECATE_LLM_COMPLEX_PROVIDER",
     "HECATE_LLM_COMPLEX_MODEL",
     "HECATE_LLM_COMPLEX_BASE_URL",
+    "HECATE_LOCAL_LLM_MODEL",
+    "HECATE_LOCAL_LLM_BASE_URL",
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "SPLUNK_HOST",
@@ -41,6 +43,22 @@ _ENV_VARS_TO_ISOLATE = (
 def _isolate_live_operator_env(monkeypatch):
     for var in _ENV_VARS_TO_ISOLATE:
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _public_test_input(request):
+    """Label test input public, as a person would, so these tests keep covering cloud and web paths.
+
+    The data-rules tests opt out: they check what happens without a label.
+    """
+    if "data_rules" in request.node.path.parts:
+        yield
+        return
+    from hecate_agent.core import data_rules
+
+    token = data_rules._job.set(data_rules.Job(data_rules.PUBLIC))
+    yield
+    data_rules._job.reset(token)
 
 
 @pytest.fixture(autouse=True)

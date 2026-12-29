@@ -3,6 +3,7 @@
 import logging
 from typing import Optional
 
+from hecate_agent.core import data_rules
 from hecate_agent.core.envelope import build_envelope
 from hecate_agent.mcp.server import _json_result, get_workspace
 
@@ -31,6 +32,7 @@ def register_agent_tools(mcp: "MCPServer") -> None:  # type: ignore[name-defined
             "template-based output without one)."
         ),
     )
+    @data_rules.job()  # a model is calling, not a person, so the input is private
     def agent_run_hypothesis(
         threat_intel: str,
         research_id: Optional[str] = None,
@@ -154,6 +156,7 @@ def register_agent_tools(mcp: "MCPServer") -> None:  # type: ignore[name-defined
             "Creates a research document (R-XXXX.md) in the workspace."
         ),
     )
+    @data_rules.job()  # a model is calling, not a person, so the input is private
     def agent_run_researcher(
         topic: str,
         technique: Optional[str] = None,

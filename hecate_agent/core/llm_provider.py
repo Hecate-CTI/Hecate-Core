@@ -582,9 +582,13 @@ class LLMProvider(ABC):
         # with automatic exponential backoff on HTTP 429 rate limits and circuit breaker
         # fast-failing during sustained upstream outages.
         if "complete" in cls.__dict__:
+            from hecate_agent.core.data_rules import guarded_model_call
             from hecate_agent.core.llm_activity import recorded
 
-            cls.complete = recorded(with_circuit_breaker(retry_on_rate_limit(cls.__dict__["complete"])))  # type: ignore[method-assign]
+            # The data rules go outermost: no retry, breaker or tier setting is above them.
+            cls.complete = guarded_model_call(  # type: ignore[method-assign]
+                recorded(with_circuit_breaker(retry_on_rate_limit(cls.__dict__["complete"])))
+            )
 
     @abstractmethod
     def complete(
@@ -1239,6 +1243,12 @@ def _autodetect_provider(model: Optional[str], effective: Dict[str, Any]) -> LLM
             num_ctx=_ollama_num_ctx(effective),
             think=_ollama_think(effective),
         )
+
+    if os.getenv("HECATE_LOCAL_LLM_MODEL"):
+        from hecate_agent.core.data_rules import local_model
+
+        provider: LLMProvider = local_model()
+        return provider
 
     raise RuntimeError(
         "No LLM provider could be determined. Set one of: "

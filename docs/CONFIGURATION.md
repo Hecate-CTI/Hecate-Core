@@ -533,3 +533,30 @@ Schema containing only requested field names and types. It includes no expected
 answers, enums or array lengths. Existing prompt profiles, reviewed questions,
 expected answers and grading thresholds are unchanged; compare models using the
 same profile. This evaluation profile does not change production agent prompts.
+
+## Data rules
+
+Every input is public or private. Input without a label is private, and only a
+person can label it public: `--public-by NAME` on `research new`, `agent run`,
+`eval` and `eval-suite`. Input that arrives through the MCP server is always private.
+
+| Label | Models | Web search, enrichment, page fetches |
+|---|---|---|
+| `public` | Any configured model | Allowed |
+| `private` | Local model only, unless the client approved cloud models | Refused |
+| `restricted` (client logs, query results, credentials, host names) | Local model only, always | Refused |
+
+- A job takes the strictest label of anything in it. Loading
+  `knowledge/environment.md`, or a stored hunt or research file without
+  `data_label: public`, makes it private.
+- The local model is `HECATE_LOCAL_LLM_MODEL`, an Ollama model at
+  `HECATE_LOCAL_LLM_BASE_URL` on this machine or network. Models that Ollama
+  runs in its own cloud do not count, and neither do other local APIs, because
+  they can forward to a cloud.
+- If the local model fails, the job stops with an error. It never falls back to the cloud.
+- `hecate-agent data-rules approve-cloud --by NAME --client-name acme.example`
+  lets a client approve cloud models for private data in their workspace. It
+  records who and when in `.hecate/cloud-approval.json`. List every client
+  domain and host-name prefix: a bare host name such as `WS-0142` cannot be
+  recognised otherwise. Use `status` and `revoke-cloud` to check or withdraw it.
+- Each call's label, model and destination go to `.hecate/data-calls.jsonl`, never its content.

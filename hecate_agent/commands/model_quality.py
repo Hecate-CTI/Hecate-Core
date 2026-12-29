@@ -10,6 +10,7 @@ from typing import Any
 
 import click
 
+from hecate_agent.commands.data_rules import labelled_input, require_same_model
 from hecate_agent.core import model_quality
 from hecate_agent.core.model_quality import DEFAULT_SUITE, compare_reports, load_suite, rescore_report, run_suite
 from hecate_agent.core.model_quality_io import interruptible, load_report, reserve_report, write_checkpoint
@@ -37,6 +38,7 @@ from hecate_agent.core.model_quality_io import interruptible, load_report, reser
 @click.option(
     "--report", type=click.Path(path_type=Path), help="Write a JSON artifact; refuses to overwrite an existing file."
 )
+@labelled_input
 def eval_suite_cmd(
     suite: Path,
     validate_only: bool,
@@ -100,6 +102,7 @@ def eval_suite_cmd(
                     backend = create_provider({"provider": provider, "model": model})
                 except Exception as exc:
                     raise click.ClickException("Provider setup failed: " + type(exc).__name__) from None
+                require_same_model(backend)
                 with interruptible():
                     payload = run_suite(
                         backend,

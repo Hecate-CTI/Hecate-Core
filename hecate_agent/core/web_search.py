@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
+from hecate_agent.core.data_rules import require_outside
 from hecate_agent.core.sqlite_utils import connect_sqlite
 
 logger = logging.getLogger(__name__)
@@ -367,6 +368,7 @@ class TavilySearchClient:
             logger.info("Search cache HIT for query: %s", query)
             return cached_response
 
+        require_outside("web search")
         client = self._get_client()
 
         start_time = time.time()

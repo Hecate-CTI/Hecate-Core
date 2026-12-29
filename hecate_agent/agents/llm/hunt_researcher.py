@@ -20,6 +20,7 @@ from hecate_agent.agents.base import AgentResult, LLMAgent
 from hecate_agent.core.telemetry_examples import render_examples
 from hecate_agent.core.telemetry_mapping import documented_data_sources, map_findings
 from hecate_agent.core.workspace import knowledge_file
+from hecate_agent.core.data_rules import include_document
 from hecate_agent.core.hunting_knowledge import EVIDENCE_RULES, load_environment_context, load_stage_guidance
 
 logger = logging.getLogger(__name__)
@@ -562,9 +563,11 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
             # Determine search depth based on input
             search_depth = "basic" if input_data.depth == "basic" else "advanced"
 
-            # Execute skills 1-4 in parallel when backends differ. A shared
+            # Web research runs before the workspace's own context is loaded:
+            # that context is private, and a private job may not search the web.
+            # Within each pair, run in parallel when backends differ. A shared
             # local/simple backend serializes better than queueing 4 GPU jobs.
-            from concurrent.futures import ThreadPoolExecutor
+            from hecate_agent.core.data_rules import LabelledThreadPoolExecutor
 
             from hecate_agent.core.llm_escalate import backends_differ
             from hecate_agent.core.llm_router import LLMRouter
@@ -575,7 +578,7 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
                 if isinstance(provider, LLMRouter) and not backends_differ(provider)
                 else 4
             )
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            with LabelledThreadPoolExecutor(max_workers=max_workers) as executor:
                 future_1 = executor.submit(
                     self._skill_1_system_research,
                     input_data.topic,
@@ -589,6 +592,8 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
                     search_depth,
                     input_data.web_search_enabled,
                 )
+                skill_1 = future_1.result()
+                skill_2 = future_2.result()
                 future_3 = executor.submit(
                     self._skill_3_telemetry_mapping,
                     input_data.topic,
@@ -599,8 +604,6 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
                     input_data.topic,
                 )
 
-                skill_1 = future_1.result()
-                skill_2 = future_2.result()
                 skill_3 = future_3.result()
                 skill_4 = future_4.result()
 
@@ -953,6 +956,7 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
             )
 
             for hunt in similar_hunts:
+                include_document(hunt, f"past hunt {hunt['hunt_id']}")
                 sources.append(
                     {
                         "title": "{}: {}".format(

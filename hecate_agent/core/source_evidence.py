@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from hecate_agent.core.data_rules import require_outside
 from hecate_agent.core.public_http import (
     DISALLOWED_EXTENSIONS,
     DISALLOWED_PATHS,
@@ -402,6 +403,7 @@ def fetch_page_text(url: str, timeout: float = 20.0) -> str:
     import os
     from bs4 import BeautifulSoup
 
+    require_outside("the report's web page")
     safe_url = assert_safe_fetch_url(url)
     url_path = (urlsplit(safe_url).path or "").strip()
     if url_path and _NON_HTML_MEDIA_EXT_RE.search(url_path):

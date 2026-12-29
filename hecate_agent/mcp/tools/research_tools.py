@@ -2,6 +2,7 @@
 
 from typing import Optional
 
+from hecate_agent.core import data_rules
 from hecate_agent.mcp.server import _json_result, get_workspace
 
 
@@ -75,6 +76,7 @@ def register_research_tools(mcp: "MCPServer") -> None:  # type: ignore[name-defi
             "Also saves an R-XXXX document to the research directory."
         ),
     )
+    @data_rules.job()  # a model is calling, not a person, so the input is private
     def research_new(
         topic: str,
         technique: Optional[str] = None,

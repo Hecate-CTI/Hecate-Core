@@ -16,6 +16,7 @@ from rich.table import Table
 
 from datetime import datetime
 from hecate_agent.agents.llm.hunt_researcher import ResearchOutput, research_grounding
+from hecate_agent.commands.data_rules import labelled_input
 from hecate_agent.core.cost_tracker import format_cost
 
 console = Console()
@@ -144,6 +145,7 @@ def research() -> None:
 )
 @click.option("--no-web-search", is_flag=True, help="Skip web search (offline mode)")
 @click.option("--output", "output_format", type=click.Choice(["table", "json"]), default="table")
+@labelled_input
 def new(
     topic: str,
     technique: Optional[str],

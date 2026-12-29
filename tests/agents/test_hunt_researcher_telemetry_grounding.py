@@ -30,6 +30,12 @@ from hecate_agent.agents.llm.hunt_researcher import _NO_TELEMETRY_KEY_FINDING, H
 from hecate_agent.core.llm_provider import LLMProvider, LLMResponse
 
 
+@pytest.fixture(autouse=True)
+def _no_client_context(monkeypatch):
+    """These tests cover the research prompts, not the data rules: a loaded environment.md would make the job private."""
+    monkeypatch.setattr("hecate_agent.agents.llm.hunt_researcher.load_environment_context", lambda **_: "")
+
+
 class _Provider(LLMProvider):
     """Captures prompts and returns a caller-supplied response shape."""
 

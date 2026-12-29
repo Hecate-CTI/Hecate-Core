@@ -394,7 +394,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         # rules of which none survived validation. Per-source, each response is
         # short, a failure costs one rule instead of all six, and the field
         # guidance can be narrowed to the category actually being written.
-        from concurrent.futures import ThreadPoolExecutor
+        from hecate_agent.core.data_rules import LabelledThreadPoolExecutor
 
         omitted: List[str] = []
         if pairs and other_passages:
@@ -404,7 +404,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         completed_reviews: Dict[str, RuleReview] = {}
         jobs: List[Tuple[str, Dict[str, RuleReview]]] = [(source, {}) for source in model_sources]
 
-        with ThreadPoolExecutor(max_workers=min(len(jobs) or 1, 6)) as executor:
+        with LabelledThreadPoolExecutor(max_workers=min(len(jobs) or 1, 6)) as executor:
             futures = {
                 executor.submit(self._generate_for_logsource, input_data, logsource, cache): (logsource, cache)
                 for logsource, cache in jobs
@@ -604,7 +604,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         warnings: List[str] = []
 
         model_rules = [r for r in rules if r.origin == "model"]
-        from concurrent.futures import ThreadPoolExecutor
+        from hecate_agent.core.data_rules import LabelledThreadPoolExecutor
 
         def _review_one(rule: SigmaRule) -> Tuple[SigmaRule, Optional[Any], Optional[Exception]]:
             try:
@@ -618,7 +618,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         review_map: Dict[int, Any] = {}
         if model_rules:
-            with ThreadPoolExecutor(max_workers=min(len(model_rules), 6)) as executor:
+            with LabelledThreadPoolExecutor(max_workers=min(len(model_rules), 6)) as executor:
                 for rule, rev, exc in executor.map(_review_one, model_rules):
                     review_map[id(rule)] = (rev, exc)
 

@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+from hecate_agent.core.data_rules import PRIVATE, include
 from hecate_agent.core.workspace import knowledge_file
 
 # Compact, example-free guidance is enabled by default. The older raw section
@@ -122,6 +123,8 @@ def load_environment_context(
         body = ""
     if not body:
         return _bounded_text("Workspace environment unavailable; local telemetry and coverage are unknown.", max_chars)
+    # Client field names, hosts and tooling. Joining a prompt makes the job private.
+    include(PRIVATE, "knowledge/environment.md")
     header = (
         "Workspace environment (declared context, not independent verification):\n"
         "Unknown/template values do not establish collection. CTI cannot prove local telemetry exists.\n"
