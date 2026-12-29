@@ -21,7 +21,7 @@ def query_otx_indicator(indicator_type: str, indicator: str) -> str:
     """
     key = _setting("OTX_API_KEY") or _setting("HECATE_RUNNER_OTX_API_KEY")
     if not key:
-        return report("OTX_API_KEY not configured.", "unconfigured")
+        return report("OTX_API_KEY not configured.", 'unconfigured')
 
     headers = {
         "X-OTX-API-KEY": key,
@@ -102,11 +102,11 @@ def query_otx_indicator(indicator_type: str, indicator: str) -> str:
             else:
                 if pdns_hosts:
                     return report(f"0 Pulses | Passive DNS: {', '.join(pdns_hosts)}")
-                return report("Not observed in OTX Pulses.", "missing")
+                return report("Not observed in OTX Pulses.", 'missing')
         elif resp.status_code == 404:
-            return report("No record on OTX.", "missing")
+            return report("No record on OTX.", 'missing')
         elif resp.status_code in (401, 403):
-            return report("OTX Auth Error (check OTX_API_KEY).", "errors")
+            return report("OTX Auth Error (check OTX_API_KEY).", 'errors')
         return report(f"OTX error: HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying OTX: {e}")
@@ -154,3 +154,5 @@ def query_otx_pdns(indicator: str, is_ip: bool = False) -> List[Dict[str, Any]]:
     except Exception:
         pass
     return []
+
+

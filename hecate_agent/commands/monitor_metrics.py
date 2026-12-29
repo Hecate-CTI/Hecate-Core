@@ -1150,7 +1150,9 @@ def _collect_siem_drift_metrics(workspace: Optional[Path] = None) -> SiemDriftMe
                         metrics.last_audited = str(row[1])
 
             with contextlib.suppress(sqlite3.OperationalError):
-                live_row = conn.execute("SELECT COUNT(*), MAX(timestamp) FROM audit_sweeps WHERE dry_run = 0").fetchone()
+                live_row = conn.execute(
+                    "SELECT COUNT(*), MAX(timestamp) FROM audit_sweeps WHERE dry_run = 0"
+                ).fetchone()
                 if live_row and live_row[0] is not None:
                     metrics.live_sweeps_conducted = int(live_row[0])
                     if live_row[1]:

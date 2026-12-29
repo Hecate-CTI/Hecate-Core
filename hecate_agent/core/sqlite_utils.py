@@ -55,3 +55,4 @@ def connect_sqlite_ro(
         except sqlite3.OperationalError:
             pass
     return conn
+

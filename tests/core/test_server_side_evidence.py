@@ -490,8 +490,7 @@ def test_a_quoted_block_takes_the_side_of_the_clause_that_introduces_it() -> Non
     segment = (
         f"{lead} two batch scripts run a locally staged copy of XMRig right on the operator's own host: "
         'cd /d "C:\\Users\\Public\\xmrig" C:\\Users\\Public\\xmrig\\xmrig.exe -o 45.155.102.89:10128 -t 4 --keepalive '
-        + "--donate-level 0 "
-        * 20
+        + "--donate-level 0 " * 20
     )
     at = segment.index("xmrig.exe")
     assert passage_status(segment, at, at + 9)[0] == "context"

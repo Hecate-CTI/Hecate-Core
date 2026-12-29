@@ -86,7 +86,9 @@ def test_resolve_capability_tiers_from_config(monkeypatch: pytest.MonkeyPatch) -
     assert mapping["source_extraction"] == "simple"  # untouched default
 
 
-def test_resolve_capability_tiers_blocks_locked_demotion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_resolve_capability_tiers_blocks_locked_demotion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.delenv("HECATE_LLM_ALLOW_DEMOTION", raising=False)
     monkeypatch.setenv("HECATE_LLM_DEMOTION_GATES", str(tmp_path / "missing.json"))
     mapping = resolve_capability_tiers({"defaults": {"hypothesis": "simple"}})
@@ -167,7 +169,9 @@ def test_apply_recommended_capability_tiers() -> None:
     assert router.resolve_tier(capability="hypothesis") == "complex"
 
 
-def test_router_complete_tags_call_log(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_router_complete_tags_call_log(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import json
 
     from hecate_agent.core import llm_activity
@@ -211,21 +215,21 @@ def test_llm_agent_uses_router_by_default(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_environment_can_route_extraction_to_cloud_without_moving_routine_work(monkeypatch):
     monkeypatch.setenv("HECATE_LLM_CAPABILITY_TIERS", '{"source_extraction":"complex"}')
-    mapping = resolve_capability_tiers({"defaults": {"source_extraction": "simple"}})
+    mapping = resolve_capability_tiers({"defaults":{"source_extraction":"simple"}})
     assert mapping["source_extraction"] == "complex"
     assert mapping["research_summarize"] == mapping["feed_classification"] == "simple"
     assert mapping["sigma_draft"] == mapping["sigma_review"] == "complex"
 
 
 @pytest.mark.parametrize("value", ["not-json", "[]", '{"source_extraction":"cloud"}', '{"source_extraction":[]}'])
-def test_invalid_environment_routing_does_not_silently_fall_back(monkeypatch, value):
+def test_invalid_environment_routing_does_not_silently_fall_back(monkeypatch,value):
     monkeypatch.setenv("HECATE_LLM_CAPABILITY_TIERS", value)
     with pytest.raises(ValueError, match="HECATE_LLM_CAPABILITY_TIERS"):
         resolve_capability_tiers()
 
 
-def test_environment_override_cannot_bypass_complex_tier_demotion_gate(monkeypatch, tmp_path):
-    monkeypatch.delenv("HECATE_LLM_ALLOW_DEMOTION", raising=False)
-    monkeypatch.setenv("HECATE_LLM_DEMOTION_GATES", str(tmp_path / "missing"))
+def test_environment_override_cannot_bypass_complex_tier_demotion_gate(monkeypatch,tmp_path):
+    monkeypatch.delenv("HECATE_LLM_ALLOW_DEMOTION",raising=False)
+    monkeypatch.setenv("HECATE_LLM_DEMOTION_GATES",str(tmp_path / "missing"))
     monkeypatch.setenv("HECATE_LLM_CAPABILITY_TIERS", '{"sigma_draft":"simple"}')
     assert resolve_capability_tiers()["sigma_draft"] == "complex"

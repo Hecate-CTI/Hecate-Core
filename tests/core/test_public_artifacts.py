@@ -9,16 +9,11 @@ from hecate_agent.core.public_artifacts import public_hunt_record
 def test_public_projection_never_copies_sessions_evidence_or_validation_claims(monkeypatch):
     private = {
         "frontmatter": {
-            "hunt_id": "H-0001",
-            "title": "Reviewed title",
-            "status": "planning",
-            "hunter": "private-operator",
-            "customer": "private-customer",
-            "true_positives": 5,
-            "bas_verification": {"status": "verified_true_positive"},
+            "hunt_id": "H-0001", "title": "Reviewed title", "status": "planning",
+            "hunter": "private-operator", "customer": "private-customer",
+            "true_positives": 5, "bas_verification": {"status": "verified_true_positive"},
         },
-        "content": "private raw report",
-        "file_path": "/private/workspace/hunt.md",
+        "content": "private raw report", "file_path": "/private/workspace/hunt.md",
         "lock_sections": {"CHECK": "private query results"},
     }
     monkeypatch.setattr(
@@ -36,6 +31,8 @@ def test_public_projection_never_copies_sessions_evidence_or_validation_claims(m
 def test_legacy_core_writer_cannot_bypass_runner_policy(monkeypatch):
     from hecate_agent.orchestrator.misp_publisher import publish_hunt_to_misp
 
-    monkeypatch.setattr("httpx.post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Direct external write")))
+    monkeypatch.setattr(
+        "httpx.post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Direct external write"))
+    )
     with pytest.raises(RuntimeError, match="retired"):
         publish_hunt_to_misp("Test", "Not a reviewed finding", ["candidate.example"])

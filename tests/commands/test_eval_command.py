@@ -45,9 +45,7 @@ class TestEvalCommand:
     def test_provider_and_model_overrides_are_passed_through(self, runner: CliRunner) -> None:
         with patch("hecate_agent.core.llm_provider.create_provider", return_value=MagicMock()) as mock_create:
             with patch("hecate_agent.core.eval_harness.run_eval", return_value=_fake_report()):
-                runner.invoke(
-                    eval_cmd, ["--public-by", "Tester", "--provider", "ollama", "--model", "qwen2.5:14b-instruct-q4_K_M"]
-                )
+                runner.invoke(eval_cmd, ["--public-by", "Tester", "--provider", "ollama", "--model", "qwen2.5:14b-instruct-q4_K_M"])
 
         mock_create.assert_called_once_with({"provider": "ollama", "model": "qwen2.5:14b-instruct-q4_K_M"})
 
@@ -92,16 +90,7 @@ class TestEvalCommand:
                 ):
                     result = runner.invoke(
                         eval_cmd,
-                        [
-                            "--public-by",
-                            "Tester",
-                            "--tier",
-                            "simple",
-                            "--write-gate",
-                            "research_synthesize",
-                            "--fail-under",
-                            "0.5",
-                        ],
+                        ["--public-by", "Tester", "--tier", "simple", "--write-gate", "research_synthesize", "--fail-under", "0.5"],
                     )
         assert result.exit_code == 0
         assert "Demotion gate written" in result.output

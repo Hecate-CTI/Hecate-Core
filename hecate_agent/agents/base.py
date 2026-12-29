@@ -492,7 +492,10 @@ class LLMAgent(Agent[InputT, OutputT]):
             if parsed is not None:
                 return parsed
 
-        raise ValueError("Failed to parse JSON from LLM response. Response text (first 500 chars): {}".format(cleaned[:500]))
+        raise ValueError(
+            "Failed to parse JSON from LLM response. "
+            "Response text (first 500 chars): {}".format(cleaned[:500])
+        )
 
     def _log_llm_metrics(
         self,

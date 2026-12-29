@@ -17,7 +17,7 @@ def query_abuseipdb_ip(ip: str) -> str:
     """Query AbuseIPDB for IP abuse confidence score, reports, ISP, and usage type."""
     key = _setting("ABUSEIPDB_API_KEY")
     if not key:
-        return report("ABUSEIPDB_API_KEY not configured.", "unconfigured")
+        return report("ABUSEIPDB_API_KEY not configured.", 'unconfigured')
     url = "https://api.abuseipdb.com/api/v2/check"
     headers = {
         "Key": key,
@@ -42,11 +42,13 @@ def query_abuseipdb_ip(ip: str) -> str:
                 parts.append(f"Country: {country}")
             return report(" | ".join(parts))
         elif resp.status_code in (401, 403):
-            return report("AbuseIPDB Auth Error (check ABUSEIPDB_API_KEY).", "errors")
+            return report("AbuseIPDB Auth Error (check ABUSEIPDB_API_KEY).", 'errors')
         elif resp.status_code == 429:
-            return report("AbuseIPDB rate limit exceeded.", "errors")
+            return report("AbuseIPDB rate limit exceeded.", 'errors')
         elif resp.status_code in (404, 422):
-            return report("No data on AbuseIPDB.", "missing")
+            return report("No data on AbuseIPDB.", 'missing')
         return report(f"AbuseIPDB error: HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying AbuseIPDB: {e}")
+
+

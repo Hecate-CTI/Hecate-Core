@@ -27,7 +27,9 @@ def _contexts(names: list[str]) -> Iterator[dict[str, bool]]:
         yield {name: not name.lower().startswith("filter") for name in names}
 
 
-def _admits(detection: dict[str, Any], field: str, ordinary: Any, comparison: Any, *, selection: str | None = None) -> bool:
+def _admits(
+    detection: dict[str, Any], field: str, ordinary: Any, comparison: Any, *, selection: str | None = None
+) -> bool:
     """Can this field make a nonmatch fire while other selections stay fixed?
 
     Preserve the full Boolean condition, including OR, NOT and wildcards.
@@ -48,7 +50,10 @@ def _admits(detection: dict[str, Any], field: str, ordinary: Any, comparison: An
         for item in alternatives:
             if not isinstance(item, dict):
                 continue
-            predicates = [(value, extract_modifiers(key)) for key, value in item.items() if base_field(key).lower() == field]
+            predicates = [
+                (value, extract_modifiers(key)) for key, value in item.items()
+                if base_field(key).lower() == field
+            ]
             if not predicates:
                 continue
 
@@ -79,7 +84,6 @@ def _admits(detection: dict[str, Any], field: str, ordinary: Any, comparison: An
     except ValueError:
         return False
     for context in _contexts(free):
-
         def fires(index: int) -> bool:
             states = {**context, **{k: pair[index] for k, pair in fixed.items()}}
             return ConditionEvaluator(condition, states, tokens=tokens).evaluate()
@@ -114,7 +118,10 @@ def precision_problem(detection: dict[str, Any], category: str, description: str
                         address = str(ipaddress.ip_network(value, strict=False).network_address)
                     except ValueError:
                         continue
-                    if any(_admits(detection, field, bad, address, selection=name) for bad in (None, "invalid-address")):
+                    if any(
+                        _admits(detection, field, bad, address, selection=name)
+                        for bad in (None, "invalid-address")
+                    ):
                         return (
                             "A destination exclusion accepts missing or malformed DestinationIp. "
                             "Require a positive IP or CIDR match on the same branch before excluding ranges."
@@ -126,11 +133,15 @@ def precision_problem(detection: dict[str, Any], category: str, description: str
                     return "An ordinary cookie separator satisfies the rule. Match the relevant cookie value."
             if field == "cs-uri-query":
                 for quote in ("'", "%27"):
-                    if quote in values and _admits(detection, field, f"filter[name]=O{quote}Brien", "filter[name]=Obrien"):
+                    if quote in values and _admits(
+                        detection, field, f"filter[name]=O{quote}Brien", "filter[name]=Obrien"
+                    ):
                         return "An apostrophe in an ordinary filter value suffices. Require corroborating syntax."
                 if re.search(r"\b(?:parameter|minion[ _-]?id|registration id)\b", description, re.I):
                     for sep in (";", "%3b", "|", "%7c"):
-                        if sep in values and _admits(detection, field, f"id=normal&note=a{sep}b", "id=normal&note=ab"):
+                        if sep in values and _admits(
+                            detection, field, f"id=normal&note=a{sep}b", "id=normal&note=ab"
+                        ):
                             return "An unrelated query parameter can trigger the rule. Scope the test to the named value."
             if category == "process_creation" and field == "parentimage":
                 # A bare service name can occur in an unrelated parent directory.
@@ -147,9 +158,7 @@ def precision_problem(detection: dict[str, Any], category: str, description: str
                     # Preserve co-required command-line literals in separate
                     # selectors when testing whether a filename supplies a flag.
                     args = [
-                        arg
-                        for _, other in blocks(detection)
-                        for k, v in other.items()
+                        arg for _, other in blocks(detection) for k, v in other.items()
                         if base_field(k).lower() == field and "contains" in extract_modifiers(k)
                         for arg in (v if isinstance(v, list) else [v])
                         if isinstance(arg, str) and not arg.startswith("-") and flag not in arg
@@ -158,7 +167,6 @@ def precision_problem(detection: dict[str, Any], category: str, description: str
                         if _admits(detection, field, f"app {arg} report{flag}ata.txt", f"app {arg} report.txt"):
                             return "A short option matches inside a filename. Require argument boundaries for the switch."
     return None
-
 
 def context_review(detection: dict[str, Any], category: str, level: str) -> str | None:
     """Keep low-priority investigation leads, flag broad claims for analyst review."""

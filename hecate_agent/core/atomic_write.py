@@ -28,7 +28,9 @@ def default_file_mode() -> int:
 DEFAULT_FILE_MODE = default_file_mode()
 
 
-def atomic_write_text(path: Path, content: str, mode: int = DEFAULT_FILE_MODE, *, newline: str | None = None) -> None:
+def atomic_write_text(
+    path: Path, content: str, mode: int = DEFAULT_FILE_MODE, *, newline: str | None = None
+) -> None:
     """Write `content` to `path` atomically (write to a temp file in the same
     directory, then rename over the destination).
 

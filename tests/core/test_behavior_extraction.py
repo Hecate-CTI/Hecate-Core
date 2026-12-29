@@ -165,16 +165,7 @@ def test_rejects_product_names_as_platform_and_generic_or_passive_verbs():
     sharepoint_text = "During SharePoint exploitation, actors exfiltrated files."
     result, _ = run(
         sharepoint_text,
-        [
-            {
-                "id": 1,
-                "subject": "actors",
-                "action": "exfiltrated",
-                "object": "files",
-                "platform": "SharePoint",
-                "family": "network",
-            }
-        ],
+        [{"id": 1, "subject": "actors", "action": "exfiltrated", "object": "files", "platform": "SharePoint", "family": "network"}],
     )
     assert len(result["events"]) == 1
     assert not result["incomplete"]
@@ -187,16 +178,7 @@ def test_rejects_product_names_as_platform_and_generic_or_passive_verbs():
     # Generic / stative verbs rejected.
     generic, _ = run(
         "ActorX uses a custom algorithm for encryption.",
-        [
-            {
-                "id": 1,
-                "subject": "ActorX",
-                "action": "uses",
-                "object": "a custom algorithm for encryption",
-                "platform": "",
-                "family": "network",
-            }
-        ],
+        [{"id": 1, "subject": "ActorX", "action": "uses", "object": "a custom algorithm for encryption", "platform": "", "family": "network"}],
     )
     assert generic["events"] == [] and generic["issues"][0]["reason"] == "non_specific_action"
 

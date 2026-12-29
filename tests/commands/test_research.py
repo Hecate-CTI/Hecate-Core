@@ -463,9 +463,7 @@ def test_independent_research_carries_no_source_only_banner() -> None:
     assert "Source support unverified" in md
 
 
-@pytest.mark.parametrize(
-    ("searches", "expected"), [(0, "source-only"), (1, "web-search-unverified"), (7, "web-search-unverified")]
-)
+@pytest.mark.parametrize(("searches", "expected"), [(0, "source-only"), (1, "web-search-unverified"), (7, "web-search-unverified")])
 def test_grounding_follows_the_actual_search_count(searches: int, expected: str) -> None:
     from hecate_agent.agents.llm.hunt_researcher import research_grounding
 

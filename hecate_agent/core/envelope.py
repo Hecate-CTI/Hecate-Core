@@ -141,7 +141,7 @@ def build_envelope(
 
     if not persist_dir or not artifact_name:
         raise ValueError(
-            "build_envelope: Gate B fired (byte_count > threshold) but persist_dir and artifact_name were not both supplied"
+            "build_envelope: Gate B fired (byte_count > threshold) but " "persist_dir and artifact_name were not both supplied"
         )
 
     artifact_rel = Path(artifact_name)

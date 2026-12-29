@@ -1,5 +1,4 @@
 """Shared rejection policy for generated Sigma rules and their consumers."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -26,8 +25,7 @@ def review_block_reason(document: Any, *, filename: str = "") -> Optional[str]:
     detection = document.get("detection")
     if isinstance(source, Mapping) and isinstance(detection, dict):
         problem = precision_problem(
-            detection,
-            str(source.get("category") or ""),
+            detection, str(source.get("category") or ""),
             f"{document.get('title', '')} {document.get('description', '')}",
         )
         if problem:

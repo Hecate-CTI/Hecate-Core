@@ -782,7 +782,8 @@ class SubsumptionEngine:
             shared_fields=shared_fields,
             divergent_fields=divergent_fields,
             explanation=(
-                f"Rules have non-subsuming, divergent constraints on category '{rule_a.category}' (similarity: {max_sim:.0%})."
+                f"Rules have non-subsuming, divergent constraints on category '{rule_a.category}' "
+                f"(similarity: {max_sim:.0%})."
             ),
             rule_a_file=rule_a.file_path,
             rule_b_file=rule_b.file_path,

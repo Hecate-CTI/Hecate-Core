@@ -190,9 +190,13 @@ def eval_cmd(
         if gate.allowed:
             path = write_demotion_gate(gate)
             if output_format == "table":
-                console.print(f"[green]Demotion gate written[/green] for `{write_gate}` → {path}")
+                console.print(
+                    f"[green]Demotion gate written[/green] for `{write_gate}` → {path}"
+                )
         elif output_format == "table":
-            console.print(f"[yellow]Demotion gate not written[/yellow] for `{write_gate}`: {gate.reason}")
+            console.print(
+                f"[yellow]Demotion gate not written[/yellow] for `{write_gate}`: {gate.reason}"
+            )
 
     if output_format == "json":
         payload = report.to_dict()
@@ -209,7 +213,9 @@ def eval_cmd(
 
     _print_eval_report(report)
     if threshold is not None and report.score < threshold:
-        console.print(f"\n[red]Score {report.score:.3f} is below fail-under {threshold:.3f}[/red]")
+        console.print(
+            f"\n[red]Score {report.score:.3f} is below fail-under {threshold:.3f}[/red]"
+        )
         raise SystemExit(1)
 
 

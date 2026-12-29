@@ -917,7 +917,8 @@ def _generate_enrichment_summary_body(
         }
         pool = _get_inner_pool()
         futures = {
-            key: pool.submit(_query_provider_bounded, rec, service, fn, d, "domain") for key, (service, fn) in tasks.items()
+            key: pool.submit(_query_provider_bounded, rec, service, fn, d, "domain")
+            for key, (service, fn) in tasks.items()
         }
         got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
         vt_res = got["vt"]
@@ -1002,7 +1003,8 @@ def _generate_enrichment_summary_body(
             }
             pool = _get_inner_pool()
             futures = {
-                key: pool.submit(_query_provider_bounded, rec, service, fn, cve, "cve") for key, (service, fn) in tasks.items()
+                key: pool.submit(_query_provider_bounded, rec, service, fn, cve, "cve")
+                for key, (service, fn) in tasks.items()
             }
             got = _await_named_futures(futures, deadline=deadline, per_provider_timeout=per_provider_timeout)
             otx_res = got["otx"]

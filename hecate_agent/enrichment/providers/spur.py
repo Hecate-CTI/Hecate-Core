@@ -73,18 +73,18 @@ def query_spur_ip(ip: str) -> str:
     """Query Spur.us Context API for residential proxies, VPN tunnels, and bulletproof infrastructure."""
     clean_ip = refang(ip).strip()
     if not clean_ip:
-        return report("Invalid IP address.", "skipped")
+        return report("Invalid IP address.", 'skipped')
 
     try:
         addr = ipaddress.ip_address(clean_ip)
         if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved:
-            return report("Private/internal IP address.", "skipped")
+            return report("Private/internal IP address.", 'skipped')
     except ValueError:
         return report(f"Invalid IP address: {clean_ip}")
 
     key = _setting("SPUR_API_KEY")
     if not key:
-        return report("SPUR_API_KEY not configured.", "unconfigured")
+        return report("SPUR_API_KEY not configured.", 'unconfigured')
 
     now = time.time()
     cached = _SPUR_CACHE.get(clean_ip)
@@ -143,3 +143,5 @@ def query_spur_ip(ip: str) -> str:
     summary = " | ".join(parts) if parts else "No threat or proxy signals reported."
     _SPUR_CACHE[clean_ip] = (now, summary, data)
     return report(summary)
+
+

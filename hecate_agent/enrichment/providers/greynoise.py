@@ -120,14 +120,14 @@ def extract_greynoise_context(ip: str) -> Dict[str, Any]:
 def query_greynoise_ip(ip: str) -> str:
     key = _setting("GREYNOISE_API_KEY")
     if not key:
-        return report("GREYNOISE_API_KEY not configured.", "unconfigured")
+        return report("GREYNOISE_API_KEY not configured.", 'unconfigured')
     gn = extract_greynoise_context(ip)
     if gn["raw_status"] in (401, 403):
         return report(f"GreyNoise Auth/API Error: {gn['raw_status']}")
     if gn["classification"] == "error":
         return report(f"GreyNoise API Error: {gn['raw_status']}")
     if gn["classification"] == "unseen":
-        return report("No mass-internet scanning observed on GreyNoise (Unseen / Targeted).", "missing")
+        return report("No mass-internet scanning observed on GreyNoise (Unseen / Targeted).", 'missing')
 
     tag_str = f" | Tags: {', '.join(gn['tags'][:3])}" if gn.get("tags") else ""
     actor = gn.get("actor") or "Unknown"
@@ -139,4 +139,6 @@ def query_greynoise_ip(ip: str) -> str:
         return report(f"Mass Internet Scanner ({classification}) | Actor: {actor}{tag_str}")
     if classification != "unknown":
         return report(f"Observed ({classification}) | Actor: {actor}{tag_str}")
-    return report("Not observed as scanner noise (Targeted or Inactive).", "missing")
+    return report("Not observed as scanner noise (Targeted or Inactive).", 'missing')
+
+

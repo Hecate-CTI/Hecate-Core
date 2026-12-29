@@ -77,10 +77,8 @@ def test_full_message_sizes_and_reported_peak_are_recorded_without_content(tmp_p
 
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv(llm_activity.CALL_LOG_ENV, str(log))
-    messages = [
-        {"role": "system", "content": "PRIVATE_SYSTEM_INSTRUCTIONS"},
-        {"role": "user", "content": "PRIVATE_LOADED_RESEARCH"},
-    ]
+    messages = [{"role": "system", "content": "PRIVATE_SYSTEM_INSTRUCTIONS"},
+                {"role": "user", "content": "PRIVATE_LOADED_RESEARCH"}]
     _Provider().complete(messages)
     start = json.loads(log.read_text().splitlines()[0])
     assert start["prompt_chars"] == sum(len(m["content"]) for m in messages)

@@ -156,7 +156,7 @@ class TestHuntNewCommand:
         content = hunt_files[0].read_text()
 
         assert "credential-access" in content, (
-            "Expected auto-derived tactic 'credential-access' in hunt frontmatter; got hunt content:\n" + content
+            "Expected auto-derived tactic 'credential-access' in hunt frontmatter; " "got hunt content:\n" + content
         )
         # Make sure we did NOT regress to the legacy hardcoded default.
         assert "tactics: [collection]" not in content
@@ -371,9 +371,9 @@ class TestHuntOutputPath:
         hunt_id = match.group(1)  # type: ignore
 
         promote_result = runner.invoke(hunt, ["promote", hunt_id, "--yes"])
-        assert "not in a test directory" in promote_result.output, (
-            f"Expected 'not in a test directory' message, got: {promote_result.output}"
-        )
+        assert (
+            "not in a test directory" in promote_result.output
+        ), f"Expected 'not in a test directory' message, got: {promote_result.output}"
         # File must not have moved
         assert len(list((temp_workspace / "hunts").rglob(f"{hunt_id}.md"))) == 1
 

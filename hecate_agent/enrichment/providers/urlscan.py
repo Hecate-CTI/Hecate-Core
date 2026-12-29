@@ -24,7 +24,6 @@ logger = logging.getLogger(__name__)
 
 def _sleep(seconds: float) -> None:
     from hecate_agent.orchestrator import enrichment
-
     enrichment.time.sleep(seconds)
 
 
@@ -197,9 +196,9 @@ def query_urlscan_url(url: str, check_lures: bool = True) -> str:
             _URLSCAN_CACHE[f"url:{clean_url}"] = (now, res)
             return report(res)
         elif resp.status_code == 429:
-            return report("URLScan.io rate limit exceeded.", "errors")
+            return report("URLScan.io rate limit exceeded.", 'errors')
         elif resp.status_code in (401, 403):
-            return report("URLScan.io Auth Error (check URLSCAN_API_KEY).", "errors")
+            return report("URLScan.io Auth Error (check URLSCAN_API_KEY).", 'errors')
         return report(f"HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying URLScan.io: {e}")
@@ -274,9 +273,9 @@ def query_urlscan_domain(domain: str) -> str:
             _URLSCAN_CACHE[f"domain:{clean_domain}"] = (now, res)
             return report(res)
         elif resp.status_code == 429:
-            return report("URLScan.io rate limit exceeded.", "errors")
+            return report("URLScan.io rate limit exceeded.", 'errors')
         elif resp.status_code in (401, 403):
-            return report("URLScan.io Auth Error (check URLSCAN_API_KEY).", "errors")
+            return report("URLScan.io Auth Error (check URLSCAN_API_KEY).", 'errors')
         return report(f"HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying URLScan.io: {e}")
@@ -583,3 +582,5 @@ def generate_transaction_sigma_rules(
             rules.append(net_doc)
 
     return rules
+
+

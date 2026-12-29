@@ -30,7 +30,7 @@ def query_shodan_ip(ip: str) -> str:
                 summary += f" | Vulns: {', '.join(vulns[:5])}"
             return report(summary)
         elif resp.status_code == 404:
-            return report("No open ports found on Shodan.", "missing")
+            return report("No open ports found on Shodan.", 'missing')
         else:
             return report(f"Shodan API error: {resp.status_code}")
     except Exception as e:
@@ -41,7 +41,7 @@ def query_censys_ip(ip: str) -> str:
     """Query Censys for open ports, services, TLS certificates, and JARM/JA4 fingerprints."""
     token = _setting("CENSYS_API_TOKEN")
     if not token:
-        return report("CENSYS_API_TOKEN not configured.", "unconfigured")
+        return report("CENSYS_API_TOKEN not configured.", 'unconfigured')
 
     url = f"https://api.platform.censys.io/v3/global/asset/host/{ip}"
     headers = {
@@ -100,14 +100,16 @@ def query_censys_ip(ip: str) -> str:
                 parts.append(f"TLS Cert: {', '.join(cert_subjects[:2])}")
             return report(" | ".join(parts))
         elif resp.status_code in (401, 403):
-            return report("Censys Auth Error (check CENSYS_API_TOKEN).", "errors")
+            return report("Censys Auth Error (check CENSYS_API_TOKEN).", 'errors')
         elif resp.status_code == 422:
-            return report("Censys API limit reached (insufficient credits/balance).", "found")
+            return report("Censys API limit reached (insufficient credits/balance).", 'found')
         elif resp.status_code == 429:
-            return report("Censys rate limit exceeded.", "errors")
+            return report("Censys rate limit exceeded.", 'errors')
         elif resp.status_code == 404:
-            return report("No data on Censys.", "missing")
+            return report("No data on Censys.", 'missing')
         else:
             return report(f"Censys API error: {resp.status_code}")
     except Exception as e:
         return report(f"Error querying Censys: {e}")
+
+

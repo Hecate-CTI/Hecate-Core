@@ -360,11 +360,9 @@ level: high
 
     medium_worker = broad_worker.replace("level: high", "level: medium")
     assert evaluate_hunt("", [("worker.yml", medium_worker)]).verdict == "block"
-    guarded = medium_worker.replace(
-        "condition: selection_proc and not filter_internal",
-        "address:\n    DestinationIp|cidr: ['0.0.0.0/0', '::/0']\n"
-        "  condition: selection_proc and address and not filter_internal",
-    )
+    guarded = medium_worker.replace("condition: selection_proc and not filter_internal",
+                                     "address:\n    DestinationIp|cidr: ['0.0.0.0/0', '::/0']\n"
+                                     "  condition: selection_proc and address and not filter_internal")
     assert evaluate_hunt("", [("worker.yml", guarded)]).verdict == "pass"
 
 

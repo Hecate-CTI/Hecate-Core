@@ -24,7 +24,7 @@ def query_misp_indicator(indicator: str) -> str:
             if events:
                 event_ids = list(set([str(e.get("event_id")) for e in events]))
                 return report(f"Found in MISP Incident(s): {', '.join(event_ids[:3])}")
-        return report("Not seen in local MISP.", "missing")
+        return report("Not seen in local MISP.", 'missing')
     except Exception as e:
         return report(f"Error querying MISP: {e}")
 
@@ -80,3 +80,5 @@ def expand_ttps(threat_intel: str) -> str:
     except Exception as e:
         logger.error(f"STIX TTP Expansion error: {e}")
         return ""
+
+

@@ -18,7 +18,9 @@ class _Capture(LLMProvider):
 
     def complete(self, messages, max_tokens: int = 4096, temperature: float = 0.7) -> LLMResponse:
         self.seen.append(list(messages))
-        return LLMResponse(text="ok", model="x", input_tokens=1, output_tokens=1, duration_ms=1, cost_usd=0.0)
+        return LLMResponse(
+            text="ok", model="x", input_tokens=1, output_tokens=1, duration_ms=1, cost_usd=0.0
+        )
 
     @property
     def provider_name(self) -> str:
@@ -67,4 +69,6 @@ def test_would_clip_detects_over_budget_prompts():
     budget = simple_max_prompt_chars()
     assert not would_clip_prompt_for_simple("short")
     assert would_clip_prompt_for_simple("x" * (budget + 1))
-    assert would_clip_messages_for_simple([{"role": "user", "content": "y" * (budget + 10)}])
+    assert would_clip_messages_for_simple(
+        [{"role": "user", "content": "y" * (budget + 10)}]
+    )

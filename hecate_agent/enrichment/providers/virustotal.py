@@ -203,3 +203,5 @@ def query_vt_pdns_ip(ip: str) -> List[Dict[str, Any]]:
     except Exception:
         pass
     return []
+
+

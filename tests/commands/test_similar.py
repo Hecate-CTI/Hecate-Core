@@ -184,7 +184,7 @@ class TestExtractSessionText:
             "  alternatives: null\n"
         )
         (session_dir / "summary.md").write_text(
-            "# Session\n\n## Key Decisions\n\n- Known bot activity\n\n## Lessons\n\n- Check with customer first\n"
+            "# Session\n\n## Key Decisions\n\n" "- Known bot activity\n\n" "## Lessons\n\n- Check with customer first\n"
         )
         result = _extract_session_text(session_dir)
         assert "Telegram bot is known activity" in result
@@ -216,7 +216,7 @@ class TestExtractSessionText:
         session_dir = tmp_path / "H-0001-2026-01-15"
         session_dir.mkdir()
         (session_dir / "queries.yaml").write_text(
-            "queries:\n- id: q001\n  sql: SELECT process.name FROM nocsf_unified_events\n  result_count: 100\n"
+            "queries:\n" "- id: q001\n" "  sql: SELECT process.name FROM nocsf_unified_events\n" "  result_count: 100\n"
         )
         result = _extract_session_text(session_dir)
         assert "SELECT" not in result
@@ -233,9 +233,11 @@ class TestLoadSessionData:
         s1 = sessions_dir / "H-0001-2026-01-15"
         s1.mkdir()
         (s1 / "decisions.yaml").write_text(
-            "decisions:\n- decision: Found credential dumping\n  rationale: Mimikatz signature detected\n"
+            "decisions:\n" "- decision: Found credential dumping\n" "  rationale: Mimikatz signature detected\n"
         )
-        (s1 / "session.yaml").write_text("hunt_id: H-0001\nsession_id: H-0001-2026-01-15\nquery_count: 5\nfinding_count: 1\n")
+        (s1 / "session.yaml").write_text(
+            "hunt_id: H-0001\nsession_id: H-0001-2026-01-15\n" "query_count: 5\nfinding_count: 1\n"
+        )
         result = _load_session_data(sessions_dir, "H-0001")
         assert len(result) == 1
         assert result[0]["session_id"] == "H-0001-2026-01-15"
@@ -250,7 +252,7 @@ class TestLoadSessionData:
             s.mkdir()
             (s / "decisions.yaml").write_text(f"decisions:\n- decision: Session {suffix}\n  rationale: test\n")
             (s / "session.yaml").write_text(
-                f"hunt_id: H-0001\nsession_id: H-0001-{suffix}\nquery_count: 3\nfinding_count: 0\n"
+                f"hunt_id: H-0001\nsession_id: H-0001-{suffix}\n" "query_count: 3\nfinding_count: 0\n"
             )
         result = _load_session_data(sessions_dir, "H-0001")
         assert len(result) == 3
@@ -296,7 +298,9 @@ class TestSessionFoldIntoHunts:
             "- decision: Mimikatz detected on DESKTOP-001\n"
             "  rationale: Process hash matches known Mimikatz variant\n"
         )
-        (s / "session.yaml").write_text("hunt_id: H-0001\nsession_id: H-0001-2026-01-15\nquery_count: 5\nfinding_count: 1\n")
+        (s / "session.yaml").write_text(
+            "hunt_id: H-0001\nsession_id: H-0001-2026-01-15\n" "query_count: 5\nfinding_count: 1\n"
+        )
 
         import os
 
@@ -349,7 +353,9 @@ class TestSessionsFlag:
             "- decision: iodine DNS tunnel tool detected\n"
             "  rationale: Base64 encoded DNS queries to suspicious domain\n"
         )
-        (s / "session.yaml").write_text("hunt_id: H-0001\nsession_id: H-0001-2026-01-20\nquery_count: 8\nfinding_count: 1\n")
+        (s / "session.yaml").write_text(
+            "hunt_id: H-0001\nsession_id: H-0001-2026-01-20\n" "query_count: 8\nfinding_count: 1\n"
+        )
 
         import os
 

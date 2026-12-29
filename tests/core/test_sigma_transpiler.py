@@ -59,16 +59,10 @@ class TestSigmaTranspiler:
     def test_mde_rejects_silently_dropped_network_direction(self, initiated):
         import yaml
 
-        rule = yaml.safe_dump(
-            {
-                "title": "Directional network test",
-                "logsource": {"category": "network_connection", "product": "windows"},
-                "detection": {
-                    "selection": {"Image|endswith": r"\wscript.exe", "Initiated": initiated},
-                    "condition": "selection",
-                },
-            }
-        )
+        rule = yaml.safe_dump({"title": "Directional network test", "logsource": {
+            "category": "network_connection", "product": "windows"}, "detection": {
+                "selection": {"Image|endswith": r"\wscript.exe", "Initiated": initiated},
+                "condition": "selection"}})
         result = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_MDE])[SigmaTranspiler.TARGET_MDE]
         assert not result.success and result.query is None
         assert "Initiated direction predicate" in result.error_message
@@ -77,17 +71,11 @@ class TestSigmaTranspiler:
     def test_mde_rejects_ipv6_in_cidr_filters(self, cidr):
         import yaml
 
-        rule = yaml.safe_dump(
-            {
-                "title": "Mixed address family test",
-                "logsource": {"category": "network_connection", "product": "windows"},
-                "detection": {
-                    "selection": {"Image|endswith": r"\wscript.exe"},
-                    "private": {"DestinationIp|cidr": ["10.0.0.0/8", cidr]},
-                    "condition": "selection and not private",
-                },
-            }
-        )
+        rule = yaml.safe_dump({"title": "Mixed address family test", "logsource": {
+            "category": "network_connection", "product": "windows"}, "detection": {
+                "selection": {"Image|endswith": r"\wscript.exe"},
+                "private": {"DestinationIp|cidr": ["10.0.0.0/8", cidr]},
+                "condition": "selection and not private"}})
         result = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_MDE])[SigmaTranspiler.TARGET_MDE]
         assert not result.success and result.query is None
         assert "cannot preserve IPv6" in result.error_message
@@ -137,7 +125,7 @@ detection:
 """
         result = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
         assert result.success
-        assert "file.path" in result.query and "TargetFilename" not in result.query
+        assert 'file.path' in result.query and 'TargetFilename' not in result.query
         unmapped = rule.replace("TargetFilename: /etc/ld.so.preload", "Hashes: SHA256=abc")
         result = SigmaTranspiler().transpile(unmapped, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
         assert not result.success
@@ -440,8 +428,8 @@ detection:
         s1 = res[SigmaTranspiler.TARGET_SENTINELONE]
         assert s1.success is True, s1.error_message
         assert s1.query is not None
-        assert r"\\AppData\\Roaming\\" in s1.query
-        assert r"\\sys.exe" in s1.query
+        assert r'\\AppData\\Roaming\\' in s1.query
+        assert r'\\sys.exe' in s1.query
 
     def test_format_markdown_queries(self, sample_process_creation_rule):
         transpiler = SigmaTranspiler()
@@ -622,7 +610,9 @@ detection:
     CommandLine|contains: -o ./
   condition: sel and not flt
 """
-        res = SigmaTranspiler().transpile(proc_rule, [SigmaTranspiler.TARGET_CROWDSTRIKE])[SigmaTranspiler.TARGET_CROWDSTRIKE]
+        res = SigmaTranspiler().transpile(proc_rule, [SigmaTranspiler.TARGET_CROWDSTRIKE])[
+            SigmaTranspiler.TARGET_CROWDSTRIKE
+        ]
         assert res.success, res.error_message
         assert "#event_simpleName=/^ProcessRollup2$/i" in res.query
         assert "(CommandLine=/\\/tmp\\/\\./i or CommandLine=/-o \\./i)" in res.query
@@ -639,7 +629,9 @@ detection:
     TargetFilename|startswith: /etc/cron.d/
   condition: sel
 """
-        fres = SigmaTranspiler().transpile(file_rule, [SigmaTranspiler.TARGET_CROWDSTRIKE])[SigmaTranspiler.TARGET_CROWDSTRIKE]
+        fres = SigmaTranspiler().transpile(file_rule, [SigmaTranspiler.TARGET_CROWDSTRIKE])[
+            SigmaTranspiler.TARGET_CROWDSTRIKE
+        ]
         assert fres.success, fres.error_message
         assert "TargetFileName=" in fres.query
         assert "TargetFilename=" not in fres.query
@@ -720,21 +712,19 @@ detection:
 def test_elastic_network_fields_preserve_ecs_types(initiated, direction):
     import yaml
 
-    rule = yaml.safe_dump(
-        {
-            "title": "Typed Elastic network fields",
-            "id": "0ed8a31d-175d-4801-a8ac-63faee020ab1",
-            "logsource": {"product": "linux", "category": "network_connection"},
-            "detection": {
-                "selection": {"DestinationIp": ["192.0.2.1", "2001:db8::1"], "DestinationPort": 443, "Initiated": initiated},
-                "condition": "selection",
-            },
-        }
-    )
+    rule = yaml.safe_dump({
+        "title": "Typed Elastic network fields",
+        "id": "0ed8a31d-175d-4801-a8ac-63faee020ab1",
+        "logsource": {"product": "linux", "category": "network_connection"},
+        "detection": {
+            "selection": {"DestinationIp": ["192.0.2.1", "2001:db8::1"], "DestinationPort": 443, "Initiated": initiated},
+            "condition": "selection",
+        },
+    })
     result = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
     assert result.success, result.error_message
     assert f'network.direction=="{direction}"' in result.query
-    assert "destination.port==443" in result.query
+    assert 'destination.port==443' in result.query
     assert 'cidrMatch(destination.ip, "192.0.2.1/32")' in result.query
     assert 'cidrMatch(destination.ip, "2001:db8::1/128")' in result.query
 
@@ -801,7 +791,9 @@ detection:
     Image|endswith: '/usr/bin/curl'
   condition: selection
 """
-    non_hash_eql = transpiler.transpile(non_hash_linux, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
+    non_hash_eql = transpiler.transpile(non_hash_linux, [SigmaTranspiler.TARGET_ELASTIC])[
+        SigmaTranspiler.TARGET_ELASTIC
+    ]
     assert non_hash_eql.success, non_hash_eql.error_message
     assert "process.executable" in non_hash_eql.query
 
@@ -935,18 +927,16 @@ def test_zero_prefix_means_an_address_not_a_wildcard(cidrs: list[str]) -> None:
 
     import yaml
 
-    raw = yaml.safe_dump(
-        {
-            "title": "Egress to an address",
-            "logsource": {"category": "network_connection", "product": "linux"},
-            "detection": {
-                "proc": {"Initiated": True},
-                "valid": {"DestinationIp|cidr": cidrs},
-                "internal": {"DestinationIp|cidr": "10.0.0.0/8"},
-                "condition": "proc and valid and not internal",
-            },
-        }
-    )
+    raw = yaml.safe_dump({
+        "title": "Egress to an address",
+        "logsource": {"category": "network_connection", "product": "linux"},
+        "detection": {
+            "proc": {"Initiated": True},
+            "valid": {"DestinationIp|cidr": cidrs},
+            "internal": {"DestinationIp|cidr": "10.0.0.0/8"},
+            "condition": "proc and valid and not internal",
+        },
+    })
     rendered = SigmaTranspiler().transpile(raw, ["elastic_eql", "rapid7_leql", "splunk_spl"])
     assert all(result.success for result in rendered.values())
     eql = rendered["elastic_eql"].query or ""
@@ -955,36 +945,15 @@ def test_zero_prefix_means_an_address_not_a_wildcard(cidrs: list[str]) -> None:
     spl = rendered["splunk_spl"].query or ""
     leql = rendered["rapid7_leql"].query or ""
     assert 'NOT (DestinationIp IN ("10.*"))' in spl or 'NOT DestinationIp IN ("10.*")' in spl
-    for query, extractor in [(spl, r'\| regex DestinationIp="([^"]+)"'), (leql, r"destination_address=/([^/]+)/")]:
+    for query, extractor in [(spl, r'\| regex DestinationIp="([^"]+)"'), (leql, r'destination_address=/([^/]+)/')]:
         pattern = re.search(extractor, query)
         assert pattern and pattern[1].startswith("^") and pattern[1].endswith("$")
         for address in (
-            "198.51.100.13",
-            "0.0.0.0",
-            "255.255.255.255",
-            "2001:db8::2",
-            "::",
-            "1::",
-            "::1",
-            "::ffff:192.0.2.2",
-            "1:2:3:4:5:6:7:8",
-            "1:2:3:4:5:6:192.0.2.2",
-            "1::5:6:192.0.2.2",
-            "1:2:3:4:5:6:7::",
-            "",
-            "300.1.1.1",
-            "010.2.3.4",
-            "192.0.2",
-            "not-an-ip",
-            "2001:::2",
-            "2001:db8::1::",
-            "1:2:3:4:5:6:7:8::",
-            "1:2:3:4:5:6:7",
-            ":::",
-            "1.2.3.4:80",
-            "2001:db8::/32",
-            "::ffff:300.1.1.1",
-            "1:2:3:4:5:6::1.2.3.4",
+            "198.51.100.13", "0.0.0.0", "255.255.255.255", "2001:db8::2", "::", "1::", "::1",
+            "::ffff:192.0.2.2", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:192.0.2.2", "1::5:6:192.0.2.2",
+            "1:2:3:4:5:6:7::", "", "300.1.1.1", "010.2.3.4", "192.0.2", "not-an-ip",
+            "2001:::2", "2001:db8::1::", "1:2:3:4:5:6:7:8::", "1:2:3:4:5:6:7", ":::",
+            "1.2.3.4:80", "2001:db8::/32", "::ffff:300.1.1.1", "1:2:3:4:5:6::1.2.3.4",
         ):
             try:
                 ip = ipaddress.ip_address(address)
@@ -1040,7 +1009,7 @@ detection:
     kql = results["sentinel_kql"].query or ""
     assert kql.startswith("DeviceProcessEvents\n")
     for alias, prefix in [("HecateProcessPath", ""), ("HecateParentPath", "InitiatingProcess")]:
-        assert f"extend {alias} = iff(isempty({prefix}FolderPath)" in kql
+        assert f'extend {alias} = iff(isempty({prefix}FolderPath)' in kql
         assert f'{prefix}FolderPath endswith_cs strcat("/", {prefix}FileName)' in kql
         assert f'strcat(trim_end("/+", {prefix}FolderPath), "/", {prefix}FileName)' in kql
     assert 'HecateProcessPath endswith "/bin/sh"' in kql
@@ -1082,7 +1051,7 @@ detection:
     s1 = results["sentinelone_s1ql"].query or ""
     assert 'DstIP = "192.0.2.1" OR DstIP = "192.0.2.2"' in s1
     assert "DstIP In Contains" not in s1
-    assert "ObjectType In (" in s1
+    assert 'ObjectType In (' in s1
     cql = results["crowdstrike_cql"].query or ""
     assert r"or (RemoteAddressIP4=/^192\.0\.2\.3$/i RemotePort=443)" in cql
     eql = results["elastic_eql"].query or ""

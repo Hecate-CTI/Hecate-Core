@@ -122,11 +122,7 @@ class SplunkClient:
             method=method, url=url, params=params, data=data, verify=self.verify_ssl, timeout=self.timeout
         )
 
-        if (
-            response.status_code == 401
-            and self.password
-            and not self.session.headers.get("Authorization", "").startswith("Basic ")
-        ):
+        if response.status_code == 401 and self.password and not self.session.headers.get("Authorization", "").startswith("Basic "):
             # Fall back to basic auth if token expired or rejected
             import base64
 
@@ -142,11 +138,8 @@ class SplunkClient:
         if json_response:
             payload = response.json()
             if isinstance(payload, dict):
-                errors = [
-                    str(m.get("text", "Unspecified server error"))
-                    for m in (payload.get("messages") or [])
-                    if isinstance(m, dict) and str(m.get("type", "")).upper() in ("ERROR", "FATAL")
-                ]
+                errors = [str(m.get("text", "Unspecified server error")) for m in (payload.get("messages") or [])
+                          if isinstance(m, dict) and str(m.get("type", "")).upper() in ("ERROR", "FATAL")]
                 if errors:
                     raise RuntimeError("Splunk API search error: " + "; ".join(errors))
             return payload

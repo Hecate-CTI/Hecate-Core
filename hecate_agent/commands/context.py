@@ -361,7 +361,9 @@ def _find_hunts_by_platform(platform: str) -> List[Path]:
     return matching_hunts
 
 
-def _get_relevant_domain_files(tactic: Optional[str] = None, workspace: Optional[Path] = None) -> List[Path]:
+def _get_relevant_domain_files(
+    tactic: Optional[str] = None, workspace: Optional[Path] = None
+) -> List[Path]:
     """Get relevant domain knowledge files based on tactic."""
     domain_files = []
 

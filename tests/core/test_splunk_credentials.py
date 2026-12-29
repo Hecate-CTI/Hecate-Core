@@ -6,14 +6,10 @@ from hecate_agent.core.splunk_credentials import splunk_token
 
 
 def values():
-    return {
-        name: "-".join([role, "fixture"])
-        for name, role in [
-            ("SPLUNK_READ_TOKEN", "reader"),
-            ("SPLUNK_WRITE_TOKEN", "writer"),
-            ("SPLUNK_TOKEN", "legacy"),
-        ]
-    }
+    return {name: "-".join([role, "fixture"]) for name, role in [
+        ("SPLUNK_READ_TOKEN", "reader"), ("SPLUNK_WRITE_TOKEN", "writer"),
+        ("SPLUNK_TOKEN", "legacy"),
+    ]}
 
 
 def test_reader_and_writer_choose_distinct_credentials():

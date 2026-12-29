@@ -81,3 +81,5 @@ def load_workspace_env() -> None:
     # that verify dynamic cwd walk-up resolution.
     if not had_ws and "HECATE_WORKSPACE" in os.environ:
         del os.environ["HECATE_WORKSPACE"]
+
+

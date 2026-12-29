@@ -614,26 +614,23 @@ def test_unsupported_features_fail_closed(modifier, condition):
     assert report.true_positives == 0
 
 
-@pytest.mark.parametrize(
-    "key,value,event,matched",
-    [
-        ("Image", "WhoAmI", {"Image": "whoami"}, True),
-        ("Image|cased", "WhoAmI", {"Image": "whoami"}, False),
-        ("Image|cased", "WhoAmI", {"Image": "WhoAmI"}, True),
-        ("Image|re", "WhoAmI", {"Image": "whoami"}, False),
-        ("Image|re|i", "WhoAmI", {"Image": "whoami"}, True),
-        ("Image|re|m", "^whoami$", {"Image": "a\nwhoami\nb"}, True),
-        ("Image|re|s", "a.*b", {"Image": "a\nb"}, True),
-        ("Image|exists", True, {"Image": None}, True),
-        ("Image|exists", True, {"Image": ""}, True),
-        ("Image|exists", False, {}, True),
-        ("Image|exists", False, {"Image": None}, False),
-        ("Image", None, {"Image": ""}, False),
-        ("Image", None, {}, True),
-        ("Count|gt", 10, {"Count": "nan"}, False),
-        ("CommandLine|contains|windash", "-enc", {"CommandLine": "cmd —enc x"}, True),
-    ],
-)
+@pytest.mark.parametrize("key,value,event,matched", [
+    ("Image", "WhoAmI", {"Image": "whoami"}, True),
+    ("Image|cased", "WhoAmI", {"Image": "whoami"}, False),
+    ("Image|cased", "WhoAmI", {"Image": "WhoAmI"}, True),
+    ("Image|re", "WhoAmI", {"Image": "whoami"}, False),
+    ("Image|re|i", "WhoAmI", {"Image": "whoami"}, True),
+    ("Image|re|m", "^whoami$", {"Image": "a\nwhoami\nb"}, True),
+    ("Image|re|s", "a.*b", {"Image": "a\nb"}, True),
+    ("Image|exists", True, {"Image": None}, True),
+    ("Image|exists", True, {"Image": ""}, True),
+    ("Image|exists", False, {}, True),
+    ("Image|exists", False, {"Image": None}, False),
+    ("Image", None, {"Image": ""}, False),
+    ("Image", None, {}, True),
+    ("Count|gt", 10, {"Count": "nan"}, False),
+    ("CommandLine|contains|windash", "-enc", {"CommandLine": "cmd —enc x"}, True),
+])
 def test_supported_modifier_semantics(key, value, event, matched):
     rule = {"detection": {"selection": {key: value}, "condition": "selection"}}
     evaluator = SigmaEvaluator(rule)
@@ -641,22 +638,19 @@ def test_supported_modifier_semantics(key, value, event, matched):
     assert evaluator.matches(event) is matched
 
 
-@pytest.mark.parametrize(
-    "selection,condition",
-    [
-        ({"Image|exists": "true"}, "selection"),
-        ({"Image|re": "["}, "selection"),
-        ({"Image|re|contains": "whoami"}, "selection"),
-        ({"Count|gt": float("inf")}, "selection"),
-        ({"Image": []}, "selection"),
-        ({"Image": [None, ""]}, "selection"),
-        ({"Image|contains": None}, "selection"),
-        ([], "selection"),
-        (["whoami"], "selection"),
-        ({"Image": "whoami"}, "missing"),
-        ({"Image": "whoami"}, "selection | count() > 1"),
-    ],
-)
+@pytest.mark.parametrize("selection,condition", [
+    ({"Image|exists": "true"}, "selection"),
+    ({"Image|re": "["}, "selection"),
+    ({"Image|re|contains": "whoami"}, "selection"),
+    ({"Count|gt": float("inf")}, "selection"),
+    ({"Image": []}, "selection"),
+    ({"Image": [None, ""]}, "selection"),
+    ({"Image|contains": None}, "selection"),
+    ([], "selection"),
+    (["whoami"], "selection"),
+    ({"Image": "whoami"}, "missing"),
+    ({"Image": "whoami"}, "selection | count() > 1"),
+])
 def test_invalid_or_unsupported_detection_never_matches(selection, condition):
     evaluator = SigmaEvaluator({"detection": {"selection": selection, "condition": condition}})
     assert evaluator.errors

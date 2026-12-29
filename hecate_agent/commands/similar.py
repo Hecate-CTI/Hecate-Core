@@ -69,7 +69,6 @@ class SimilarityUnavailable(RuntimeError):
     runner report "no similar hunts found" for a search that never happened.
     """
 
-
 SIMILAR_EPILOG = """
 \b
 Examples:
@@ -174,9 +173,7 @@ def similar(
 
     # Find similar hunts
     try:
-        results = _find_similar_hunts(
-            query_text, limit=limit, threshold=threshold, exclude_hunt=hunt, include_sessions=sessions
-        )
+        results = _find_similar_hunts(query_text, limit=limit, threshold=threshold, exclude_hunt=hunt, include_sessions=sessions)
     except SimilarityUnavailable as exc:
         console.print(f"[red]Error: {exc}[/red]")
         raise click.Abort() from exc
@@ -269,11 +266,7 @@ def _hunt_search_document(path: Path, content: str) -> Dict[str, Any]:
 
 def _session_component(path: Path, content: str) -> Dict[str, Any]:
     if path.name == "summary.md":
-        return {
-            "text": " ".join(
-                filter(None, (_extract_section(content, heading) for heading in ("## Key Decisions", "## Lessons")))
-            )
-        }
+        return {"text": " ".join(filter(None, (_extract_section(content, heading) for heading in ("## Key Decisions", "## Lessons"))))}
     try:
         data = yaml.safe_load(content)
     except yaml.YAMLError:
@@ -296,23 +289,17 @@ def _indexed_session_data(sessions_dir: Path, hunt_ids: set) -> Dict[str, List[D
         components.setdefault(entry.path.parent.name, {})[entry.path.name] = entry.data
     results: Dict[str, List[Dict[str, Any]]] = {}
     for session_id, values in sorted(components.items()):
-        text = " ".join(
-            filter(None, (values.get(name, {}).get("text", "") for name in ("decisions.yaml", "summary.md")))
-        ).strip()
+        text = " ".join(filter(None, (values.get(name, {}).get("text", "") for name in ("decisions.yaml", "summary.md")))).strip()
         if not text:
             continue
         # Match the old '<hunt-id>-*' rule without scanning every session for
         # every hunt. Prefixes also preserve behavior for nonstandard hunt IDs.
         parents = {session_id[:i] for i, char in enumerate(session_id) if char == "-"} & hunt_ids
         for hunt_id in parents:
-            results.setdefault(hunt_id, []).append(
-                {
-                    "session_id": session_id,
-                    "hunt_id": hunt_id,
-                    "searchable_text": text,
-                    "metadata": values.get("session.yaml", {}).get("metadata", {}),
-                }
-            )
+            results.setdefault(hunt_id, []).append({
+                "session_id": session_id, "hunt_id": hunt_id, "searchable_text": text,
+                "metadata": values.get("session.yaml", {}).get("metadata", {}),
+            })
     return results
 
 
@@ -345,9 +332,7 @@ def _get_or_build_corpus_cache(
                     _BUILD_LOCKS[workspace_key] = (build_lock, users)
 
 
-def _refresh_corpus_cache(
-    hunt_files: List[Path], sessions_dir: Path, workspace_key: str, vectorizer_cls: Any
-) -> Optional[_CachedCorpus]:
+def _refresh_corpus_cache(hunt_files: List[Path], sessions_dir: Path, workspace_key: str, vectorizer_cls: Any) -> Optional[_CachedCorpus]:
     current_sig = _get_corpus_signature(hunt_files, sessions_dir)
     with _CACHE_LOCK:
         cached = _CORPUS_CACHE.get(workspace_key)
@@ -431,7 +416,8 @@ def _find_similar_hunts(
         # caller is the research agent or the MCP server, and click.Abort
         # carries no meaning outside a Click app. The CLI command renders it.
         raise SimilarityUnavailable(
-            "scikit-learn is required for similarity search. Install with: pip install -e '.[similarity]'"
+            "scikit-learn is required for similarity search. "
+            "Install with: pip install -e '.[similarity]'"
         ) from exc
 
     # Load all hunts (HuntManager handles recursive search + deduplication)

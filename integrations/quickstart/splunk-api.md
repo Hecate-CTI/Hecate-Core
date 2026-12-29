@@ -181,14 +181,22 @@ Show current configuration and test connection.
 from hecate_agent.core.splunk_client import SplunkClient
 
 # Create client
-client = SplunkClient(host="splunk.example.com", token="your-token-here", verify_ssl=True)
+client = SplunkClient(
+    host="splunk.example.com",
+    token="your-token-here",
+    verify_ssl=True
+)
 
 # Test connection
 info = client.test_connection()
 print(f"Connected to Splunk version {info['version']}")
 
 # Execute query on thrunt index
-results = client.search(query='index=thrunt sourcetype="XmlWinEventLog" EventCode=4625', earliest_time="0", max_count=100)
+results = client.search(
+    query='index=thrunt sourcetype="XmlWinEventLog" EventCode=4625',
+    earliest_time="0",
+    max_count=100
+)
 
 for event in results:
     print(event)
@@ -212,10 +220,10 @@ print(f"Available indexes: {indexes}")
 ```python
 # For queries that may take longer
 results = client.search_async(
-    query="index=thrunt | stats count by sourcetype | sort -count",
+    query='index=thrunt | stats count by sourcetype | sort -count',
     earliest_time="0",
     max_results=1000,
-    max_wait=600,  # Wait up to 10 minutes
+    max_wait=600  # Wait up to 10 minutes
 )
 ```
 
@@ -223,7 +231,10 @@ results = client.search_async(
 
 ```python
 # Create search job
-sid = client.create_search_job(query='index=thrunt sourcetype="stream:*" | stats count by sourcetype', earliest_time="0")
+sid = client.create_search_job(
+    query='index=thrunt sourcetype="stream:*" | stats count by sourcetype',
+    earliest_time="0"
+)
 
 # Check status
 status = client.get_search_job_status(sid)

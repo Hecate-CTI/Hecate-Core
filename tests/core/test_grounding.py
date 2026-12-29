@@ -65,9 +65,8 @@ def test_an_affected_version_bound_must_come_from_a_source():
 
     sourced = audit_draft(draft_text=draft, cti_text="Affected: IoT2050 Industrial OS < V4.3.4.1")
     assert [(c.value, c.status) for c in sourced.claims if c.kind == "version"] == [("4.3.4.1", "asserted")]
-    assert not [
-        c for c in audit_draft(draft_text="Node-RED 4.1.0 listens on 1880.", cti_text="").claims if c.kind == "version"
-    ]
+    assert not [c for c in audit_draft(draft_text="Node-RED 4.1.0 listens on 1880.", cti_text="").claims
+                if c.kind == "version"]
 
 
 def test_flags_a_rule_matching_infrastructure_from_no_source():
@@ -80,7 +79,9 @@ def test_flags_a_rule_matching_infrastructure_from_no_source():
 
 def test_confirms_the_real_c2_infrastructure():
     report = audit_draft(
-        draft_text=_rule("selection:\n  DestinationHostname: api.wiresguard.com\n  DestinationIp: 95.179.213.0"),
+        draft_text=_rule(
+            "selection:\n  DestinationHostname: api.wiresguard.com\n  DestinationIp: 95.179.213.0"
+        ),
         cti_text=CTI,
     )
     assert report.is_clean
@@ -127,7 +128,9 @@ def test_prose_indicators_are_not_audited():
 
 
 def test_technique_named_by_the_source_is_asserted():
-    report = audit_draft(draft_text="techniques: T1059.003", cti_text=CTI, cti_techniques=CTI_TECHNIQUES)
+    report = audit_draft(
+        draft_text="techniques: T1059.003", cti_text=CTI, cti_techniques=CTI_TECHNIQUES
+    )
     assert report.claims[0].status == "asserted"
 
 
@@ -180,7 +183,9 @@ def test_technique_lacks_evidence_when_no_source_uses_its_name():
         ("T1055.012", ("Process Hollowing", "Process Injection"), "It hollowed a signed binary."),
     ],
 )
-def test_a_technique_the_source_describes_in_its_own_words_is_evidenced(technique_id, names, source):
+def test_a_technique_the_source_describes_in_its_own_words_is_evidenced(
+    technique_id, names, source
+):
     assert not technique_lacks_evidence(technique_id, names, source)
 
 
@@ -189,15 +194,21 @@ def test_a_word_that_merely_starts_with_the_name_word_is_not_evidence():
     Edge authentication certificates"."""
     source = "Attackers need access to the public portion of the Edge certificates."
     assert technique_lacks_evidence("T1571", ("Non-Standard Port",), source)
-    assert not technique_lacks_evidence("T1571", ("Non-Standard Port",), "C2 over ports 8443 and 9001.")
+    assert not technique_lacks_evidence(
+        "T1571", ("Non-Standard Port",), "C2 over ports 8443 and 9001."
+    )
 
 
 def test_technique_lacks_evidence_counts_the_research_text():
-    assert not technique_lacks_evidence("T1078", ("Valid Accounts",), CTI, research_text="the actor reused valid accounts")
+    assert not technique_lacks_evidence(
+        "T1078", ("Valid Accounts",), CTI, research_text="the actor reused valid accounts"
+    )
 
 
 def test_claims_are_deduplicated():
-    report = audit_draft(draft_text="T1005 T1005 T1005", cti_text=CTI, cti_techniques=CTI_TECHNIQUES)
+    report = audit_draft(
+        draft_text="T1005 T1005 T1005", cti_text=CTI, cti_techniques=CTI_TECHNIQUES
+    )
     assert len(report.claims) == 1
 
 
@@ -261,7 +272,9 @@ def test_the_cti_outranks_the_research_document():
 
 
 def test_rendered_section_warns_about_research_only_claims():
-    report = audit_draft(draft_text="CVE-2021-44228", cti_text=CTI, research_text="CVE-2021-44228 advisory")
+    report = audit_draft(
+        draft_text="CVE-2021-44228", cti_text=CTI, research_text="CVE-2021-44228 advisory"
+    )
     rendered = render_grounding_section(report)
     assert "rest on the research document alone" in rendered
     assert "research only" in rendered
@@ -412,7 +425,9 @@ def test_the_detection_value_is_still_audited():
 
 
 def test_a_fabricated_detection_domain_is_still_unsupported():
-    report = audit_draft(draft_text=_RULE_DRAFT, cti_text="Nothing here", research_text="", cti_techniques=[])
+    report = audit_draft(
+        draft_text=_RULE_DRAFT, cti_text="Nothing here", research_text="", cti_techniques=[]
+    )
     verdict = {c.value: c.status for c in report.claims if c.kind == "indicator"}
     assert verdict["api.wiresguard.com"] == "unsupported"
 
@@ -593,7 +608,10 @@ class TestPathComponentsAreNotDomains:
         """`.sh` resolves too, so the suffix list cannot suppress it."""
         report = audit_draft(
             draft_text=_rule(
-                "detection:\n  selection:\n    CommandLine|contains: /usr/local/bin/deploy.sh\n  condition: selection"
+                "detection:\n"
+                "  selection:\n"
+                "    CommandLine|contains: /usr/local/bin/deploy.sh\n"
+                "  condition: selection"
             ),
             cti_text=CTI,
         )
@@ -602,7 +620,12 @@ class TestPathComponentsAreNotDomains:
     def test_a_bare_domain_in_the_same_tld_is_still_flagged(self):
         """The blind spot this avoids: no suffix is exempted, only paths."""
         report = audit_draft(
-            draft_text=_rule("detection:\n  selection:\n    QueryName|contains: fabricated.app\n  condition: selection"),
+            draft_text=_rule(
+                "detection:\n"
+                "  selection:\n"
+                "    QueryName|contains: fabricated.app\n"
+                "  condition: selection"
+            ),
             cti_text=CTI,
         )
         assert [c.value for c in report.unsupported] == ["fabricated.app"]
@@ -610,7 +633,10 @@ class TestPathComponentsAreNotDomains:
     def test_a_url_host_is_still_a_host(self):
         report = audit_draft(
             draft_text=_rule(
-                "detection:\n  selection:\n    url|contains: https://invented-c2.test/beacon\n  condition: selection"
+                "detection:\n"
+                "  selection:\n"
+                "    url|contains: https://invented-c2.test/beacon\n"
+                "  condition: selection"
             ),
             cti_text=CTI,
         )
@@ -631,7 +657,9 @@ class TestPathComponentsAreNotDomains:
     def test_path_discrimination_cases(self, text, expected):
         import re
 
-        pattern = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b", re.IGNORECASE)
+        pattern = re.compile(
+            r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b", re.IGNORECASE
+        )
         match = pattern.search(text)
         assert match is not None
         assert _is_path_component(text, match.start()) is expected
@@ -718,10 +746,16 @@ class TestTechniqueNameSupport:
         "Microsoft build utilities."
     )
     FACTS: ClassVar[dict[str, TechniqueFact]] = {
-        "T1027.004": TechniqueFact(names=("Compile After Delivery", "Obfuscated Files or Information")),
+        "T1027.004": TechniqueFact(
+            names=("Compile After Delivery", "Obfuscated Files or Information")
+        ),
         "T1055.012": TechniqueFact(names=("Process Hollowing", "Process Injection")),
-        "T1036.005": TechniqueFact(names=("Match Legitimate Resource Name or Location", "Masquerading")),
-        "T1127.001": TechniqueFact(names=("MSBuild", "Trusted Developer Utilities Proxy Execution")),
+        "T1036.005": TechniqueFact(
+            names=("Match Legitimate Resource Name or Location", "Masquerading")
+        ),
+        "T1127.001": TechniqueFact(
+            names=("MSBuild", "Trusted Developer Utilities Proxy Execution")
+        ),
     }
 
     def _status(self, technique: str, cti: str = LABUBA_CTI, research: str = "") -> str:
@@ -745,7 +779,9 @@ class TestTechniqueNameSupport:
         assert self._status("T1036.005") == "derived"
 
     def test_the_research_document_counts_as_support(self):
-        assert self._status("T1055.012", research="The loader performs process hollowing.") == ("derived")
+        assert self._status("T1055.012", research="The loader performs process hollowing.") == (
+            "derived"
+        )
 
     def test_report_wording_supports_an_abstractly_named_technique(self):
         """A DDoS write-up never says "Network Denial of Service" (H-0483)."""
@@ -770,7 +806,11 @@ class TestTechniqueNameSupport:
 
     def test_incidental_module_and_extension_words_are_not_support(self):
         """H-0004: T1547.006 passed on "Go modules" and "Chrome extensions"."""
-        facts = {"T1547.006": TechniqueFact(names=("Kernel Modules and Extensions", "Boot or Logon Autostart Execution"))}
+        facts = {
+            "T1547.006": TechniqueFact(
+                names=("Kernel Modules and Extensions", "Boot or Logon Autostart Execution")
+            )
+        }
         report = audit_draft(
             draft_text="techniques: T1547.006",
             cti_text="Spreads across npm, PyPI, Go modules, Packagist and Chrome extensions.",
@@ -780,7 +820,9 @@ class TestTechniqueNameSupport:
 
     def test_a_name_of_only_generic_words_is_not_judged(self):
         facts = {"T1204": TechniqueFact(names=("User Execution",))}
-        report = audit_draft(draft_text="techniques: T1204", cti_text="nothing", technique_facts=facts)
+        report = audit_draft(
+            draft_text="techniques: T1204", cti_text="nothing", technique_facts=facts
+        )
         assert report.claims[0].status == "derived"
 
     def test_an_unresolved_name_is_not_judged(self):
@@ -811,18 +853,24 @@ def test_a_three_keyword_name_needs_two_of_them_in_the_sources() -> None:
 
 
 def test_a_short_name_still_needs_only_one_keyword() -> None:
-    assert not technique_lacks_evidence("T1547.009", ("Shortcut Modification",), "persistence via a shortcut in Startup")
+    assert not technique_lacks_evidence(
+        "T1547.009", ("Shortcut Modification",), "persistence via a shortcut in Startup"
+    )
 
 
 def test_a_three_keyword_name_is_kept_on_report_wording_alone() -> None:
-    assert not technique_lacks_evidence("T1218", ("System Binary Proxy Execution",), "the loader runs through rundll32")
+    assert not technique_lacks_evidence(
+        "T1218", ("System Binary Proxy Execution",), "the loader runs through rundll32"
+    )
 
 
 def test_container_does_not_match_contains() -> None:
     """H-0016: T1610 Deploy Container kept on a VeloCloud report that "contains" a flaw."""
     cti = "VeloCloud Orchestrator deployments contain a critical vulnerability."
     assert technique_lacks_evidence("T1610", ("Deploy Container",), cti)
-    assert not technique_lacks_evidence("T1610", ("Deploy Container",), "spawned a new containers stack")
+    assert not technique_lacks_evidence(
+        "T1610", ("Deploy Container",), "spawned a new containers stack"
+    )
 
 
 def test_technique_ids_are_not_reported_as_unknown_malware_names() -> None:
@@ -985,3 +1033,7 @@ def test_http_methods_are_not_extracted_as_malware_names():
     report = audit_draft(draft_text=draft, cti_text="Vulnerability exploited in-the-wild.")
     assert "POST" not in [c.value for c in report.claims]
     assert report.is_clean
+
+
+
+

@@ -18,7 +18,9 @@ from hecate_agent.core.llm_router import resolve_capability_tiers
 from tests.core.test_eval_harness import FakeProvider, LSASS_FIXTURE
 
 
-def test_locked_capabilities_ignore_config_demotion_without_gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_locked_capabilities_ignore_config_demotion_without_gate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.delenv(ALLOW_DEMOTION_ENV, raising=False)
     monkeypatch.setenv("HECATE_LLM_DEMOTION_GATES", str(tmp_path / "gates.json"))
     mapping = apply_demotion_locks({"hypothesis": "simple", "source_extraction": "simple"})
@@ -39,7 +41,9 @@ def test_gate_stamp_unlocks_demotion(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("HECATE_LLM_DEMOTION_GATES", str(gate_path))
 
     provider = FakeProvider(responses={LSASS_FIXTURE.prompt: "LSASS memory dump"})
-    result = evaluate_demotion_gate(provider, "research_synthesize", fail_under=0.5, fixtures=[LSASS_FIXTURE])
+    result = evaluate_demotion_gate(
+        provider, "research_synthesize", fail_under=0.5, fixtures=[LSASS_FIXTURE]
+    )
     assert result.allowed
     write_demotion_gate(result, path=gate_path)
     assert demotion_unlocked("research_synthesize", path=gate_path)
@@ -56,7 +60,9 @@ def test_failing_gate_does_not_unlock(tmp_path: Path, monkeypatch: pytest.Monkey
     gate_path = tmp_path / "gates.json"
     monkeypatch.setenv("HECATE_LLM_DEMOTION_GATES", str(gate_path))
     provider = FakeProvider(default="nope")
-    result = evaluate_demotion_gate(provider, "hypothesis", fail_under=1.0, fixtures=[LSASS_FIXTURE])
+    result = evaluate_demotion_gate(
+        provider, "hypothesis", fail_under=1.0, fixtures=[LSASS_FIXTURE]
+    )
     assert not result.allowed
     write_demotion_gate(result, path=gate_path)  # stamp records allowed=false
     assert not demotion_unlocked("hypothesis", path=gate_path)

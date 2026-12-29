@@ -567,7 +567,11 @@ class HuntResearcherAgent(LLMAgent[ResearchInput, ResearchOutput]):
             from hecate_agent.core.llm_router import LLMRouter
 
             provider = self._get_provider() if self.llm_enabled else None
-            max_workers = 1 if isinstance(provider, LLMRouter) and not backends_differ(provider) else 4
+            max_workers = (
+                1
+                if isinstance(provider, LLMRouter) and not backends_differ(provider)
+                else 4
+            )
             with LabelledThreadPoolExecutor(max_workers=max_workers) as executor:
                 future_1 = executor.submit(
                     self._skill_1_system_research,

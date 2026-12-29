@@ -662,8 +662,7 @@ def _generate_research_markdown(output: ResearchOutput) -> str:  # noqa: C901
     peak = f"{output.max_input_tokens:,}" if output.max_input_tokens is not None else "unavailable"
     coverage = (
         f"{output.input_token_samples}/{output.llm_calls} calls reporting input usage"
-        if output.input_token_samples is not None
-        else "reporting coverage unavailable"
+        if output.input_token_samples is not None else "reporting coverage unavailable"
     )
     lines.append(f"- Largest Reported Prompt: {peak} tokens ({coverage})")
     lines.append(f"- Total Cost: {format_cost(output.total_cost_usd, output.cost_basis)}")

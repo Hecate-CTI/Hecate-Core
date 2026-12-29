@@ -19,11 +19,11 @@ def query_shadowserver_ip(ip: str) -> str:
     """Query Shadowserver Foundation free public API for network origin, BGP ASN, and prefix."""
     clean_ip = refang(ip).strip()
     if not clean_ip:
-        return report("Invalid IP address.", "skipped")
+        return report("Invalid IP address.", 'skipped')
     try:
         addr = ipaddress.ip_address(clean_ip)
         if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved:
-            return report("Private/internal IP address.", "skipped")
+            return report("Private/internal IP address.", 'skipped')
     except ValueError:
         return report(f"Invalid IP address: {clean_ip}")
 
@@ -88,3 +88,5 @@ def query_shadowserver_hash(file_hash: str) -> str:
         return report(f"Shadowserver error: HTTP {resp.status_code}")
     except Exception as e:
         return report(f"Error querying Shadowserver: {e}")
+
+

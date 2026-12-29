@@ -1542,45 +1542,22 @@ def test_a_model_rule_duplicating_source_guidance_is_dropped():
     guidance = SigmaRule(
         logsource_category="process_creation",
         title="Source guidance G4: Node launching sh",
-        rule_yaml=yaml.safe_dump(
-            {
-                "detection": {
-                    "selection": {
-                        "ParentImage|endswith": "/node",
-                        "ParentCommandLine|contains": "node-red",
-                        "Image|endswith": "/sh",
-                        "CommandLine|contains": " -c ",
-                    },
-                    "condition": "selection",
-                }
-            }
-        ),
+        rule_yaml=yaml.safe_dump({"detection": {"selection": {
+            "ParentImage|endswith": "/node", "ParentCommandLine|contains": "node-red",
+            "Image|endswith": "/sh", "CommandLine|contains": " -c "}, "condition": "selection"}}),
         origin="deterministic",
     )
     duplicate = SigmaRule(
         logsource_category="process_creation",
         title="Node-RED Runtime Spawning Shell",
-        rule_yaml=yaml.safe_dump(
-            {
-                "detection": {
-                    "a": {"Image|endswith": "/usr/bin/node-red"},
-                    "b": {"CommandLine|contains": "/bin/sh"},
-                    "condition": "a and b",
-                }
-            }
-        ),
+        rule_yaml=yaml.safe_dump({"detection": {"a": {"Image|endswith": "/usr/bin/node-red"},
+                                                "b": {"CommandLine|contains": "/bin/sh"}, "condition": "a and b"}}),
     )
     distinct = SigmaRule(
         logsource_category="process_creation",
         title="Shell reads os-release",
-        rule_yaml=yaml.safe_dump(
-            {
-                "detection": {
-                    "selection": {"Image|endswith": "/cat", "CommandLine|contains": "/etc/os-release"},
-                    "condition": "selection",
-                }
-            }
-        ),
+        rule_yaml=yaml.safe_dump({"detection": {"selection": {"Image|endswith": "/cat",
+                                                              "CommandLine|contains": "/etc/os-release"}, "condition": "selection"}}),
     )
     kept, dropped = _drop_model_rules_covered_by_guidance([guidance, duplicate, distinct])
     assert kept == [guidance, distinct]
@@ -1591,10 +1568,8 @@ def test_an_unauthenticated_claim_needs_a_field_that_records_authentication():
     """H-0026's "Unauthenticated Node-RED Flow Deployment" matched only POST /flows."""
     from hecate_agent.agents.llm.sigma_generator import _unobservable_auth_claim_problem
 
-    detection = {
-        "selection": {"cs-method|contains": "POST", "cs-uri-stem|contains": "/flows", "c-useragent": "python-requests"},
-        "condition": "selection",
-    }
+    detection = {"selection": {"cs-method|contains": "POST", "cs-uri-stem|contains": "/flows",
+                               "c-useragent": "python-requests"}, "condition": "selection"}
     assert "records authentication" in (
         _unobservable_auth_claim_problem(detection, "Unauthenticated Node-RED Flow Deployment via Admin API") or ""
     )
@@ -1612,10 +1587,8 @@ def test_an_outbound_connection_to_the_targets_listening_port_is_rejected():
     from hecate_agent.agents.llm.sigma_generator import _outbound_to_target_port_problem
 
     artifacts = [{"value": "1880", "kind": "port", "role": "network_target"}]
-    outbound = {
-        "selection": {"DestinationPort": 1880, "Image|endswith": "/node-red", "Initiated": True},
-        "condition": "selection",
-    }
+    outbound = {"selection": {"DestinationPort": 1880, "Image|endswith": "/node-red", "Initiated": True},
+                "condition": "selection"}
     assert "inbound" in (_outbound_to_target_port_problem(outbound, "network_connection", artifacts) or "")
     inbound = {"selection": {"DestinationPort": 1880, "Initiated": False}, "condition": "selection"}
     assert _outbound_to_target_port_problem(inbound, "network_connection", artifacts) is None
@@ -1630,22 +1603,16 @@ def test_a_model_rule_duplicating_a_hunting_lead_is_dropped():
     lead = SigmaRule(
         logsource_category="webserver",
         title="Hunting lead: POST /flows as the PoC README documents",
-        rule_yaml=yaml.safe_dump(
-            {"detection": {"selection": {"cs-method": "POST", "cs-uri-stem": "/flows"}, "condition": "selection"}}
-        ),
+        rule_yaml=yaml.safe_dump({"detection": {"selection": {"cs-method": "POST", "cs-uri-stem": "/flows"},
+                                                "condition": "selection"}}),
         origin="deterministic",
     )
     copy = SigmaRule(
         logsource_category="webserver",
         title="Unauthenticated Node-RED Flow Deployment via Admin API",
-        rule_yaml=yaml.safe_dump(
-            {
-                "detection": {
-                    "selection": {"cs-method|contains": "POST", "cs-uri-stem|contains": "/flows"},
-                    "condition": "selection",
-                }
-            }
-        ),
+        rule_yaml=yaml.safe_dump({"detection": {"selection": {"cs-method|contains": "POST",
+                                                              "cs-uri-stem|contains": "/flows"},
+                                                "condition": "selection"}}),
     )
     kept, dropped = _drop_model_rules_covered_by_guidance([lead, copy])
     assert kept == [lead] and len(dropped) == 1

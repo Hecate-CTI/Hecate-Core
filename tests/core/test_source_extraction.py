@@ -209,7 +209,9 @@ def test_cache_entry_count_is_bounded(tmp_path, provider, monkeypatch):
         assert conn.execute("SELECT count(*) FROM responses").fetchone()[0] == 2
 
 
-def test_one_provider_instance_is_reused_across_chunks_and_classification(tmp_path, provider, monkeypatch):
+def test_one_provider_instance_is_reused_across_chunks_and_classification(
+    tmp_path, provider, monkeypatch
+):
     from hecate_agent.core import llm_router
 
     budget = session(tmp_path)
@@ -231,7 +233,9 @@ def test_extraction_session_routes_phases_through_router(tmp_path, monkeypatch):
             self.region = None
             self.num_ctx = None
             self.think = None
-            self.complete = Mock(return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0))
+            self.complete = Mock(
+                return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0)
+            )
 
     simple = Backend("ollama", "local")
     complex_ = Backend("cloud", "cloud")
@@ -256,7 +260,9 @@ def test_extraction_escalates_invalid_simple_reply(tmp_path, monkeypatch):
             self.region = None
             self.num_ctx = None
             self.think = None
-            self.complete = Mock(return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0))
+            self.complete = Mock(
+                return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0)
+            )
 
     simple = Backend("ollama", "local", "not valid json")
     complex_ = Backend("cloud", "cloud", REPLY)

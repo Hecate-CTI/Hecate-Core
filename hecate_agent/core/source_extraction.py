@@ -137,7 +137,11 @@ class SourceExtractionSession:
             if self._provider is None:
                 self._provider = create_router()
             provider = self._provider
-            backend = provider.provider_for(capability=capability) if isinstance(provider, LLMRouter) else provider
+            backend = (
+                provider.provider_for(capability=capability)
+                if isinstance(provider, LLMRouter)
+                else provider
+            )
             # Key the cache on the model that would really answer under the data rules.
             backend = effective_provider(backend, messages) if isinstance(backend, LLMProvider) else backend
             # A whole report needs a longer list of artifacts than one section does.
@@ -182,7 +186,9 @@ class SourceExtractionSession:
             def _record_usage(resp: Any) -> None:
                 usage["input_tokens"] = usage.get("input_tokens", 0) + resp.input_tokens
                 usage["output_tokens"] = usage.get("output_tokens", 0) + resp.output_tokens
-                usage["input_token_samples"] = usage.get("input_token_samples", 0) + int(resp.input_tokens > 0)
+                usage["input_token_samples"] = usage.get("input_token_samples", 0) + int(
+                    resp.input_tokens > 0
+                )
                 usage["max_input_tokens"] = max(usage.get("max_input_tokens", 0), resp.input_tokens)
                 usage["llm_duration_ms"] = usage.get("llm_duration_ms", 0) + resp.duration_ms
                 usage["cost_usd"] = usage.get("cost_usd", 0.0) + resp.cost_usd
@@ -238,7 +244,9 @@ class SourceExtractionSession:
                             capability=capability,
                         )
                     escalate_output = response.output_tokens or escalate_allowance
-                    self.tokens_used += max(prompt_bound, response.input_tokens) + escalate_output - escalate_reservation
+                    self.tokens_used += (
+                        max(prompt_bound, response.input_tokens) + escalate_output - escalate_reservation
+                    )
                     _record_usage(response)
 
             row.update(

@@ -43,7 +43,11 @@ RECOMMENDED_CAPABILITY_TIERS: Dict[str, str] = dict(DEFAULT_CAPABILITY_TIERS)
 
 def _flat_backend_config(config: Mapping[str, Any]) -> Dict[str, Any]:
     """Drop router sections so create_provider sees only backend keys."""
-    return {key: value for key, value in config.items() if key not in _ROUTER_SECTION_KEYS and not isinstance(value, dict)}
+    return {
+        key: value
+        for key, value in config.items()
+        if key not in _ROUTER_SECTION_KEYS and not isinstance(value, dict)
+    }
 
 
 def _tier_env_overrides(tier: str) -> Dict[str, str]:
@@ -78,7 +82,11 @@ def resolve_tier_config(tier: str, config: Optional[Dict[str, Any]] = None) -> D
     nested = effective.get(tier_name)
     if isinstance(nested, dict):
         merged.update(
-            {key: value for key, value in nested.items() if key not in _ROUTER_SECTION_KEYS and not isinstance(value, dict)}
+            {
+                key: value
+                for key, value in nested.items()
+                if key not in _ROUTER_SECTION_KEYS and not isinstance(value, dict)
+            }
         )
 
     merged.update(_tier_env_overrides(tier_name))
@@ -110,7 +118,9 @@ def resolve_capability_tiers(config: Optional[Dict[str, Any]] = None) -> Dict[st
             overrides = json.loads(raw_overrides)
         except ValueError as exc:
             raise ValueError("HECATE_LLM_CAPABILITY_TIERS must be a JSON object") from exc
-        if not isinstance(overrides, dict) or any(not name or tier not in LLM_TIERS for name, tier in overrides.items()):
+        if not isinstance(overrides, dict) or any(
+            not name or tier not in LLM_TIERS for name, tier in overrides.items()
+        ):
             raise ValueError("HECATE_LLM_CAPABILITY_TIERS values must be simple or complex")
         mapping.update(overrides)
     return apply_demotion_locks(mapping)

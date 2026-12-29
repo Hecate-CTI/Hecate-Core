@@ -47,7 +47,9 @@ def _hash_rule(result: Any) -> Dict[str, Any]:
 
 class TestHashSelectors:
     def test_both_providers_spellings_are_understood(self) -> None:
-        selectors = hash_selectors({"FileHash-MD5": [MD5], "sha256": [SHA256], "FileHash-SHA1": [SHA1]})
+        selectors = hash_selectors(
+            {"FileHash-MD5": [MD5], "sha256": [SHA256], "FileHash-SHA1": [SHA1]}
+        )
         assert selectors == [f"MD5={MD5}", f"SHA256={SHA256}", f"SHA1={SHA1}"]
 
     def test_malformed_values_are_dropped_not_repaired(self) -> None:
@@ -79,7 +81,9 @@ def test_hashes_get_a_rule_even_when_every_model_rule_is_rejected() -> None:
         }
     )
     agent = SigmaGeneratorAgent(llm_enabled=True)
-    with patch.object(agent, "_call_llm_with_retry", return_value=payload), patch.object(agent, "_get_provider") as provider:
+    with patch.object(agent, "_call_llm_with_retry", return_value=payload), patch.object(
+        agent, "_get_provider"
+    ) as provider:
         provider.return_value.provider_name = "test"
         result = agent.execute(_input(indicators={"FileHash-MD5": [MD5], "FileHash-SHA256": [SHA256]}))
 
@@ -105,10 +109,9 @@ def test_no_hashes_means_no_hash_rule() -> None:
 @pytest.mark.parametrize("platforms", [["Linux"], []])
 def test_logsource_follows_the_hunt_platform(platforms: list) -> None:
     agent = SigmaGeneratorAgent(llm_enabled=True)
-    with (
-        patch.object(agent, "_call_llm_with_retry", return_value=json.dumps({"rules": []})),
-        patch.object(agent, "_get_provider") as provider,
-    ):
+    with patch.object(agent, "_call_llm_with_retry", return_value=json.dumps({"rules": []})), patch.object(
+        agent, "_get_provider"
+    ) as provider:
         provider.return_value.provider_name = "test"
         result = agent.execute(_input(platforms=platforms, indicators={"md5": [MD5]}))
     rule = _hash_rule(result)

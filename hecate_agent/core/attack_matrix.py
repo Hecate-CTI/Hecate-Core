@@ -461,7 +461,7 @@ _FALLBACK_GROUPS: List[GroupInfo] = [
 #: Well-known legacy / deprecated ATT&CK techniques replaced in ATT&CK v7+
 #: whose STIX entries were marked deprecated rather than revoked-by.
 _DEPRECATED_TECHNIQUE_MAP: Dict[str, str] = {
-    "T1064": "T1059",  # Scripting -> Command and Scripting Interpreter
+    "T1064": "T1059",      # Scripting -> Command and Scripting Interpreter
     "T1086": "T1059.001",  # PowerShell -> Command and Scripting Interpreter: PowerShell
     "T1067": "T1542.003",  # Bootkit -> Firmware Corruption: Bootkit
     "T1093": "T1055.012",  # Process Hollowing -> Process Injection: Process Hollowing
@@ -693,7 +693,9 @@ def compile_stix_to_sqlite(stix_path: Path, sqlite_path: Optional[Path] = None) 
                 )"""
             )
             conn.execute("CREATE INDEX idx_techniques_parent ON techniques(parent_id)")
-            conn.execute("CREATE TABLE revoked_techniques (old_id TEXT PRIMARY KEY, new_id TEXT)")
+            conn.execute(
+                "CREATE TABLE revoked_techniques (old_id TEXT PRIMARY KEY, new_id TEXT)"
+            )
             conn.execute(
                 """CREATE TABLE groups (
                     id TEXT PRIMARY KEY,
@@ -705,7 +707,9 @@ def compile_stix_to_sqlite(stix_path: Path, sqlite_path: Optional[Path] = None) 
                     software TEXT
                 )"""
             )
-            conn.execute("CREATE TABLE group_aliases (alias_clean TEXT PRIMARY KEY, group_id TEXT)")
+            conn.execute(
+                "CREATE TABLE group_aliases (alias_clean TEXT PRIMARY KEY, group_id TEXT)"
+            )
             conn.execute("CREATE INDEX idx_group_aliases_group ON group_aliases(group_id)")
 
             # Meta version (query already-loaded stix2 MemoryStore instead of re-parsing JSON)
@@ -733,7 +737,9 @@ def compile_stix_to_sqlite(stix_path: Path, sqlite_path: Optional[Path] = None) 
                 sname = st.get("x_mitre_shortname", "")
                 if not sname:
                     continue
-                techs = attack_data.get_techniques_by_tactic(sname, "enterprise-attack", remove_revoked_deprecated=True)
+                techs = attack_data.get_techniques_by_tactic(
+                    sname, "enterprise-attack", remove_revoked_deprecated=True
+                )
                 conn.execute(
                     "INSERT INTO tactics (shortname, name, technique_count, sort_order) VALUES (?, ?, ?, ?)",
                     (sname, st.get("name", ""), len(techs), order_map.get(sname, 99)),
@@ -791,7 +797,9 @@ def compile_stix_to_sqlite(stix_path: Path, sqlite_path: Optional[Path] = None) 
                         Filter("relationship_type", "=", "revoked-by"),
                     ]
                 )
-                patterns = attack_data.get_objects_by_type("attack-pattern", remove_revoked_deprecated=False)
+                patterns = attack_data.get_objects_by_type(
+                    "attack-pattern", remove_revoked_deprecated=False
+                )
                 by_stix_id = {obj["id"]: obj for obj in patterns}
                 rev_index: Dict[str, str] = {}
                 for rel in relationships:

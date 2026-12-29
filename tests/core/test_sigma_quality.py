@@ -14,23 +14,33 @@ from hecate_agent.core.sigma_review_policy import review_block_reason
 
 
 def test_echo_command_title_is_blocked() -> None:
-    reason = echo_rule_block_reason(title="Command the source shows being run: system_profiler SPHardwareDataType")
+    reason = echo_rule_block_reason(
+        title="Command the source shows being run: system_profiler SPHardwareDataType"
+    )
     assert reason is not None
     assert "hunt-worthy" in reason
 
 
 def test_echo_filename_is_blocked() -> None:
-    reason = echo_rule_block_reason(filename="process_creation__command_the_source_shows_being_run_ioreg.yml")
+    reason = echo_rule_block_reason(
+        filename="process_creation__command_the_source_shows_being_run_ioreg.yml"
+    )
     assert reason is not None
 
 
 def test_behavioral_title_is_allowed() -> None:
-    assert echo_rule_block_reason(title="macOS ClickFix Stealer LaunchAgent Persistence via launchctl") is None
+    assert (
+        echo_rule_block_reason(title="macOS ClickFix Stealer LaunchAgent Persistence via launchctl")
+        is None
+    )
 
 
 def test_named_in_source_ioc_title_is_allowed_when_indicators_are_real() -> None:
     """Generic IOC sweep titles are OK; placeholder values are a separate check."""
-    assert echo_rule_block_reason(title="DNS lookup of a domain named in the source intelligence") is None
+    assert (
+        echo_rule_block_reason(title="DNS lookup of a domain named in the source intelligence")
+        is None
+    )
 
 
 def test_docnet_ip_is_documentation_indicator() -> None:
@@ -78,7 +88,9 @@ def test_quality_block_reason_on_filename() -> None:
         "detection": {"selection": {"Image|endswith": "/curl"}, "condition": "selection"},
         "logsource": {"category": "process_creation"},
     }
-    reason = quality_block_reason(doc, filename="process_creation__command_the_source_shows_being_run_curl.yml")
+    reason = quality_block_reason(
+        doc, filename="process_creation__command_the_source_shows_being_run_curl.yml"
+    )
     assert reason is not None
 
 

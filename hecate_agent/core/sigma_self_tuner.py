@@ -398,7 +398,7 @@ class SigmaSelfTuner:
             two_word = f"{tokens[0]} {tokens[1]}".lower()
             if two_word in FIELD_ALIASES:
                 matched_alias = two_word
-                val_part = text[len(tokens[0]) + 1 + len(tokens[1]) :].strip()
+                val_part = text[len(tokens[0]) + 1 + len(tokens[1]):].strip()
 
         if not matched_alias:
             first_raw = tokens[0].rstrip(":=")
@@ -406,7 +406,7 @@ class SigmaSelfTuner:
             if first_base in FIELD_ALIASES:
                 matched_alias = first_base
                 explicit_mod = first_raw.split("|")[1] if "|" in first_raw else ""
-                val_part = text[len(tokens[0]) :].strip()
+                val_part = text[len(tokens[0]):].strip()
 
         if matched_alias:
             field_name = FIELD_ALIASES[matched_alias]
@@ -434,10 +434,7 @@ class SigmaSelfTuner:
                 if matched_alias in ("path", "filepath", "directory", "folder"):
                     mod = "startswith"
                 elif field_name in ("Image", "ParentImage"):
-                    if any(
-                        target_val.lower().endswith(ext)
-                        for ext in (".exe", ".dll", ".sys", ".ps1", ".bat", ".cmd", ".vbs", ".sh")
-                    ):
+                    if any(target_val.lower().endswith(ext) for ext in (".exe", ".dll", ".sys", ".ps1", ".bat", ".cmd", ".vbs", ".sh")):
                         mod = "endswith"
                     elif any(sep in target_val for sep in ("\\", "/")) and not target_val.endswith((".exe", ".dll")):
                         mod = "startswith"
@@ -447,14 +444,10 @@ class SigmaSelfTuner:
                     mod = "contains"
         else:
             target_val = text.strip(" :=\"'").strip()
-            if any(
-                target_val.lower().endswith(ext) for ext in (".exe", ".dll", ".sys", ".ps1", ".bat", ".cmd", ".vbs", ".sh")
-            ):
+            if any(target_val.lower().endswith(ext) for ext in (".exe", ".dll", ".sys", ".ps1", ".bat", ".cmd", ".vbs", ".sh")):
                 field_name = "Image"
                 mod = "endswith"
-            elif any(target_val.startswith(p) for p in ("C:\\", "D:\\", "/usr/", "/bin/", "/etc/")) or (
-                "\\" in target_val and not target_val.endswith(".exe")
-            ):
+            elif any(target_val.startswith(p) for p in ("C:\\", "D:\\", "/usr/", "/bin/", "/etc/")) or ("\\" in target_val and not target_val.endswith(".exe")):
                 field_name = "Image"
                 mod = "startswith"
             elif any(u in target_val.upper() for u in ("SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE", "ADMIN")):
@@ -484,7 +477,9 @@ class SigmaSelfTuner:
             verb = match_verb.group(1).lower()
             rest = match_verb.group(2).strip()
             action_type = (
-                "exclude" if any(v in verb for v in ["exclude", "filter", "ignore", "suppress", "omit", "drop"]) else "include"
+                "exclude"
+                if any(v in verb for v in ["exclude", "filter", "ignore", "suppress", "omit", "drop"])
+                else "include"
             )
         else:
             action_type = "exclude"
@@ -545,13 +540,9 @@ class SigmaSelfTuner:
 
             for fld, mod, val in clauses:
                 fmt_val = val
-                if (
-                    mod == "endswith"
-                    and not fmt_val.startswith(("\\", "/"))
-                    and any(
-                        fmt_val.lower().endswith(ext)
-                        for ext in (".exe", ".dll", ".sys", ".ps1", ".bat", ".cmd", ".vbs", ".sh")
-                    )
+                if mod == "endswith" and not fmt_val.startswith(("\\", "/")) and any(
+                    fmt_val.lower().endswith(ext)
+                    for ext in (".exe", ".dll", ".sys", ".ps1", ".bat", ".cmd", ".vbs", ".sh")
                 ):
                     fmt_val = f"\\{fmt_val}"
 
