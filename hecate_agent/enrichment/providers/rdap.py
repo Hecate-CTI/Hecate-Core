@@ -10,18 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, cast
 
 from hecate_agent.core.http_pool import pooled_get
-
-
-def refang(value: str) -> str:
-    from hecate_agent.orchestrator import enrichment
-
-    return enrichment.refang(value)
-
-
-def _get_apex_domain(domain: str) -> str:
-    from hecate_agent.orchestrator import enrichment
-
-    return enrichment._get_apex_domain(domain)
+from hecate_agent.enrichment._compat import refang, _get_apex_domain
 
 
 def _format_rdap_date(date_str: str) -> str:

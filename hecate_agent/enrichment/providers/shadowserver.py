@@ -7,37 +7,12 @@ from hecate_agent.enrichment.result import report
 import ipaddress
 import logging
 import re
-from typing import Set
 
 from hecate_agent.core.http_pool import pooled_get
+from hecate_agent.enrichment._compat import refang
 
 
 logger = logging.getLogger(__name__)
-
-
-def _setting(name: str, default: str = "") -> str:
-    from hecate_agent.orchestrator import enrichment
-    return enrichment._setting(name, default)
-
-
-def _misp_verify_tls() -> bool:
-    from hecate_agent.orchestrator import enrichment
-    return enrichment._misp_verify_tls()
-
-
-def refang(value: str) -> str:
-    from hecate_agent.orchestrator import enrichment
-    return enrichment.refang(value)
-
-
-def _get_apex_domain(domain: str) -> str:
-    from hecate_agent.orchestrator import enrichment
-    return enrichment._get_apex_domain(domain)
-
-
-def _get_known_publishers() -> Set[str]:
-    from hecate_agent.orchestrator import enrichment
-    return getattr(enrichment, "_KNOWN_PUBLISHER_DOMAINS", set())
 
 
 def query_shadowserver_ip(ip: str) -> str:

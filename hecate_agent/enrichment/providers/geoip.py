@@ -7,12 +7,7 @@ import time
 from typing import Any, Dict
 
 from hecate_agent.enrichment.result import report
-
-
-def refang(value: str) -> str:
-    from hecate_agent.orchestrator import enrichment
-
-    return enrichment.refang(value)
+from hecate_agent.enrichment._compat import refang
 
 
 def query_geoip_ip(ip: str) -> str:
