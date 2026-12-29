@@ -2170,35 +2170,11 @@ _INBOX_COUNTS_IN_FLIGHT: set[Path] = set()
 
 
 def _sample_inbox_counts(workspace: Path) -> Optional[Tuple[int, int, int]]:
-    try:
-        db_path = workspace / "hecate_checkpoints.sqlite"
-        if not db_path.exists():
-            return 0, 0, 0
-        import importlib
-
-        hecate_graph = importlib.import_module("hecate_agent.orchestrator.graph").hecate_graph
-        conn = connect_sqlite_ro(db_path, timeout=2.0)
-        try:
-            c = conn.cursor()
-            c.execute("SELECT DISTINCT thread_id FROM checkpoints")
-            threads = [row[0] for row in c.fetchall()]
-        finally:
-            conn.close()
-        pending, completed, failed = 0, 0, 0
-        for thread_id in threads:
-            try:
-                state = hecate_graph.get_state({"configurable": {"thread_id": thread_id}})
-                if state.next:
-                    pending += 1
-                elif state.values.get("halt_reason"):
-                    failed += 1
-                else:
-                    completed += 1
-            except Exception:
-                failed += 1
-        return pending, completed, failed
-    except Exception:
-        return None
+    db_path = workspace / "hecate_checkpoints.sqlite"
+    if not db_path.exists():
+        return 0, 0, 0
+    # Legacy LangGraph orchestrator (hecate_agent.orchestrator.graph) was removed.
+    return None
 
 
 def _refresh_inbox_counts(key: Path, workspace: Path) -> None:
