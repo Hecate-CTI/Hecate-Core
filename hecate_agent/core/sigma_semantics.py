@@ -313,11 +313,15 @@ def blocks(detection: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
 # --- Field and value checks ------------------------------------------------------------------
 
 
-def field_outside_category(detection: Dict[str, Any], category: str) -> Optional[str]:
+def field_outside_category(detection: Dict[str, Any], category: str, product: str = "") -> Optional[str]:
     allowed = SIGMA_FIELDS.get(category)
     if not allowed:
         return None
     lowered = {f.lower() for f in allowed}
+    if product == "linux" and category in {"file_event", "process_creation"}:
+        lowered.update({"event.type", "host.id"})
+        if category == "file_event":
+            lowered.add("file.type")
     for _, block in blocks(detection):
         for key in block:
             field = base_field(key)
@@ -988,7 +992,7 @@ _NEGATED_TOOL_PREFIX_RE = re.compile(
 )
 _DELETION_CLAIM_RE = re.compile(r"(?i)\bdelet(?:e|ed|es|ing|ion)\b")
 _AFFIRMATIVE_DELETE_DESC_RE = re.compile(r"(?i)\bdetects?\b[^.]{0,60}\bdelet(?:e|ed|es|ing|ion)\b")
-_FILE_ACTION_FIELD_RE = re.compile(r"(?i)action|eventtype|operation|eventid|event_id")
+_FILE_ACTION_FIELD_RE = re.compile(r"(?i)action|event[.]?type|operation|eventid|event_id")
 
 
 def cross_os_description_mismatch(detection: Dict[str, Any], product: str, description: str) -> Optional[str]:
@@ -1065,7 +1069,7 @@ def semantic_problem(
     checks = (
         lambda: condition_names_missing_selection(detection),
         lambda: precision_problem(detection, category, description),
-        lambda: field_outside_category(detection, category),
+        lambda: field_outside_category(detection, category, product),
         lambda: non_executable_image(detection),
         lambda: non_deployable_source_values(detection, category),
         lambda: markdown_or_url_in_command_line(detection),

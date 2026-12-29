@@ -297,8 +297,17 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             platforms.append("linux")
 
         evidence = input_data.threat_intel or ""
+        from hecate_agent.agents.llm.sigma.linux_events import linux_event
+
+        linux = linux_event(evidence)
+        if linux and (
+            input_data.techniques != [linux.technique]
+            or {p.casefold() for p in platforms} != {"linux"}
+            or (input_data.logsources and input_data.logsources != [linux.category])
+        ):
+            linux = None
         events = event_rules(evidence, platforms)
-        logsources = input_data.logsources or applicable_logsources(
+        logsources = ([linux.category] if linux else input_data.logsources) or applicable_logsources(
             input_data.techniques,
             list(input_data.indicators.keys()),
             event_sources=list(events),
@@ -309,7 +318,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         if not all(source in EVENTS for source in logsources):
             logsources = _platform_consistent_logsources(logsources, platforms)
 
-        model_sources = [name for name in logsources if name not in EVENTS]
+        model_sources = [] if linux else [name for name in logsources if name not in EVENTS]
         if not self.llm_enabled and (model_sources or input_data.review_rules):
             return AgentResult(
                 success=False,
@@ -368,6 +377,20 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                     rules.append(rule)
                 elif rule_problems:
                     warnings.append(f"rejected rule: {source_name}: {'; '.join(rule_problems)}")
+
+        if linux:
+            generated, problem = self._ioc_rule(
+                input_data, category=linux.category, rule_platform="linux", label="Linux event",
+                title=linux.title, description=linux.context + " " + linux.limits,
+                detection=linux.detection(), falsepositives=linux.benign,
+                level="low", preamble="Review candidate. ",
+                author="hecate (Linux event template - requires analyst review)",
+                techniques=[linux.technique], references=[linux.source],
+            )
+            if generated:
+                rules.append(generated)
+            elif problem:
+                rejected.append(problem)
 
         for name in logsources:
             if name not in EVENTS:

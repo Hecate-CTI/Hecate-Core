@@ -1,0 +1,101 @@
+{
+  "LIN-01": {
+    "technique": "T1098.004",
+    "title": "SSH authorized key file changes",
+    "question": "Which accounts had an SSH authorization file written outside an approved key rotation?",
+    "source": "https://attack.mitre.org/techniques/T1098/004/",
+    "context": "Changes to an SSH key list can alter remote access.",
+    "kind": "write",
+    "selection": "(/root|/home/[^/]+)/[.]ssh/authorized_keys",
+    "triage": "Compare authorized key fingerprints before and after the write in approved records. Check the writer, account owner and subsequent SSH session history. Keep key material private.",
+    "benign": "Account provisioning, configuration management and key rotation.",
+    "limits": "Default root and single-level home directories only. A write proves neither a new key nor a login."
+  },
+  "LIN-02": {
+    "technique": "T1053.003",
+    "title": "Cron configuration and spool changes",
+    "question": "Which scheduler changes lack a matching deployment or administrator request?",
+    "source": "https://attack.mitre.org/techniques/T1053/003/",
+    "context": "Cron configuration can schedule recurring execution.",
+    "kind": "write",
+    "selection": "(/etc/crontab|/etc/cron[.](d|daily|hourly|weekly|monthly)/[-a-zA-Z0-9_]+|/var/spool/cron/(crontabs/)?[-a-zA-Z0-9_.]+)",
+    "triage": "Verify the previous schedule, target account, writer and package owner. Link any later job start to the same account and schedule.",
+    "benign": "Package upgrades, backup registration and maintenance automation.",
+    "limits": "Selected cron directories, simple job names and per-user spools only. Validate job eligibility locally. A saved file may never run."
+  },
+  "LIN-03": {
+    "technique": "T1505.003",
+    "title": "Direct shell children of web services",
+    "question": "Which web workers directly launched a shell without an expected application workflow?",
+    "source": "https://attack.mitre.org/techniques/T1505/003/",
+    "context": "Web shell activity can involve commands run through a web application. This parent-child pattern is an investigative lead.",
+    "kind": "process",
+    "selection": {
+      "process.parent.executable": "/(usr/)?sbin/(apache2|httpd|nginx|php-fpm([0-9]+([.][0-9]+)?)?)",
+      "process.executable": "/(usr/)?bin/(sh|bash|dash|ksh|zsh)"
+    },
+    "triage": "Check the process entity, worker account, request timeline, application release and follow-on activity. Confirm the direct parent from the event.",
+    "benign": "Approved CGI handlers, image processing and health checks.",
+    "limits": "Selected absolute paths only. Intermediaries, container path differences and in-process behavior may be missed. A shell alone cannot establish a web shell."
+  },
+  "LIN-04": {
+    "technique": "T1543.002",
+    "title": "Systemd service units and overrides",
+    "question": "Which local system service definitions or overrides changed without an approved release?",
+    "source": "https://attack.mitre.org/techniques/T1543/002/",
+    "context": "Changes to systemd services can affect later execution.",
+    "kind": "write",
+    "selection": "/etc/systemd/system/[^/]+[.]service([.]d/[^/]+[.]conf)?",
+    "triage": "Compare the unit and override history with the site inventory. Review the effective service identity, executable, enablement and subsequent start records.",
+    "benign": "Configuration management, package maintenance and emergency service repairs.",
+    "limits": "Local system service files and service-specific drop-ins under /etc only. Excludes user units, vendor directories and symlink-only enablement."
+  },
+  "LIN-05": {
+    "technique": "T1548.003",
+    "title": "Sudo policy file changes",
+    "question": "Which sudo policy writes require an access review?",
+    "source": "https://attack.mitre.org/techniques/T1548/003/",
+    "context": "Sudoers policy can affect a user’s ability to run commands under another identity.",
+    "kind": "write",
+    "selection": "/etc/(sudoers|sudoers[.]d/[^/.~]+)",
+    "triage": "Compare policy versions for changes in principals, targets, commands and authentication requirements. Check approval records and later sudo use.",
+    "benign": "Approved access grants and configuration deployment.",
+    "limits": "Selected local policy locations only. Excludes names with dots or tildes in the drop-in directory. A change may tighten access."
+  },
+  "LIN-06": {
+    "technique": "T1546.004",
+    "title": "Interactive shell startup file changes",
+    "question": "Which login or interactive shell settings changed outside expected profile management?",
+    "source": "https://attack.mitre.org/techniques/T1546/004/",
+    "context": "Shell startup scripts can cause commands to run during a later session.",
+    "kind": "write",
+    "selection": "(/etc/(profile|bash[.]bashrc|bashrc|profile[.]d/[^/]+[.]sh)|(/root|/home/[^/]+)/[.](bashrc|profile|bash_profile|bash_login|zshrc))",
+    "triage": "Compare changed lines and writing process with the approved profile. Determine which shell, login type and account would read the file. Check subsequent session activity.",
+    "benign": "Developer customization, standard environment updates and onboarding.",
+    "limits": "Selected Bash, Zsh and shared profile files only. Custom home paths and alternate startup settings are outside this selection."
+  },
+  "LIN-07": {
+    "technique": "T1574.006",
+    "title": "System loader preload file changes",
+    "question": "Was the system preload configuration changed by an unexpected writer?",
+    "source": "https://attack.mitre.org/techniques/T1574/006/",
+    "context": "MITRE documents changes to the system preload file in dynamic linker hijacking examples.",
+    "kind": "write",
+    "selection": "/etc/ld[.]so[.]preload",
+    "triage": "Verify referenced library paths, package provenance, owner, change approval and evidence of library loading. Treat a missing historical version as a gap.",
+    "benign": "Approved instrumentation, compatibility tooling and endpoint agent installation.",
+    "limits": "Only the exact system file. Does not cover per-process environment changes or establish that any library loaded."
+  },
+  "LIN-08": {
+    "technique": "T1685.006",
+    "title": "Deletion of active authentication or audit logs",
+    "question": "Which active log files disappeared outside verified rotation or retention work?",
+    "source": "https://attack.mitre.org/techniques/T1685/006/",
+    "context": "System log clearing can remove evidence. Deletion of a selected active file is one observable subset.",
+    "kind": "delete",
+    "selection": "/var/log/(auth[.]log|secure|audit/audit[.]log|wtmp|btmp|lastlog)",
+    "triage": "Verify the writer, rotation history, replacement file and continuity of the forwarded copy. Escalate unexplained gaps through the incident channel.",
+    "benign": "Approved log rotation, maintenance and retention work.",
+    "limits": "Deletion telemetry only. Truncation, journal manipulation, rotated copies and missing file events are outside scope."
+  }
+}

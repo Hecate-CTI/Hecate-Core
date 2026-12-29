@@ -186,6 +186,7 @@ version = {attr = "hecate_agent.__version__.__version__"}
 "hecate_agent.data" = [
     "evals/*.yaml",
     "evals/*.json",
+    "generation/*.json",
     "templates/*.md",
     "knowledge/*.md",
     "knowledge/**/*.md",
