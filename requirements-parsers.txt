@@ -1,0 +1,5 @@
+# Query parsers for this repository's tests and CI. Install with:
+#   pip install -r requirements-parsers.txt
+# Not an extra or a dependency group on purpose: eql is AGPL-3.0, so an installed
+# Hecate never depends on it. Without it, Elastic queries are marked unverified.
+eql==1.0.1

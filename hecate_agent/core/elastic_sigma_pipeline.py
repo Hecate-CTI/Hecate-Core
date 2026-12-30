@@ -222,6 +222,30 @@ def windows_pipeline() -> ProcessingPipeline:
     )
 
 
+def registry_details(collection: Any) -> None:
+    """Search registry values where Elastic's Sysmon pipeline puts them.
+
+    It moves Details to registry.data.strings and writes a DWORD as a plain
+    number (github.com/elastic/beats x-pack/winlogbeat/module/sysmon/ingest).
+    """
+    from hecate_agent.core.sigma_predicates import detection_items
+
+    for rule in collection.rules:
+        for item in detection_items(rule):
+            if item.field != "Details":
+                continue
+            values = []
+            for value in item.value:
+                text = str(value)
+                number = re.fullmatch(r"DWORD \((0x[0-9a-f]{8})\)", text, re.IGNORECASE)
+                if number:
+                    value = SigmaString(str(int(number[1], 16)))
+                elif re.search(r"[DQ]WORD", text, re.IGNORECASE):
+                    raise ValueError("Elastic stores registry numbers in decimal; match a complete DWORD (0x00000000) value")
+                values.append(value)
+            item.field, item.value = "registry.data.strings", values
+
+
 def audit_datasets(category: str | None, product: str | None, service: str | None) -> tuple[str, ...]:
     """Resolve known integration streams, preserving native mappings for other sources."""
     cat = (category or "").lower()
@@ -248,6 +272,15 @@ def audit_datasets(category: str | None, product: str | None, service: str | Non
 
 def audit_pipeline(category: str, supported: tuple[str, ...]) -> ProcessingPipeline:
     mapping = {"eventName": "event.action"}
+    if supported == ("aws.cloudtrail",):
+        # Set by the CloudTrail ingest pipeline of Elastic's AWS integration.
+        mapping.update(
+            {
+                "awsRegion": "cloud.region",
+                "sourceIPAddress": "source.address",
+                "requestParameters": "aws.cloudtrail.request_parameters",
+            }
+        )
     if category == "cloud_audit":
         mapping.update({"eventSource": "event.provider", "userAgent": "user_agent.original"})
     return ProcessingPipeline(

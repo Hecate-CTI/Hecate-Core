@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import atexit
-from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from concurrent.futures import Future, TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
 import logging
 import os
@@ -15,6 +15,7 @@ import httpx
 from hecate_agent.enrichment.constants import _KNOWN_PUBLISHER_DOMAINS
 from hecate_agent.enrichment.result import OUTCOMES as ENRICHMENT_OUTCOMES
 from hecate_agent.enrichment.result import classify_enrichment_result
+from hecate_agent.core.data_rules import LabelledThreadPoolExecutor, require_outside
 from hecate_agent.core.provenance import is_valid_ipv4, revision_reference_passage, trim_shell_tail
 from hecate_agent.core.workspace import load_workspace_env
 
@@ -638,25 +639,25 @@ def _deadline_remaining(deadline: float) -> float:
 
 
 _SHARED_POOL_LOCK = threading.Lock()
-_OUTER_POOL: ThreadPoolExecutor | None = None
-_INNER_POOL: ThreadPoolExecutor | None = None
+_OUTER_POOL: LabelledThreadPoolExecutor | None = None
+_INNER_POOL: LabelledThreadPoolExecutor | None = None
 
 
-def _get_outer_pool() -> ThreadPoolExecutor:
+def _get_outer_pool() -> LabelledThreadPoolExecutor:
     """Bounded shared pool for per-indicator tasks (never waits on itself)."""
     global _OUTER_POOL
     with _SHARED_POOL_LOCK:
         if _OUTER_POOL is None:
-            _OUTER_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="hecate-enrich-ind")
+            _OUTER_POOL = LabelledThreadPoolExecutor(max_workers=10, thread_name_prefix="hecate-enrich-ind")
         return _OUTER_POOL
 
 
-def _get_inner_pool() -> ThreadPoolExecutor:
+def _get_inner_pool() -> LabelledThreadPoolExecutor:
     """Separate bounded shared pool for provider calls (prevents outer/inner deadlock)."""
     global _INNER_POOL
     with _SHARED_POOL_LOCK:
         if _INNER_POOL is None:
-            _INNER_POOL = ThreadPoolExecutor(max_workers=24, thread_name_prefix="hecate-enrich-prov")
+            _INNER_POOL = LabelledThreadPoolExecutor(max_workers=24, thread_name_prefix="hecate-enrich-prov")
         return _INNER_POOL
 
 
@@ -675,9 +676,9 @@ atexit.register(_shutdown_shared_pools)
 
 
 @contextmanager
-def _nonblocking_pool(max_workers: int) -> Iterator[ThreadPoolExecutor]:
+def _nonblocking_pool(max_workers: int) -> Iterator[LabelledThreadPoolExecutor]:
     """Thread pool that does not stall exit on hung provider calls."""
-    pool = ThreadPoolExecutor(max_workers=max_workers)
+    pool = LabelledThreadPoolExecutor(max_workers=max_workers)
     try:
         yield pool
     finally:
@@ -759,6 +760,7 @@ def generate_enrichment_summary(
     indicators = extract_indicators(threat_intel)
     if not any(indicators.values()):
         return ""
+    require_outside("indicator enrichment")
 
     if not _ENRICHMENT_CALL_SLOTS.acquire(blocking=False):
         logger.warning("Enrichment skipped because concurrent capacity is full")

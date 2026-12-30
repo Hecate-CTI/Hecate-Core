@@ -475,6 +475,7 @@ def _find_similar_hunts(
                     "hunt_id": doc_info["hunt_id"],
                     "similarity_score": round(score, 4),
                     "title": metadata.get("title", "Unknown"),
+                    "data_label": metadata.get("data_label"),
                     "status": metadata.get("status", "unknown"),
                     "tactics": metadata.get("tactics", []),
                     "techniques": metadata.get("techniques", []),

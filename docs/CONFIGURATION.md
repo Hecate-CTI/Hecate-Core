@@ -182,6 +182,14 @@ explicit config dict (programmatic API)
 
 ### Provider-specific notes
 
+**Claude** (`provider: anthropic`)
+- Requires: `pip install -e ".[anthropic]"` and `ANTHROPIC_API_KEY`
+- Default model: `claude-sonnet-5-6`. Other Claude 5 models work; older ones need LiteLLM.
+- `litellm` with an `anthropic/claude-*-5*` model takes the same path.
+- `HECATE_CLAUDE_EFFORT` (default `medium`) is `low`, `medium`, `high`, `xhigh` or `max`. Temperature is not sent.
+- Reports are sent whole. A local Ollama model reads them in sections instead.
+- A cut-off or declined reply is an error, never a partial answer.
+
 **LiteLLM** (`provider: litellm`)
 - Requires: `pip install -e ".[litellm]"`
 - Supports 100+ models via a single interface (Anthropic, OpenAI, Gemini, Cohere, etc.)
@@ -248,7 +256,7 @@ This file is gitignored by default — it is machine-local config (your LLM key,
 |----------|---------|-------------|
 | `ANTHROPIC_API_KEY` | — | Anthropic API key; triggers auto-detection |
 | `OPENAI_API_KEY` | — | OpenAI API key; triggers auto-detection |
-| `HECATE_LLM_PROVIDER` | auto | Force provider: `litellm`, `bedrock`, `ollama`, `openai` |
+| `HECATE_LLM_PROVIDER` | auto | Force provider: `anthropic`, `litellm`, `bedrock`, `ollama`, `openai` |
 | `HECATE_LLM_MODEL` | provider default | Override model name |
 | `HECATE_LLM_BASE_URL` | provider default | Override API base URL (useful in Docker) |
 | `HECATE_LLM_SIMPLE_PROVIDER` / `_MODEL` / `_BASE_URL` | inherit root | Dual-router local/simple backend (volume work: extraction, summarize, pivots) |
@@ -533,3 +541,42 @@ Schema containing only requested field names and types. It includes no expected
 answers, enums or array lengths. Existing prompt profiles, reviewed questions,
 expected answers and grading thresholds are unchanged; compare models using the
 same profile. This evaluation profile does not change production agent prompts.
+
+## Cost cap
+
+One run may spend up to `HECATE_RUN_COST_CAP_USD` (default `2.00`) on paid models,
+counted across its threads and worker processes. Before each paid call, Hecate sets
+aside the most that call could cost. If that would pass the cap, the call is not sent
+and the run stops. Local models are free.
+
+`.hecate/data-calls.jsonl` records each call's tokens, its cost and the run's total.
+Costs are the reported token counts at list price, so check them against your bill.
+
+## Data rules
+
+Every input is public or private. Input without a label is private, and only a
+person can label it public: `--public-by NAME` on `research new`, `agent run`,
+`eval` and `eval-suite`. Input that arrives through the MCP server is always private.
+
+| Label | Models | Web search, enrichment, page fetches |
+|---|---|---|
+| `public` | Any configured model | Allowed |
+| `private` | Local model only, unless the client approved cloud models | Refused |
+| `restricted` (client logs, query results, credentials, host names) | Local model only, always | Refused |
+
+- A job takes the strictest label of anything in it. A stored hunt or research
+  file without `data_label: public` makes it private.
+- Public work never reads `knowledge/environment.md` into a prompt, because that
+  file describes the client's systems. The model is told that local telemetry is
+  unknown. Private work reads it.
+- The local model is `HECATE_LOCAL_LLM_MODEL`, an Ollama model at
+  `HECATE_LOCAL_LLM_BASE_URL` on this machine or network. Models that Ollama
+  runs in its own cloud do not count, and neither do other local APIs, because
+  they can forward to a cloud.
+- If the local model fails, the job stops with an error. It never falls back to the cloud.
+- `hecate-agent data-rules approve-cloud --by NAME --client-name acme.example`
+  lets a client approve cloud models for private data in their workspace. It
+  records who and when in `.hecate/cloud-approval.json`. List every client
+  domain and host-name prefix: a bare host name such as `WS-0142` cannot be
+  recognised otherwise. Use `status` and `revoke-cloud` to check or withdraw it.
+- Each call's label, model and destination go to `.hecate/data-calls.jsonl`, never its content.

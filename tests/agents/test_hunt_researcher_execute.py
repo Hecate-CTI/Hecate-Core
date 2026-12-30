@@ -36,6 +36,12 @@ from hecate_agent.core.web_search import SearchResponse, SearchResult
 _similar_mod = importlib.import_module("hecate_agent.commands.similar")
 
 
+@pytest.fixture(autouse=True)
+def _no_client_context(monkeypatch):
+    """These tests cover the research prompts, not the data rules: a loaded environment.md would make the job private."""
+    monkeypatch.setattr("hecate_agent.agents.llm.hunt_researcher.load_environment_context", lambda **_: "")
+
+
 class CapturingProvider(LLMProvider):
     """Returns the same canned JSON for every prompt -- every skill's LLM
     call expects a {"summary": ..., "key_findings": [...]} shape, so one
@@ -101,7 +107,7 @@ class TestExecuteHappyPath:
                     _similar_mod,
                     "_find_similar_hunts",
                     return_value=[
-                        {"hunt_id": "H-0001", "title": "Related hunt", "status": "completed", "similarity_score": 0.42}
+                        {"hunt_id": "H-0001", "data_label": "public", "title": "Related hunt", "status": "completed", "similarity_score": 0.42}
                     ],
                 )
             )
@@ -397,7 +403,7 @@ class TestSkill4RelatedWork:
         with patch.object(
             _similar_mod,
             "_find_similar_hunts",
-            return_value=[{"hunt_id": "H-0602", "title": "AI evasion draft", "status": "planning", "similarity_score": 0.31}],
+            return_value=[{"hunt_id": "H-0602", "data_label": "public", "title": "AI evasion draft", "status": "planning", "similarity_score": 0.31}],
         ):
             output = agent._skill_4_related_work("Some topic")
 

@@ -153,6 +153,7 @@ def test_cache_hit_does_not_spend_classification_budget(tmp_path, provider):
 
 def test_failed_calls_consume_budget_and_usage_stays_unknown(tmp_path, provider):
     provider.complete.side_effect = RuntimeError("offline")
+    provider.provider_name = "ollama"  # a local model reads a long page in sections
     result = extract(tmp_path, text=PAGE * 1200, max_calls=2)
     assert provider.complete.call_count == 2
     assert result.extraction_metrics["budget_exhausted"]
@@ -177,7 +178,7 @@ def test_remaining_tokens_cap_output_even_when_usage_is_missing(tmp_path, provid
 
 def test_missing_provider_token_counts_cannot_bypass_the_budget(tmp_path, provider, monkeypatch):
     chunks = ["cmd.exe", "another cmd.exe"]
-    monkeypatch.setattr(se, "chunk_text", lambda text: chunks)
+    monkeypatch.setattr(se, "chunk_text", lambda text, *_args, **_kwargs: chunks)
     provider.complete.side_effect = lambda *args, **kwargs: llm_provider.LLMResponse(REPLY, 0, 0, "fake", 1, 0.0)
     prompt_bytes = len(se.SYSTEM_PROMPT.encode()) + len(chunks[0].encode()) + 512
     evidence = extract(tmp_path, max_tokens=prompt_bytes + len(REPLY.encode()))
@@ -189,7 +190,7 @@ def test_missing_provider_token_counts_cannot_bypass_the_budget(tmp_path, provid
 
 def test_retry_budget_prioritizes_unread_original_chunks(tmp_path, provider, monkeypatch):
     chunks = ["first " * 400, "second " * 400]
-    monkeypatch.setattr(se, "chunk_text", lambda text: chunks)
+    monkeypatch.setattr(se, "chunk_text", lambda text, *_args, **_kwargs: chunks)
     provider.complete.side_effect = lambda *args, **kwargs: llm_provider.LLMResponse("bad", 100, 30, "fake", 1, 0.0)
     evidence = extract(tmp_path, max_calls=3)
     assert [call.args[0][1]["content"] for call in provider.complete.call_args_list[:2]] == chunks

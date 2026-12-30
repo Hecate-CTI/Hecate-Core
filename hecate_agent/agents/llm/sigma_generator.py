@@ -26,8 +26,10 @@ telemetry alone.
 import json
 import logging
 import re
+import threading
 import time
 import uuid
+from dataclasses import replace
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -35,6 +37,7 @@ import yaml
 
 from hecate_agent.agents.base import AgentResult, LLMAgent
 from hecate_agent.agents.llm.rule_reviewer import RuleReview, RuleReviewer, review_prompt
+from hecate_agent.core.data_rules import current_label
 from hecate_agent.core.sigma_quality import documentation_ioc_block_reason
 from hecate_agent.core.sigma_semantics import base_field, blocks, repair_sigma_semantics, semantic_problem
 
@@ -44,7 +47,6 @@ from hecate_agent.agents.llm.sigma.logsources import (
     HOST_SENSOR_LOGSOURCES,
     VALID_LEVELS,
     VALID_LOGSOURCE_CATEGORIES,
-    _AGGREGATION_RE,
     _DOMAIN_RE as _DOMAIN_RE,
     _HASH_TYPES as _HASH_TYPES,
     _HEX_RE as _HEX_RE,
@@ -127,6 +129,8 @@ from hecate_agent.agents.llm.sigma.validators import (
     _partial_indicator_problem,
     _placeholder_problem,
     _platform_legit_filters,
+    VOLUME_GAP,
+    _pipe_condition_problem,
     _pysigma_problem,
     _registered_name as _registered_name,
     _reversed_guidance_chain_problem,
@@ -137,6 +141,10 @@ from hecate_agent.agents.llm.sigma.validators import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Room for the report in a rule prompt on a local model. Sonnet gets all of it.
+_LOCAL_INTEL_CHARS = 2000
+_PASSAGES_LOCK = threading.Lock()
 
 
 def _value_tokens(rule_yaml: str) -> set:
@@ -284,6 +292,21 @@ def _drop_model_rules_covered_by_guidance(rules: List[SigmaRule]) -> Tuple[List[
     return kept, dropped
 
 
+def _convert(rule_yaml: str, targets: List[str]) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
+    """Convert a rendered rule for every target; a problem means it serves none of the required ones.
+
+    The last gate: this checks what an operator would actually run, and its
+    message goes back to the model as the reason to retry.
+    """
+    from hecate_agent.core.sigma_transpiler import SigmaTranspiler, conversion_summary, required_conversion_problem
+
+    problem = _pysigma_problem(rule_yaml)
+    if problem:
+        return {}, problem
+    results = SigmaTranspiler().transpile(rule_yaml)
+    return conversion_summary(results), required_conversion_problem(results, targets)
+
+
 class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput]):
     """Drafts Sigma rules covering each log source a hunt applies to."""
 
@@ -377,7 +400,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         # rules of which none survived validation. Per-source, each response is
         # short, a failure costs one rule instead of all six, and the field
         # guidance can be narrowed to the category actually being written.
-        from concurrent.futures import ThreadPoolExecutor
+        from hecate_agent.core.data_rules import LabelledThreadPoolExecutor
 
         omitted: List[str] = []
         if pairs and other_passages:
@@ -387,7 +410,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         completed_reviews: Dict[str, RuleReview] = {}
         jobs: List[Tuple[str, Dict[str, RuleReview]]] = [(source, {}) for source in model_sources]
 
-        with ThreadPoolExecutor(max_workers=min(len(jobs) or 1, 6)) as executor:
+        with LabelledThreadPoolExecutor(max_workers=min(len(jobs) or 1, 6)) as executor:
             futures = {
                 executor.submit(self._generate_for_logsource, input_data, logsource, cache): (logsource, cache)
                 for logsource, cache in jobs
@@ -405,6 +428,10 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         for pair in pairs.values():
             if pair.sigma:
+                conversions, problem = _convert(pair.sigma, input_data.targets)
+                if problem:
+                    rejected.append(f"process_creation ({pair.title}): {problem}")
+                    continue
                 rules.append(
                     SigmaRule(
                         logsource_category="process_creation",
@@ -412,6 +439,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                         rule_yaml=pair.sigma,
                         origin="deterministic",
                         level="low",
+                        conversions=conversions,
                     )
                 )
         if linux:
@@ -483,6 +511,14 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             rules, review_rejected, review_gaps, review_warnings = self._review_rules(rules, input_data, completed_reviews)
             rejected.extend(review_rejected)
             warnings.extend(review_warnings)
+
+        rules, os_rejected = self._one_rule_per_os(rules, input_data)
+        rejected.extend(os_rejected)
+
+        # Counting events needs a correlation rule, which no draft path writes yet.
+        review_gaps.extend(
+            {"behaviour": note[:300], "quote": input_data.hypothesis[:200]} for note in [*rejected, *omitted] if VOLUME_GAP in note
+        )
 
         if not rules:
             all_reasons = rejected or omitted or ["no log source produced a valid rule"]
@@ -574,7 +610,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         warnings: List[str] = []
 
         model_rules = [r for r in rules if r.origin == "model"]
-        from concurrent.futures import ThreadPoolExecutor
+        from hecate_agent.core.data_rules import LabelledThreadPoolExecutor
 
         def _review_one(rule: SigmaRule) -> Tuple[SigmaRule, Optional[Any], Optional[Exception]]:
             try:
@@ -588,7 +624,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         review_map: Dict[int, Any] = {}
         if model_rules:
-            with ThreadPoolExecutor(max_workers=min(len(model_rules), 6)) as executor:
+            with LabelledThreadPoolExecutor(max_workers=min(len(model_rules), 6)) as executor:
                 for rule, rev, exc in executor.map(_review_one, model_rules):
                     review_map[id(rule)] = (rev, exc)
 
@@ -1309,7 +1345,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         if input_data.hunt_id:
             document["hunt_id"] = input_data.hunt_id
         rule_yaml = yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=100)
-        problem = _pysigma_problem(rule_yaml)
+        conversions, problem = _convert(rule_yaml, input_data.targets)
         if problem:
             return None, f"{category} ({label}): {problem}"
         return (
@@ -1320,6 +1356,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 level=level,
                 techniques=rule_techniques,
                 origin="deterministic",
+                conversions=conversions,
             ),
             None,
         )
@@ -1418,7 +1455,11 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             problem = validate_json(output_text)
             if problem:
                 return None, [f"{logsource}: {problem}"], []
-            raw_rules = self._parse_json_response(output_text).get("rules", [])
+            payload = self._parse_json_response(output_text)
+            raw_rules = payload.get("rules", [])
+            volume_gap = " ".join(str(payload.get("volume_gap") or "").split())
+            if not raw_rules and volume_gap:
+                return None, [], [f"{logsource}: {VOLUME_GAP}: {volume_gap[:200]}"]
         except Exception as exc:  # noqa: BLE001 - reported per log source, not fatal
             return None, [f"{logsource}: {exc}"], []
 
@@ -1585,7 +1626,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         # Last gate, on the rendered rule rather than the model's JSON: this is
         # the artifact an operator would actually run.
-        problem = _pysigma_problem(rule_yaml)
+        conversions, problem = _convert(rule_yaml, input_data.targets)
         if problem:
             return None, f"{category}: {problem}"
 
@@ -1596,6 +1637,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 rule_yaml=rule_yaml,
                 techniques=techniques,
                 level=level,
+                conversions=conversions,
             ),
             None,
         )
@@ -1671,24 +1713,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
     @staticmethod
     def _unresolved_condition_token(condition: str, selections: List[str]) -> Optional[str]:
-        """Report the first condition token that names no defined block.
-
-        A Sigma condition may carry an aggregation after a pipe:
-        ``selection | count() by TargetUserName > 25``. Everything right of
-        the pipe is aggregation grammar, not selection names, and splitting
-        the whole string on whitespace read ``count()``, ``>`` and ``25`` as
-        undefined selections -- so every volume-based rule the model produced
-        was discarded before pySigma ever saw it. Volume is how Sigma
-        expresses "an unusual number of", which is exactly what a
-        credential-stuffing or brute-force hunt needs.
-        """
-        search, pipe, aggregation = condition.partition("|")
-        problem = SigmaGeneratorAgent._unresolved_search_token(search, selections)
-        if problem:
-            return problem
-        if pipe:
-            return SigmaGeneratorAgent._aggregation_problem(aggregation, selections)
-        return None
+        """Report a pipe aggregation, or the first condition token that names no defined block."""
+        return _pipe_condition_problem(condition) or SigmaGeneratorAgent._unresolved_search_token(condition, selections)
 
     @staticmethod
     def _unresolved_search_token(search: str, selections: List[str]) -> Optional[str]:
@@ -1707,28 +1733,43 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         return None
 
     @staticmethod
-    def _aggregation_problem(aggregation: str, selections: List[str]) -> Optional[str]:
-        """Validate the aggregation half of a condition.
+    def _one_rule_per_os(rules: List[SigmaRule], input_data: SigmaGenerationInput) -> Tuple[List[SigmaRule], List[str]]:
+        """Give each OS of a multi-OS hunt its own rule, where the rule does not already name one.
 
-        Checked rather than waved through: a malformed aggregation is still
-        valid YAML and still looks like a threshold, so it would reach a
-        reviewer as though it counted something.
+        Some targets cannot express an unscoped rule, and an analyst enables a
+        rule per fleet. A Unix path rules Windows out, and a Windows path the rest.
         """
-        text = aggregation.strip()
-        if not text:
-            return "condition ends in '|' with no aggregation"
+        from hecate_agent.core.sigma_transpiler import ENDPOINT_CATEGORIES, implied_os
 
-        # `near` takes a search expression, not a numeric comparison.
-        if text.startswith("near "):
-            return SigmaGeneratorAgent._unresolved_search_token(text[len("near ") :], selections)
-
-        match = _AGGREGATION_RE.match(text)
-        if not match:
-            return (
-                f"aggregation {text!r} is not a Sigma aggregation; expected e.g. "
-                "'count() > 25' or 'count(DestinationIp) by User > 10'"
-            )
-        return None
+        names = {"windows": "Windows", "linux": "Linux", "macos": "macOS"}
+        wanted = {p.strip().lower() for p in input_data.platforms}
+        scope = [name for name in names if name in wanted]
+        if len(scope) < 2:
+            return rules, []
+        kept: List[SigmaRule] = []
+        rejected: List[str] = []
+        for rule in rules:
+            document = yaml.safe_load(rule.rule_yaml)
+            source = document["logsource"]
+            if source.get("product") or source.get("service") or source.get("category") not in ENDPOINT_CATEGORIES:
+                kept.append(rule)
+                continue
+            shown = implied_os(source["category"], document["detection"])
+            fits = [name for name in scope if not shown or (name == "windows") == (shown == "windows")]
+            if not fits:
+                rejected.append(f"{rule.title}: its values do not fit any operating system of the hunt ({', '.join(scope)})")
+            for name in fits:
+                title = f"{rule.title[:110]} ({names[name]})" if len(fits) > 1 else rule.title
+                scoped = {**document, "title": title, "logsource": {**source, "product": name}}
+                if len(fits) > 1:
+                    scoped["id"] = str(uuid.uuid4())
+                rule_yaml = yaml.safe_dump(scoped, sort_keys=False, allow_unicode=True, width=100)
+                conversions, problem = _convert(rule_yaml, input_data.targets)
+                if problem:
+                    rejected.append(f"{title}: {problem}")
+                else:
+                    kept.append(replace(rule, title=title, rule_yaml=rule_yaml, conversions=conversions))
+        return kept, rejected
 
     @staticmethod
     def _logsource_block(category: str, platforms: List[str], rule_platform: Optional[str] = None) -> Dict[str, str]:
@@ -1744,9 +1785,8 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             return block
         # Sigma's `product` is an OS, not a vendor. Only set it when the hunt
         # is genuinely single-OS; a multi-platform hunt pinned to one product
-        # would silently stop matching the others. "Containers" is not an OS:
-        # a Containers + Linux hunt is a Linux hunt, and leaving the product
-        # unset there lets the transpiler default it to Windows.
+        # would silently stop matching the others; _one_rule_per_os splits it.
+        # "Containers" is not an OS: a Containers + Linux hunt is a Linux hunt.
         oses = {p.strip().lower() for p in platforms} - {"containers"}
         if len(oses) == 1 and next(iter(oses)) in ("windows", "linux", "macos"):
             block["product"] = next(iter(oses))
@@ -1874,6 +1914,15 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 "- A list of values on a scalar field matches any element via logical OR.\n"
             )
 
+    def _report_passages(self, text: str) -> str:
+        """The report for a rule prompt. A local model picks the passages once for all rules."""
+        with _PASSAGES_LOCK:
+            key = (current_label(), text)
+            if getattr(self, "_passages_key", None) != key:
+                self._passages = self._report_for_prompt(text, _LOCAL_INTEL_CHARS)
+                self._passages_key = key
+            return self._passages
+
     def _build_prompt(self, input_data: SigmaGenerationInput, logsource: str) -> str:
         indicator_block = self._render_indicators(input_data.indicators)
         observable_block = "\n".join(f"  - {o}" for o in input_data.observables[:10]) or "(none)"
@@ -1909,9 +1958,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
 
         threat_intel_block = ""
         if input_data.threat_intel:
-            intel_text = input_data.threat_intel.strip()
-            if len(intel_text) > 2000:
-                intel_text = intel_text[:2000].rsplit("\n", 1)[0] + "\n..."
+            intel_text = self._report_passages(input_data.threat_intel.strip())
             threat_intel_block = f"\nSOURCE INTELLIGENCE SUMMARY / TRADECRAFT:\n{intel_text}\n"
 
         return f"""You are a detection engineer drafting one Sigma rule for a threat hunt.
@@ -1956,12 +2003,11 @@ Telemetry values must describe what the sensor records. Endpoint paths normally 
    it may only name selection blocks you defined in the same rule. If you
    define both a selection and a filter, say so explicitly, e.g.
    "selection and not filter".
-8. When the hypothesis is about an unusual *number* of events -- brute force,
-   credential stuffing, password spraying, beaconing, mass enumeration -- put
-   the threshold in the condition with an aggregation, or the rule fires on a
-   single ordinary event. Sigma writes it as
-   "selection | count() > 25" or "selection | count(IpAddress) by TargetUserName > 10".
-   Only use one when volume is what makes the behaviour suspicious.
+8. A rule matches single events and cannot count them: never put `|` or a
+   threshold in the condition. When only an unusual *number* of events is
+   suspicious -- brute force, password spraying, beaconing, mass enumeration --
+   do not write a rule that fires on one ordinary event. Return
+   {{"rules": [], "volume_gap": "the behaviour that needs a threshold"}}.
 9. A `filter` must never exclude the attack path the hypothesis describes.
    On a hunt about malware delivered through the browser, excluding the
    browser as the parent process removes the very thing being hunted. An

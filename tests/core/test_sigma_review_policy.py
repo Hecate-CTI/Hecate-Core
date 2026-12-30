@@ -8,6 +8,7 @@ import yaml
 from hecate_agent import api
 from hecate_agent.agents.base import AgentResult
 from hecate_agent.agents.llm.sigma.models import SigmaGenerationOutput, SigmaRule
+from hecate_agent.core.sigma_transpiler import TranspiledQuery
 from hecate_agent.core.sigma_review_policy import review_block_reason
 
 
@@ -48,11 +49,12 @@ def test_api_mixed_result_only_writes_accepted_artifacts(tmp_path, monkeypatch):
         SigmaRule("network_connection","Accepted",yaml.safe_dump(document("keep"))),
     ])
     monkeypatch.setattr(api,"SigmaGeneratorAgent",lambda **kwargs: SimpleNamespace(execute=lambda *_: AgentResult(True,output)))
-    monkeypatch.setattr(api,"transpile_sigma_rule",lambda *_:{})
+    query=TranspiledQuery("elastic_eql","Elastic Security (EQL)","eql",".eql","network where true",success=True)
+    monkeypatch.setattr(api,"transpile_sigma_rule",lambda *_:{"elastic_eql":query})
     result,files,metadata=api.generate_sigma_with_metrics({"hypothesis":"Source-backed Python activity"},out_dir=tmp_path)
     assert metadata["success"]
     assert [rule.title for rule in result.rules] == ["Accepted"]
-    assert [path.name for path in files] == ["network_connection__accepted.yml"]
+    assert [path.name for path in files] == ["network_connection__accepted.yml","network_connection__accepted.eql"]
     assert len(list(tmp_path.glob("*.yml"))) == 1
 
 

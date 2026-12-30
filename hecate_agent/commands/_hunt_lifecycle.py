@@ -4,11 +4,12 @@ import json
 import re
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NoReturn, Optional, Tuple
 
 import click
 import yaml
 from rich.console import Console
+from rich.markup import escape
 from rich.prompt import Prompt
 
 from hecate_agent.core.atomic_write import atomic_write_text
@@ -869,6 +870,78 @@ level: medium
     console.print()
 
 
+def _stored_sigma_rules(hunt_file: Path, hunt_id: str) -> List[str]:
+    """The hunt's Sigma rules: its rule files, else those in its CHECK section, else its ``detection_rule``."""
+    from hecate_agent.core.hunt_parser import parse_hunt_file
+    from hecate_agent.core.publish_check import fenced_sigma
+
+    folder = workspace_root() / "queries" / hunt_id
+    files = sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]) if folder.is_dir() else []
+    if files:
+        return [file.read_text(encoding="utf-8") for file in files]
+    hunt_data = parse_hunt_file(hunt_file)
+    embedded = [raw + "\n" for _, raw in fenced_sigma(hunt_data.get("lock_sections", {}).get("check", ""))]
+    if embedded:
+        return embedded
+    root = workspace_root().resolve()
+    linked = (root / str(hunt_data.get("frontmatter", {}).get("detection_rule") or "")).resolve()
+    if linked.is_file() and linked.is_relative_to(root):
+        return [linked.read_text(encoding="utf-8")]
+    return []
+
+
+def _export_stored_rule(hunt_file: Path, hunt_id: str, fmt: str, index: int, out_file: Optional[str]) -> None:
+    """Export one stored rule as Sigma, or converted to SPL or KQL.
+
+    Nothing is written unless it converts. A query found in the hunt is never
+    exported in its place: it may be in another language, and it is not a rule.
+    """
+    from hecate_agent.core.sigma_review_policy import review_block_reason
+    from hecate_agent.core.sigma_transpiler import REQUIRED_TARGETS, SigmaTranspiler, failed_conversions
+
+    def stop(message: str) -> NoReturn:
+        console.print(f"[red]Error: {escape(message)}[/red]")
+        raise click.exceptions.Exit(1)
+
+    rules = _stored_sigma_rules(hunt_file, hunt_id)
+    if not rules:
+        stop(f"{hunt_id} has no stored Sigma rule in queries/{hunt_id}/, its CHECK section or detection_rule; nothing to export")
+    if not 1 <= index <= len(rules):
+        stop(f"--query-index {index} is out of range (1-{len(rules)})")
+    raw = rules[index - 1]
+    try:
+        document = yaml.safe_load(raw)
+        reason = review_block_reason(document) if isinstance(document, dict) else "not a Sigma rule"
+    except yaml.YAMLError as exc:
+        reason = f"its YAML does not parse: {exc}"
+    if reason:
+        stop(f"the stored rule cannot be exported: {reason}")
+
+    native = {"spl": "splunk_spl", "kql": "sentinel_kql"}.get(fmt)
+    results = SigmaTranspiler().transpile(raw)
+    failures = failed_conversions(results, [native] if native else REQUIRED_TARGETS)
+    if failures:
+        stop("the stored rule does not convert: " + "; ".join(failures))
+    title = str(document.get("title") or hunt_id)
+    if native:
+        label = {"spl": "Splunk Query Snippet", "kql": "KQL Query Snippet"}[fmt]
+        dest = Path(out_file) if out_file else Path("queries") / f"{hunt_id}.{fmt}"
+        content = str(results[native].query).strip() + "\n"
+        if fmt == "kql":
+            content = f"// Converted from {hunt_id}: {' '.join(title.split())}\n{content}"
+    else:
+        label = "Sigma Detection Rule"
+        dest = Path(out_file) if out_file else Path("detections") / f"{hunt_id}.yml"
+        content = raw
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(content, encoding="utf-8")
+    if not native:
+        _patch_detection_rule(hunt_file, hunt_id, dest)
+    console.print(f"\n[bold green]✅ Promoted {hunt_id} to {label}[/bold green]")
+    console.print(f"  [cyan]Rule:[/cyan] {escape(title)} ({index} of {len(rules)})")
+    console.print(f"  [cyan]File:[/cyan] {dest}\n")
+
+
 @click.command(name="promote")
 @click.argument("hunt_id", required=False)
 @click.option("--hunt", "-h", "hunt_opt", default=None, help="Hunt ID (e.g., H-0001)")
@@ -880,14 +953,14 @@ level: medium
     "output_format",
     type=click.Choice(["sigma", "spl", "kql", "detection"], case_sensitive=False),
     default=None,
-    help="Export validated hunting logic to detection rules or query snippets (sigma, spl, kql).",
+    help="Export the hunt's stored Sigma rule, or its conversion to Splunk (spl) or Sentinel (kql).",
 )
 @click.option(
     "--query-index",
     "query_index",
     type=int,
     default=1,
-    help="Index of query in CHECK section to use (1-based, default: 1).",
+    help="Which stored Sigma rule to export (1-based, default: 1).",
 )
 @click.option("--out", "--output-file", "out_file", type=click.Path(), default=None, help="Destination output file path.")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
@@ -903,10 +976,10 @@ def promote_hunt(
 
     \b
     Examples:
-      # Export validated hunting logic to a Sigma detection rule
+      # Export the hunt's stored Sigma rule
       hecate-agent hunt promote --hunt H-0001 --output sigma
 
-      # Export to Splunk SPL or Microsoft KQL query snippet
+      # Export that rule converted to Splunk SPL or Microsoft KQL
       hecate-agent hunt promote --hunt H-0001 --output spl
       hecate-agent hunt promote --hunt H-0001 --output kql
 
@@ -914,8 +987,6 @@ def promote_hunt(
       hecate-agent hunt promote H-0042 --yes
     """
     import shutil
-    import uuid
-    from hecate_agent.core.hunt_parser import parse_hunt_file
 
     effective_hunt_id = hunt_opt or hunt_id
     if not effective_hunt_id:
@@ -934,115 +1005,10 @@ def promote_hunt(
         console.print(f"[red]Error: Hunt not found: {effective_hunt_id}[/red]")
         return
 
-    # Branch 1: Exporting validated hunting logic to a detection rule / query snippet
+    # Branch 1: Export the hunt's stored Sigma rule, or its conversion
     if output_format:
-        fmt = output_format.lower()
-        hunt_data = parse_hunt_file(hunt_file)
-        frontmatter = hunt_data.get("frontmatter", {})
-        lock_sections = hunt_data.get("lock_sections", {})
-
-        check_section = lock_sections.get("check", "")
-        keep_section = lock_sections.get("keep", "")
-        observe_section = lock_sections.get("observe", "")
-
-        queries = _extract_check_queries(check_section)
-        queries = [q.strip() for q in queries if q.strip()]
-
-        chosen_query = ""
-        if queries:
-            idx = max(0, min(query_index - 1, len(queries) - 1))
-            chosen_query = queries[idx]
-        else:
-            chosen_query = check_section.strip()
-
-        title = frontmatter.get("title") or effective_hunt_id
-        hunter = frontmatter.get("hunter") or "security-team"
-        today = datetime.now().strftime("%Y/%m/%d")
-        tactics: List[str] = frontmatter.get("tactics") or []
-        techniques: List[str] = frontmatter.get("techniques") or []
-        platforms: List[str] = frontmatter.get("platform") or []
-        data_sources: List[str] = frontmatter.get("data_sources") or []
-
-        if fmt in ("sigma", "detection"):
-            logsource = _sigma_logsource(platforms, data_sources)
-            tags = _sigma_tags(tactics, techniques)
-            tags_yaml = "\n".join(f"  - {t}" for t in tags) if tags else "  - attack.unknown"
-
-            # Parse Keep section findings into false positives or comments
-            keep_notes = "\n".join(f"    # Keep finding: {line.strip()}" for line in keep_section.splitlines() if line.strip())
-            query_comment = (
-                "\n".join(f"    #   {line}" for line in chosen_query.splitlines())
-                if chosen_query
-                else "    # (No query extracted)"
-            )
-
-            sigma_yaml = f"""title: {title}
-id: {uuid.uuid4()}
-status: test
-description: >
-  Detection rule promoted from Hecate hunt {effective_hunt_id}.
-  Hypothesis: {observe_section.splitlines()[0] if observe_section else title}
-references:
-  - 'hecate://hunts/{effective_hunt_id}'
-author: {hunter}
-date: {today}
-tags:
-{tags_yaml}
-logsource:
-  category: {logsource['category']}
-  product: {logsource['product']}
-detection:
-  selection:
-    # Validated hunting logic from {effective_hunt_id} Check section:
-{query_comment}
-{keep_notes}
-  condition: selection
-falsepositives:
-  - Legitimate administrative activity matching baseline
-level: medium
-"""
-            dest = Path(out_file) if out_file else Path("detections") / f"{effective_hunt_id}.yml"
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(sigma_yaml, encoding="utf-8")
-            _patch_detection_rule(hunt_file, effective_hunt_id, dest)
-
-            console.print(f"\n[bold green]✅ Promoted {effective_hunt_id} to Sigma Detection Rule[/bold green]")
-            console.print(f"  [cyan]Rule file:[/cyan] {dest}")
-            console.print(f"  [cyan]Logsource:[/cyan] {logsource['product']} / {logsource['category']}")
-            if tags:
-                console.print(f"  [cyan]Tags:     [/cyan] {', '.join(tags)}")
-            console.print("\n[bold]Next steps:[/bold]")
-            console.print(f"  • Validate rule: [cyan]sigma check {dest}[/cyan]")
-            console.print(f"  • Convert to SIEM target: [cyan]sigma convert -t splunk {dest}[/cyan]\n")
-            return
-
-        elif fmt == "spl":
-            dest = Path(out_file) if out_file else Path("queries") / f"{effective_hunt_id}.spl"
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            spl_content = f"""# Promoted Splunk Query from {effective_hunt_id}: {title}
-# Techniques: {', '.join(techniques) if techniques else 'N/A'}
-# Hunter: {hunter} | Promoted: {today}
-#
-{chosen_query}
-"""
-            dest.write_text(spl_content, encoding="utf-8")
-            console.print(f"\n[bold green]✅ Promoted {effective_hunt_id} to Splunk Query Snippet[/bold green]")
-            console.print(f"  [cyan]Query file:[/cyan] {dest}\n")
-            return
-
-        elif fmt == "kql":
-            dest = Path(out_file) if out_file else Path("queries") / f"{effective_hunt_id}.kql"
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            kql_content = f"""// Promoted KQL Query from {effective_hunt_id}: {title}
-// Techniques: {', '.join(techniques) if techniques else 'N/A'}
-// Hunter: {hunter} | Promoted: {today}
-//
-{chosen_query}
-"""
-            dest.write_text(kql_content, encoding="utf-8")
-            console.print(f"\n[bold green]✅ Promoted {effective_hunt_id} to KQL Query Snippet[/bold green]")
-            console.print(f"  [cyan]Query file:[/cyan] {dest}\n")
-            return
+        _export_stored_rule(hunt_file, effective_hunt_id, output_format.lower(), query_index, out_file)
+        return
 
     # Branch 2: Legacy promotion from test directory to production directory
     # Check hunt is in test directory

@@ -107,19 +107,24 @@ def test_concurrent_identical_requests_convert_once(harness, monkeypatch):
     assert len(harness["validations"]) == 4
 
 
-def test_unrelated_conversions_can_overlap(harness, monkeypatch):
-    both = threading.Barrier(2, timeout=10)
+def test_unrelated_conversions_never_overlap(harness, monkeypatch):
+    """The cached backends keep the state of one conversion at a time."""
+    running, overlaps = [], []
     original = st.SigmaTranspiler._transpile_single_target
 
     def convert(self, rule, target):
-        both.wait()
+        running.append(rule)
+        time.sleep(0.02)  # give another thread the chance to enter
+        overlaps.append(len(running) > 1)
+        running.pop()
         return original(self, rule, target)
 
     monkeypatch.setattr(st.SigmaTranspiler, "_transpile_single_target", convert)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda rule: api.transpile_sigma_rule(rule, [TARGET])[TARGET], [RULE, RULE + "\n"]))
+    rules = [RULE + "\n" * i for i in range(4)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda rule: api.transpile_sigma_rule(rule, [TARGET])[TARGET], rules))
     assert all(result.success for result in results)
-    assert len(harness["calls"]) == 2
+    assert overlaps == [False] * 4
 
 
 def test_clear_during_conversion_does_not_repopulate_cache(harness, monkeypatch):

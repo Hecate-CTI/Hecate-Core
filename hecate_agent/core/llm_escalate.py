@@ -50,16 +50,10 @@ def complete_with_escalation(
     Returns ``(response, escalated)``. The returned response is the last attempt
     (complex when escalated), even when still invalid — callers decide next steps.
     """
-    from hecate_agent.core.llm_prompt_budget import would_clip_messages_for_simple
-
     resolved = router.resolve_tier(tier, capability)
     # Oversized prompts are clipped on simple and often fail validation; skip
     # the doomed local call when a distinct complex backend is available.
-    if (
-        resolved == "simple"
-        and backends_differ(router)
-        and would_clip_messages_for_simple(messages)
-    ):
+    if resolved == "simple" and backends_differ(router) and router.would_clip(messages):
         logger.info(
             "Skipping simple for oversized %s prompt; using complex directly",
             capability or tier or "llm",

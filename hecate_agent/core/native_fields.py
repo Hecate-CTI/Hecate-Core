@@ -1,0 +1,174 @@
+"""The native fields each target has, so a field a converter merely copied is caught.
+
+pySigma leaves a field it cannot map as it is, or prefixes it with
+``winlog.event_data.``. The query then parses, runs and matches nothing. After a
+conversion, every field of the rule must be in the list for its target.
+
+Each list cites the vendor's own schema. Add a field only from there. Sentinel
+and SentinelOne need no list: their pySigma pipelines refuse unknown fields.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional
+
+from hecate_agent.core.sigma_semantics import SIGMA_FIELDS, WINDOWS_EVENT_FIELDS
+
+_WINDOWS_EVENTS = frozenset(name for names in WINDOWS_EVENT_FIELDS.values() for name in names)
+_REGISTRY = ("registry_event", "registry_add", "registry_set", "registry_delete")
+_FILE = ("file_event", "file_change", "file_rename", "file_delete")
+
+
+def _fields(text: str) -> FrozenSet[str]:
+    return frozenset(text.split())
+
+
+# Elastic Common Schema: https://www.elastic.co/docs/reference/ecs/ecs-field-reference
+# (checked against github.com/elastic/ecs generated/csv/fields.csv, 9.7.0-dev).
+_ECS = _fields(
+    """
+    cloud.region container.id container.name container.security_context.privileged
+    destination.domain destination.ip destination.port dns.answers.data dns.question.name
+    event.action event.code event.dataset event.outcome event.provider event.type
+    file.code_signature.status file.code_signature.subject_name
+    file.hash.md5 file.hash.sha1 file.hash.sha256 file.name file.path
+    file.pe.company file.pe.description file.pe.file_version file.pe.imphash
+    file.pe.original_file_name file.pe.product file.type
+    host.id host.os.type http.request.method http.request.referrer http.response.status_code
+    network.direction network.protocol network.transport orchestrator.namespace
+    process.command_line process.entity_id process.executable
+    process.hash.md5 process.hash.sha1 process.hash.sha256 process.name
+    process.parent.command_line process.parent.entity_id process.parent.executable
+    process.parent.name process.parent.pid process.pe.company process.pe.description
+    process.pe.file_version process.pe.imphash process.pe.original_file_name process.pe.product
+    process.pid process.title process.working_directory
+    registry.data.strings registry.path service.name source.address source.domain source.ip source.port
+    url.domain url.extension url.original url.path url.query
+    user.domain user.id user.name user_agent.original
+    """
+)
+# Not ECS. Elastic's Sysmon ingest pipeline sets it (github.com/elastic/beats
+# x-pack/winlogbeat/module/sysmon/ingest/sysmon.yml).
+_ELASTIC_SYSMON = _fields("file.code_signature.signed")
+# Elastic AWS integration, cloudtrail data stream, fields/fields.yml.
+_ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
+# Windows Security events, by the names the events themselves use:
+# https://learn.microsoft.com/windows/security/threat-protection/auditing
+_SECURITY_EVENTS = _WINDOWS_EVENTS | _fields(
+    """
+    AttributeLDAPDisplayName AttributeValue AuthenticationPackageName IpAddress LogonType MemberSid ObjectDN
+    Properties Status SubStatus SubjectLogonId SubjectUserName TargetLogonId TargetSid TargetUserName TargetUserSid
+    WorkstationName
+    """
+)
+# Elastic System (security) and Windows (sysmon_operational) integrations,
+# fields/winlog.yml. The Sysmon pipeline removes QueryResults, Hashes, Details,
+# TargetObject and Initiated from event_data, so they are not listed.
+_ELASTIC_EVENT_DATA = frozenset(
+    f"winlog.event_data.{name}"
+    for name in _fields(
+        """
+        CallTrace EventType GrantedAccess IntegrityLevel LogonId Signature SignatureStatus TargetImage
+        """
+    )
+    | (_SECURITY_EVENTS - {"EventID", "Channel", "Provider_Name"})
+) | _fields("winlog.channel winlog.provider_name winlog.logon.id")
+
+# CrowdStrike Falcon Data Replicator event fields, as pySigma's CrowdStrike
+# pipeline names them (sigma.pipelines.crowdstrike) and as documented in Falcon's
+# Events Data Dictionary.
+_CS_EVENT = _fields("event_simpleName #event_simpleName event_platform")
+_CROWDSTRIKE: Dict[str, FrozenSet[str]] = {
+    "process_creation": _CS_EVENT
+    | _fields(
+        "CommandLine ComputerName ImageFileName IntegrityLevel OriginalFilename ParentBaseFileName "
+        "RawProcessId SHA256HashData UserName"
+    ),
+    "network_connection": _CS_EVENT
+    | _fields("ContextBaseFileName LocalAddressIP4 LocalPort RemoteAddressIP4 RemotePort"),
+    "dns_query": _CS_EVENT | _fields("ContextBaseFileName DomainName IP4Records IP6Records RemoteAddressIP4 RequestType"),
+    "image_load": _CS_EVENT | _fields("ImageFileName MD5HashData SHA256HashData TargetImageFileName"),
+    **{name: _CS_EVENT | _fields("TargetFileName") for name in _FILE},
+}
+
+# Rapid7 log entry schemas, one per log type:
+# https://log-entry-schema.idr.insight.rapid7.com/schemas/<type>/latest/<type>.schema.json
+_RAPID7: Dict[str, FrozenSet[str]] = {
+    # process_start_event
+    "process_creation": _fields(
+        """
+        parent_process.cmd_line parent_process.exe_path parent_process.pid parent_process.username
+        process.cmd_line process.exe_file.description process.exe_file.hashes.md5 process.exe_file.hashes.sha1
+        process.exe_file.hashes.sha256 process.exe_file.orig_filename process.exe_file.product_name
+        process.exe_file.version process.exe_path process.pid process.username process.working_dir
+        """
+    ),
+    # firewall
+    "network_connection": _fields(
+        "destination_address destination_port direction source_address source_port transport_protocol user"
+    ),
+    # dns
+    "dns_query": _fields("query user"),
+    # file_modification
+    "file_event": _fields("file_path user"),
+    # asset_auth
+    "authentication": _fields("destination_account source_asset source_asset_address"),
+    # web_proxy
+    "proxy": _fields("destination_ip http_method source_ip url url_host url_path url_query user_agent"),
+}
+
+# Splunk indexes Windows XML events under their own names. Sysmon schema:
+# https://learn.microsoft.com/sysinternals/downloads/sysmon, extracted by the Splunk
+# Add-on for Sysmon and the one for Sysmon for Linux. There is no Sysmon for macOS.
+_SYSMON_CATEGORIES = {
+    "process_creation": "process_creation", "network_connection": "network_connection", "dns_query": "dns_query",
+    "image_load": "image_load", "process_access": "process_access",
+    **{name: "registry_event" for name in _REGISTRY}, **{name: "file_event" for name in _FILE},
+}
+_SPLUNK_EVENT = _fields("source sourcetype EventCode EventID")
+
+
+def _native(target: str, category: str, product: str) -> Optional[FrozenSet[str]]:
+    """The fields ``target`` has for a log source, or None when its pipeline checks them."""
+    windows = product in ("windows", "")
+    if target == "elastic_eql":
+        fields = _ECS
+        if windows:
+            fields = fields | _ELASTIC_SYSMON | _ELASTIC_EVENT_DATA
+        return fields | _ELASTIC_CLOUDTRAIL if category == "cloud_audit" else fields
+    if target == "crowdstrike_cql":
+        return _CROWDSTRIKE.get(category, frozenset())
+    if target == "rapid7_leql":
+        return _RAPID7.get("file_event" if category in _FILE else category, frozenset())
+    if target == "splunk_spl":
+        fields = _SPLUNK_EVENT
+        if category in _SYSMON_CATEGORIES and product not in ("macos", "osx"):
+            fields = fields | frozenset(SIGMA_FIELDS[_SYSMON_CATEGORIES[category]])
+        if product == "windows":  # Security events, Splunk Add-on for Windows (XmlWinEventLog)
+            fields = fields | _SECURITY_EVENTS
+        return fields
+    return None
+
+
+class UnmappedFields(ValueError):
+    """A converted rule uses names the target does not have."""
+
+    def __init__(self, fields: List[str], message: str = "") -> None:
+        self.fields = fields
+        super().__init__(message or f"no field mapping for {', '.join(fields)}")
+
+
+def require_native_fields(
+    target: str, category: Any, product: Any, fields: Iterable[Any], declared: Iterable[str] = ()
+) -> None:
+    """Raise when a converted rule still uses a field that ``target`` does not have.
+
+    ``declared`` are fields the deployment itself is known to have.
+    """
+    native = _native(target, str(category or "").lower(), str(product or "").lower())
+    if native is None:
+        return
+    native = native.union(declared)
+    unknown = dict.fromkeys(str(name) for name in fields if name and str(name) not in native)
+    if unknown:
+        raise UnmappedFields([name.removeprefix("winlog.event_data.") for name in unknown])

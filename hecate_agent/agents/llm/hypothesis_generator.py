@@ -208,6 +208,8 @@ def _bullet_block(heading: str, items: List[str]) -> List[str]:
 #: Character budget for the tradecraft excerpt. Sections 1, 2 and 5 total
 #: ~63 KB, which would crowd the CTI out of a local model's context; this
 #: keeps the framing without drowning the intel the hunt is actually about.
+#: Report text a local model's prompt has room for. Sonnet gets all of it.
+_LOCAL_INTEL_CHARS = 12_000
 _HUNTING_KNOWLEDGE_BUDGET = 4000
 
 
@@ -674,7 +676,7 @@ class HypothesisGeneratorAgent(LLMAgent[HypothesisGenerationInput, HypothesisGen
             "}}\n"
         ).format(
             grounding=grounding,
-            threat_intel=input_data.threat_intel,
+            threat_intel=self._report_for_prompt(input_data.threat_intel, _LOCAL_INTEL_CHARS),
             indicator_only_note=indicator_only_note,
             candidates=candidates,
             hypothesis_format=hypothesis_format,

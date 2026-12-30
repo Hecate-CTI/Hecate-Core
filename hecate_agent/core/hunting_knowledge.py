@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+from hecate_agent.core.data_rules import PRIVATE, PUBLIC, current_label, include
 from hecate_agent.core.workspace import knowledge_file
 
 # Compact, example-free guidance is enabled by default. The older raw section
@@ -115,13 +116,23 @@ def load_environment_context(
     *,
     workspace: Optional[Path] = None,
 ) -> str:
-    """Read the active workspace's declared profile; do not infer verification."""
+    """Read the active workspace's declared profile; do not infer verification.
+
+    Public work does not get it: it holds client field names, hosts and tooling,
+    and public work may use a cloud model.
+    """
+    if current_label() == PUBLIC:
+        return _bounded_text(
+            "Workspace environment not included in public work; local telemetry and coverage are unknown.", max_chars
+        )
     try:
         body = knowledge_file("environment.md", workspace).read_text(encoding="utf-8").strip()
     except OSError:
         body = ""
     if not body:
         return _bounded_text("Workspace environment unavailable; local telemetry and coverage are unknown.", max_chars)
+    # The job is already at least private here. This records what joined it.
+    include(PRIVATE, "knowledge/environment.md")
     header = (
         "Workspace environment (declared context, not independent verification):\n"
         "Unknown/template values do not establish collection. CTI cannot prove local telemetry exists.\n"

@@ -24,7 +24,7 @@ class _Capture(LLMProvider):
 
     @property
     def provider_name(self) -> str:
-        return "capture"
+        return "ollama"  # only a local model has its prompt cut
 
 
 def test_complex_tier_is_not_clipped():

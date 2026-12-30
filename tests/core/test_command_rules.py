@@ -285,7 +285,7 @@ def test_reference_web_rule_transpiles_to_real_ecs_fields_and_fails_closed_witho
     )
     assert rule and not problem
     results = SigmaTranspiler().transpile(rule.rule_yaml)
-    assert results[SigmaTranspiler.TARGET_SPLUNK].success
+    assert results[SigmaTranspiler.TARGET_SPLUNK].status == "unmapped_fields"
     elastic = results[SigmaTranspiler.TARGET_ELASTIC]
     assert elastic.success
     assert "http.request.method" in elastic.query and "url.path" in elastic.query and "url.query" in elastic.query

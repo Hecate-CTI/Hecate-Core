@@ -90,6 +90,15 @@ class SourceExtractionSession:
             "attempts": list(self.attempts),
         }
 
+    def section_chars(self, text: str, whole: int, small: int) -> int:
+        """How much of a source fits one extraction call on the model that would answer."""
+        from hecate_agent.core.data_rules import reads_whole_reports
+        from hecate_agent.core.llm_router import create_router
+
+        if self._provider is None:
+            self._provider = create_router()
+        return whole if reads_whole_reports(self._provider, text, "source_extraction") else small
+
     def _cache_read(self, key: str) -> Optional[str]:
         if not self.cache_path or not self.cache_ttl_sec or not self.cache_path.exists():
             return None
@@ -132,6 +141,8 @@ class SourceExtractionSession:
         depth: int = 0,
         validate: Callable[[str], bool],
     ) -> str:
+        from hecate_agent.core.data_rules import effective_provider
+        from hecate_agent.core.llm_provider import LLMProvider, LLMTruncatedError, OllamaProvider
         from hecate_agent.core.llm_router import LLMRouter, create_router
 
         started = time.monotonic()
@@ -151,14 +162,20 @@ class SourceExtractionSession:
                 self._provider = create_router()
             provider = self._provider
             backend = provider.provider_for(capability=capability) if isinstance(provider, LLMRouter) else provider
+            # Key the cache on the model that would really answer under the data rules.
+            backend = effective_provider(backend, messages) if isinstance(backend, LLMProvider) else backend
+            # A whole report needs a longer list of artifacts than one section does.
+            reply_limit = 3000 if isinstance(backend, OllamaProvider) else max(3000, len(messages[-1]["content"]) // 8)
+            reply_limit = min(reply_limit, 16000)
             from hecate_agent.core.llm_escalate import can_escalate
-            from hecate_agent.core.llm_prompt_budget import would_clip_messages_for_simple
 
             escalatable = isinstance(provider, LLMRouter) and can_escalate(provider, capability=capability)
             identity = _backend_identity(backend)
             if escalatable:
-                identity["escalation"] = _backend_identity(provider.complex)
-            key = self._hash([EXTRACTOR_VERSION, self._source, identity, messages, 3000, 0.0])
+                larger = provider.complex
+                larger = effective_provider(larger, messages) if isinstance(larger, LLMProvider) else larger
+                identity["escalation"] = _backend_identity(larger)
+            key = self._hash([EXTRACTOR_VERSION, self._source, identity, messages, reply_limit, 0.0])
             cached = self._cache_read(key)
             if cached is not None and validate(cached):
                 row.update(cache_hit=True, status="cached")
@@ -168,7 +185,7 @@ class SourceExtractionSession:
             # chat framing as well. Reserve output before dispatch, so even
             # failed calls or providers omitting usage cannot bypass the cap.
             prompt_bound = sum(len(message["content"].encode("utf-8")) + 256 for message in messages)
-            allowance = min(3000, self.max_tokens - self.tokens_used - prompt_bound)
+            allowance = min(reply_limit, self.max_tokens - self.tokens_used - prompt_bound)
             if self.calls >= self.max_calls or allowance <= 0:
                 self.exhausted = True
                 row["status"] = "budget_exhausted"
@@ -180,7 +197,7 @@ class SourceExtractionSession:
             usage["llm_calls"] = usage.get("llm_calls", 0) + 1
             usage.setdefault("input_token_samples", 0)
 
-            skip_simple = escalatable and would_clip_messages_for_simple(messages)
+            skip_simple = escalatable and provider.would_clip(messages)
 
             def _record_usage(resp: Any) -> tuple[int, int]:
                 in_tokens = _non_negative_int(getattr(resp, "input_tokens", 0))
@@ -225,7 +242,7 @@ class SourceExtractionSession:
             valid = isinstance(response.text, str) and bool(validate(reply_text))
 
             if not skip_simple and not valid and escalatable:
-                escalate_allowance = min(3000, self.max_tokens - self.tokens_used - prompt_bound)
+                escalate_allowance = min(reply_limit, self.max_tokens - self.tokens_used - prompt_bound)
                 if self.calls < self.max_calls and escalate_allowance > 0:
                     row.update(
                         status="invalid_response",
@@ -275,6 +292,10 @@ class SourceExtractionSession:
             if row["status"] == "ok":
                 self._cache_write(key, reply_text)
             return reply_text
+        except LLMTruncatedError as exc:
+            row["status"] = "truncated"
+            usage["cost_usd"] = usage.get("cost_usd", 0.0) + exc.cost_usd
+            raise
         finally:
             row["duration_ms"] = max(0, round((time.monotonic() - started) * 1000))
             self.attempts.append(row)

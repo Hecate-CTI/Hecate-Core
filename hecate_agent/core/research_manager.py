@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 import yaml
 
 from hecate_agent.core.catalog_index import CatalogIndex
+from hecate_agent.core.data_rules import current_label, include_document, strictest
 from hecate_agent.utils.validation import validate_research_id
 
 try:
@@ -559,6 +560,8 @@ class ResearchManager:
         Returns:
             ResearchContext dataclass instance
         """
+        frontmatter = research_doc.get("frontmatter") or {}
+        include_document(frontmatter, f"research {frontmatter.get('research_id') or 'document'}")
         from hecate_agent.agents.llm.hypothesis_generator import ResearchContext
 
         frontmatter = research_doc.get("frontmatter", {})
@@ -929,6 +932,7 @@ class ResearchManager:
 
         # Update frontmatter with structured hypothesis metadata
         new_frontmatter = dict(research_data.get("frontmatter", {}))
+        new_frontmatter["data_label"] = strictest(new_frontmatter.get("data_label"), current_label())
         new_frontmatter["generated_hypothesis"] = {
             "hypothesis": hypothesis,
             "mitre_techniques": list(mitre_techniques or []),
@@ -1001,6 +1005,7 @@ class ResearchManager:
         # Ensure research_id and topic are in frontmatter
         frontmatter["research_id"] = research_id
         frontmatter["topic"] = topic
+        frontmatter["data_label"] = current_label()
         frontmatter.setdefault("created_date", datetime.now().strftime("%Y-%m-%d"))
         frontmatter.setdefault("status", "completed")
 

@@ -39,7 +39,7 @@ class TestQueryValidator:
         res_valid = validator.validate("sentinel_kql", valid_q)
         assert res_valid.is_valid is True
         assert res_valid.sanity_score == 1.0
-        assert "VALID" in res_valid.summary()
+        assert "UNVERIFIED" in res_valid.summary()  # no KQL parser is available
 
         # Invalid assignment '=' in where clause
         invalid_q = "DeviceProcessEvents\n| where FileName = 'powershell.exe'"

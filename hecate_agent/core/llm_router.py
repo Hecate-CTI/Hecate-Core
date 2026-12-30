@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import Any, Dict, Mapping, MutableMapping, Optional
+from typing import Any, Dict, Mapping, MutableMapping, Optional, Sequence
 
 from hecate_agent.core.llm_activity import call_meta
 from hecate_agent.core.llm_provider import LLMProvider, LLMResponse, create_provider
@@ -143,6 +143,10 @@ def _build_tier_provider(tier: str, config: Optional[Dict[str, Any]]) -> LLMProv
     return create_provider(config=backend or None)
 
 
+def _text(messages: Sequence[Mapping[str, Any]]) -> str:
+    return "\n".join(str(message.get("content", "")) for message in messages)
+
+
 class LLMRouter:
     """Routes ``complete`` to a simple or complex backend.
 
@@ -205,6 +209,13 @@ class LLMRouter:
     ) -> LLMProvider:
         return self._providers[self.resolve_tier(tier, capability)]
 
+    def would_clip(self, messages: Sequence[Mapping[str, Any]]) -> bool:
+        """True when the simple tier is a local model that would only see part of ``messages``."""
+        from hecate_agent.core.data_rules import reads_whole_reports
+        from hecate_agent.core.llm_prompt_budget import would_clip_messages_for_simple
+
+        return would_clip_messages_for_simple(messages) and not reads_whole_reports(self.simple, _text(messages))
+
     def complete(
         self,
         messages: list[dict[str, str]],
@@ -215,11 +226,13 @@ class LLMRouter:
         capability: Optional[str] = None,
     ) -> LLMResponse:
         """Delegate to the resolved backend; tag the call log with tier/capability."""
+        from hecate_agent.core.data_rules import reads_whole_reports
         from hecate_agent.core.llm_prompt_budget import clip_messages_for_tier
 
         resolved = self.resolve_tier(tier, capability)
         provider = self._providers[resolved]
-        clipped = clip_messages_for_tier(messages, resolved)
+        # Only a local model is short of room. Sonnet gets the prompt as written.
+        clipped = messages if reads_whole_reports(provider, _text(messages)) else clip_messages_for_tier(messages, resolved)
         with call_meta(tier=resolved, capability=capability or ""):
             return provider.complete(
                 messages=clipped,

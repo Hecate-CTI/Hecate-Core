@@ -163,6 +163,23 @@ class LLMAgent(Agent[InputT, OutputT]):
         self._provider = create_router(llm_config if llm_config else None)
         return self._provider
 
+    def _report_for_prompt(self, text: str, limit: int) -> str:
+        """All of a report for Sonnet; passages from every section, within ``limit``, for a local model."""
+        from hecate_agent.core.report_sections import for_prompt
+
+        if len(text) <= limit or not self.llm_enabled:
+            return text
+        try:
+            provider = self._get_provider()
+        except (RuntimeError, ValueError, ImportError):
+            return text  # no model configured, so there is no prompt to fit
+        return for_prompt(
+            text,
+            limit,
+            provider,
+            lambda prompt: self._call_llm(prompt, max_tokens=1500, temperature=0.0, capability="research_summarize"),
+        )
+
     def _call_llm(
         self,
         prompt: str,
@@ -281,7 +298,6 @@ class LLMAgent(Agent[InputT, OutputT]):
         """
         from hecate_agent.core.llm_activity import call_meta
         from hecate_agent.core.llm_escalate import can_escalate
-        from hecate_agent.core.llm_prompt_budget import would_clip_prompt_for_simple
         from hecate_agent.core.llm_router import LLMRouter
 
         current_prompt = prompt
@@ -294,7 +310,7 @@ class LLMAgent(Agent[InputT, OutputT]):
             escalate
             and isinstance(provider, LLMRouter)
             and can_escalate(provider, tier=tier, capability=capability)
-            and would_clip_prompt_for_simple(prompt)
+            and provider.would_clip([{"content": prompt}])
         ):
             logger.info(
                 "Skipping simple retries for oversized %s prompt; using complex",

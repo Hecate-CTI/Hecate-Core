@@ -213,7 +213,7 @@ def enterprise_rule(text: str) -> EnterpriseRule | None:
         SigmaCollection.from_yaml(sigma)
         from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 
-        result = SigmaTranspiler().transpile(sigma, ["elastic_eql"])["elastic_eql"]
+        result = SigmaTranspiler().transpile(sigma, ["elastic_eql"], spec["fields"])["elastic_eql"]
         if not result.success or not result.query:
             raise ValueError(f"Failed enterprise translation for {code}")
         eql = result.query

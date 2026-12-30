@@ -456,7 +456,7 @@ class TestCreateProvider:
             assert isinstance(provider, OllamaProvider)
 
     def test_create_provider_auto_detect_anthropic(self):
-        """ANTHROPIC_API_KEY triggers LiteLLM provider."""
+        """ANTHROPIC_API_KEY selects Claude Sonnet 5.6."""
         env = self._clean_env()
         env["ANTHROPIC_API_KEY"] = "sk-ant-test"
 
@@ -465,7 +465,7 @@ class TestCreateProvider:
             patch.dict("os.environ", env, clear=False),
         ):
             provider = create_provider()
-            assert isinstance(provider, LiteLLMProvider)
+            assert (provider.provider_name, provider.model) == ("anthropic", "claude-sonnet-5-6")
 
     def test_create_provider_auto_detect_openai(self):
         """OPENAI_API_KEY triggers OpenAICompatibleProvider."""

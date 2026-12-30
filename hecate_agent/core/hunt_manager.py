@@ -239,6 +239,7 @@ class HuntManager:
                     {
                         "hunt_id": frontmatter.get("hunt_id"),
                         "title": frontmatter.get("title"),
+                        "data_label": frontmatter.get("data_label"),
                         "status": frontmatter.get("status"),
                         "date": date_str,
                         "platform": frontmatter.get("platform", []),
@@ -382,6 +383,7 @@ class HuntManager:
                         {
                             "hunt_id": frontmatter.get("hunt_id"),
                             "title": frontmatter.get("title"),
+                            "data_label": frontmatter.get("data_label"),
                             "status": frontmatter.get("status"),
                             "file_path": str(hunt_file),
                             "environment": environment,

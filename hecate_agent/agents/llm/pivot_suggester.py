@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from hecate_agent.agents.base import AgentResult, LLMAgent
+from hecate_agent.core.data_rules import include_document
 from hecate_agent.core.hunting_knowledge import EVIDENCE_RULES, load_environment_context, load_stage_guidance
 
 
@@ -298,6 +299,7 @@ class PivotSuggesterAgent(LLMAgent[PivotInput, PivotOutput]):
                         hid = h.get("hunt_id")
                         if hid and hid not in seen:
                             seen.add(hid)
+                            include_document(h, f"past hunt {hid}")
                             results.append(h)
             return results[:5]
         except Exception:
@@ -310,7 +312,10 @@ class PivotSuggesterAgent(LLMAgent[PivotInput, PivotOutput]):
         try:
             from hecate_agent.core.hunt_manager import HuntManager
 
-            return HuntManager().get_hunt(hunt_id)
+            hunt = HuntManager().get_hunt(hunt_id)
+            if hunt:
+                include_document(hunt.get("frontmatter"), f"hunt {hunt_id}")
+            return hunt
         except Exception:
             return None
 

@@ -210,10 +210,10 @@ def test_proxy_host_binding_survives_conversion_and_unmapped_http_reports_why():
     rules = _rules([IndicatorRecord("https://one.example/first.php", "url", "c2", "active")])
     proxy = next(r for r in rules if r["logsource"]["category"] == "proxy")
     transpiler = SigmaTranspiler()
-    converted = transpiler.transpile(yaml.safe_dump(proxy), [transpiler.TARGET_SPLUNK, transpiler.TARGET_MDE])
-    splunk = converted[transpiler.TARGET_SPLUNK]
-    assert splunk.success, splunk.error_message
-    assert "one.example" in splunk.query and "/first.php" in splunk.query
+    converted = transpiler.transpile(yaml.safe_dump(proxy), [transpiler.TARGET_ELASTIC, transpiler.TARGET_MDE])
+    elastic = converted[transpiler.TARGET_ELASTIC]
+    assert elastic.success, elastic.error_message
+    assert "one.example" in elastic.query and "/first.php" in elastic.query
     kql = converted[transpiler.TARGET_MDE]
     assert not kql.success
     assert "explicit deployed table and field mapping" in kql.error_message

@@ -49,6 +49,7 @@ version's complete, authoritative command and option list.
 | [`hecate-agent similar`](#hecate-agent-similar) | AI Optimization | Find similar hunts using semantic search |
 | [`hecate-agent monitor`](#hecate-agent-monitor) | Monitoring | Live terminal dashboard for pipeline activity, host resources, and usage |
 | [`hecate-agent eval`](#hecate-agent-eval) | Model Quality | Score a model against known-answer fixtures |
+| [`hecate-agent data-rules`](#hecate-agent-data-rules) | Data Rules | Show, approve or revoke cloud models for private data |
 | [`hecate-agent eval-suite`](#hecate-agent-eval-suite) | Model Quality | Run 20 frozen task cases with quality, latency and cost reports |
 | [`hecate-agent eval-compare`](#hecate-agent-eval-compare) | Model Quality | Compare compatible reports offline and check regressions |
 | [`hecate-agent mcp serve`](#hecate-agent-mcp-serve) | Integration | Serve Hecate operations as MCP tools |
@@ -90,6 +91,7 @@ version's complete, authoritative command and option list.
 - [hecate-agent investigate promote](#hecate-agent-investigate-promote)
 - [hecate-agent attack gap](#hecate-agent-attack-gap)
 - [hecate-agent eval](#hecate-agent-eval)
+- [hecate-agent data-rules](#hecate-agent-data-rules)
 - [hecate-agent eval-suite](#hecate-agent-eval-suite)
 - [hecate-agent eval-compare](#hecate-agent-eval-compare)
 - [hecate-agent mcp serve](#hecate-agent-mcp-serve)
@@ -1465,8 +1467,12 @@ hecate-agent hunt promote [HUNT_ID] [OPTIONS]
 
 ### Detection export
 
-Use `--hunt` and `--output` to export a hunt's CHECK query to `sigma`, `spl`,
-`kql` or `detection`. These are hunt-export modes, not pySigma backend names.
+Use `--hunt` and `--output` to export a hunt's stored Sigma rule (`sigma` or
+`detection`), or that rule converted to Splunk (`spl`) or Sentinel (`kql`). The rule
+comes from `queries/<hunt-id>/`, else the CHECK section, else the hunt's
+`detection_rule` file. The command exits with an error, and writes nothing, if there is no stored rule or it
+does not convert. It never exports a hand-written query as a rule.
+These are hunt-export modes, not pySigma backend names.
 Use Core's `transpile_sigma_rule(rule_yaml, targets=[...])` Python API for
 native Sigma conversion with target IDs such as `splunk_spl` and `sentinel_kql`.
 
@@ -1497,7 +1503,7 @@ hecate-agent hunt promote H-0042 --yes
 | --- | --- |
 | `-h`, `--hunt` | Hunt ID for export |
 | `-f`, `-o`, `--format`, `--output` | Export mode: `sigma`, `spl`, `kql`, `detection` |
-| `--query-index` | One-based CHECK query index; default `1` |
+| `--query-index` | Which stored Sigma rule to export, one-based; default `1` |
 | `--out`, `--output-file` | Destination output path |
 | `-y`, `--yes` | Skip the test-hunt promotion confirmation prompt |
 
@@ -2893,6 +2899,22 @@ hecate-agent attack gap --generate --limit 10
 ### Exit Codes
 
 - `0`: Success (or no STIX data, with a message)
+
+---
+
+## hecate-agent data-rules
+
+Show or change where this workspace's private data may go. See
+[Data rules](CONFIGURATION.md#data-rules).
+
+```bash
+hecate-agent data-rules status
+hecate-agent data-rules approve-cloud --by "Dana Client" --client-name acme.example --client-name ACME-
+hecate-agent data-rules revoke-cloud --by "Dana Client"
+```
+
+`research new`, `agent run`, `eval` and `eval-suite` take `--public-by NAME` to
+label their input public. Without it the input is private.
 
 ---
 

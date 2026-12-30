@@ -26,6 +26,8 @@ from urllib.parse import quote_plus
 
 import httpx
 
+from hecate_agent.core.data_rules import client_system
+
 logger = logging.getLogger(__name__)
 
 
@@ -189,6 +191,7 @@ class QueryDeployer:
             self._http_clients = cache
         return client
 
+    @client_system(returns_results=False)
     def deploy(
         self,
         payload: DeploymentPayload,
@@ -283,6 +286,7 @@ class QueryDeployer:
             return f"s1_{hunt_id.lower()}"
         return f"{tgt}_{hunt_id.lower()}"
 
+    @client_system(returns_results=False)
     def undeploy(
         self,
         payload: UndeploymentPayload,
@@ -336,6 +340,7 @@ class QueryDeployer:
             dry_run=dry_run,
         )
 
+    @client_system(returns_results=False)
     def sync(
         self,
         payload: DeploymentPayload,
