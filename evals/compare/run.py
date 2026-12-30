@@ -111,7 +111,15 @@ def start_offline(version: str) -> None:
     if os.environ.get("HECATE_COMPARE_HOSTS"):
         return
     hosts = "127.0.0.1,localhost" + ("" if version == "hecate-local" else ",api.anthropic.com")
-    keep = ("PATH", "LANG", "ANTHROPIC_API_KEY", "HECATE_RUN_COST_CAP_USD", "HECATE_LLM_MODEL", "HECATE_OLLAMA_NUM_CTX", "HECATE_COMPARE_STIX")
+    keep = (
+        "PATH",
+        "LANG",
+        "ANTHROPIC_API_KEY",
+        "HECATE_RUN_COST_CAP_USD",
+        "HECATE_LLM_MODEL",
+        "HECATE_OLLAMA_NUM_CTX",
+        "HECATE_COMPARE_STIX",
+    )
     env = {name: os.environ[name] for name in keep if name in os.environ}
     env.update(HECATE_COMPARE_HOSTS=hosts, PYTHONPATH=str(HERE / "net"))
     if version == "hecate-local":
@@ -151,9 +159,19 @@ def main() -> int:
     except Exception as exc:
         logging.exception("run failed")
         result = {"outcome": "error", "detail": f"{type(exc).__name__}: {exc}"[:400], "hunts": [], "not_covered": []}
-    result.update(version=version, case=case, seconds=round(time.monotonic() - started, 1), hosts_refused=sorted(set(refused.read_text().split())) if refused.exists() else [])
+    result.update(
+        version=version,
+        case=case,
+        seconds=round(time.monotonic() - started, 1),
+        hosts_refused=sorted(set(refused.read_text().split())) if refused.exists() else [],
+    )
     (workspace / "result.json").write_text(json.dumps(result, indent=1, default=str))
-    print(json.dumps({k: result.get(k) for k in ("version", "case", "outcome", "detail", "seconds", "data", "hosts_refused")}, default=str))
+    print(
+        json.dumps(
+            {k: result.get(k) for k in ("version", "case", "outcome", "detail", "seconds", "data", "hosts_refused")},
+            default=str,
+        )
+    )
     return 0
 
 
