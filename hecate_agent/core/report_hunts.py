@@ -12,9 +12,10 @@ import hashlib
 import ipaddress
 import json
 import re
-from typing import Any, Dict, FrozenSet, List, Set
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set
 
 from hecate_agent.core import data_rules
+from hecate_agent.core.field_inventory import FieldInventory
 from hecate_agent.core.native_fields import _native
 from hecate_agent.core.query_validator import _parse_eql
 
@@ -102,14 +103,36 @@ def reserved_addresses(query: str) -> List[str]:
     return sorted(set(found))
 
 
-def check_hunt(hunt: Dict[str, Any], report: str) -> Dict[str, Any]:
+def _inventory_fields(inventory: Optional[FieldInventory]) -> FrozenSet[str]:
+    if inventory is None:
+        return elastic_fields()
+    if not isinstance(inventory, FieldInventory):
+        raise ValueError("inventory must be a FieldInventory")
+    fields = inventory.queryable_fields()
+    if not fields:
+        raise ValueError("Field inventory has no queryable fields")
+    return fields
+
+
+def _inventory_meta(inventory: Optional[FieldInventory]) -> Dict[str, Any]:
+    if inventory is None:
+        return {}
+    return {
+        "inventory_status": inventory.status,
+        "inventory_draft": inventory.draft,
+        "inventory_source_sha256": inventory.source_sha256,
+    }
+
+
+def check_hunt(hunt: Dict[str, Any], report: str, *, fields: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """The checks code can make. ``parses`` is None when no parser could read the query."""
+    allowed = elastic_fields() if fields is None else frozenset(fields)
     parser, error = _parse_eql(hunt["query"])
     quote = _squash(hunt.get("quote") or "").lower()
     return {
         "parses": None if not parser else error is None,
         "parse_error": error,
-        "unknown_fields": sorted(used_fields(hunt["query"]) - elastic_fields()),
+        "unknown_fields": sorted(used_fields(hunt["query"]) - allowed),
         "quote_in_report": bool(quote) and quote in _squash(report).lower(),
     }
 
@@ -128,12 +151,13 @@ def problems(hunt: Dict[str, Any]) -> List[str]:
     return found
 
 
-def record(hunt: Dict[str, Any], saved_query: str) -> Dict[str, Any]:
+def record(hunt: Dict[str, Any], saved_query: str, *, inventory: Optional[FieldInventory] = None) -> Dict[str, Any]:
     """What is stored beside a saved query, so the deploy gate can hold it to its checks."""
     return {
         "sha256": _sha256(saved_query),
         **{name: hunt[name] for name in ("title", "quote", "parses", "unknown_fields", "quote_in_report")},
         "lab": None,
+        **_inventory_meta(inventory),
     }
 
 
@@ -156,38 +180,51 @@ def _listed(answer: Dict[str, Any], key: str) -> List[Any]:
     return value if isinstance(value, list) else []
 
 
-def _ask(provider: Any, instructions: str, report: str, *parts: str) -> Any:
-    text = "\n\n".join((instructions, f"FIELDS\n{' '.join(sorted(elastic_fields()))}", *parts, f"REPORT\n{report}"))
+def _ask(provider: Any, instructions: str, report: str, *parts: str, allowed_fields: FrozenSet[str]) -> Any:
+    text = "\n\n".join((instructions, f"FIELDS\n{' '.join(sorted(allowed_fields))}", *parts, f"REPORT\n{report}"))
     return provider.complete([{"role": "user", "content": text}], max_tokens=MAX_TOKENS)
 
 
-def _checked(hunt: Dict[str, Any], report: str) -> Dict[str, Any]:
+def _checked(hunt: Dict[str, Any], report: str, allowed_fields: FrozenSet[str]) -> Dict[str, Any]:
     kept = {key: hunt[key].strip() for key in ("title", "query", "quote")}
-    checked = kept | check_hunt(kept, report)
+    checked = kept | check_hunt(kept, report, fields=allowed_fields)
     return checked | {"problems": problems(checked)}
 
 
-def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]], allowed_fields: FrozenSet[str]) -> List[Dict[str, Any]]:
     """One more call for the hunts that failed. Whatever goes wrong, each hunt comes back once."""
     listed = [
         {"number": n, **{key: hunt[key] for key in ("title", "query", "quote", "problems")}}
         for n, hunt in enumerate(faulty, 1)
     ]
     try:
-        reply = _ask(provider, REPAIR, report, f"HUNTS\n{json.dumps(listed, indent=1, ensure_ascii=False)}")
+        reply = _ask(
+            provider,
+            REPAIR,
+            report,
+            f"HUNTS\n{json.dumps(listed, indent=1, ensure_ascii=False)}",
+            allowed_fields=allowed_fields,
+        )
         fixed = {hunt.get("number"): hunt for hunt in _answer(reply.text)["hunts"]}
     except data_rules.DataRuleError:
         raise
     except Exception as exc:  # the hunts that passed must survive a repair that did not
         return [hunt | {"problems": [*hunt["problems"], f"the repair failed ({type(exc).__name__})"]} for hunt in faulty]
-    return [_checked(fixed[n], report) if n in fixed else hunt for n, hunt in enumerate(faulty, 1)]
+    return [_checked(fixed[n], report, allowed_fields) if n in fixed else hunt for n, hunt in enumerate(faulty, 1)]
 
 
-def _finish(provider: Any, report: str, reply: Any, prompt: str) -> Dict[str, Any]:
+def _finish(
+    provider: Any,
+    report: str,
+    reply: Any,
+    prompt: str,
+    allowed_fields: FrozenSet[str],
+    inventory: Optional[FieldInventory],
+) -> Dict[str, Any]:
     answer = _answer(reply.text)
-    first = [_checked(hunt, report) for hunt in answer["hunts"]]
+    first = [_checked(hunt, report, allowed_fields) for hunt in answer["hunts"]]
     faulty = [hunt for hunt in first if hunt["problems"]]
-    repaired = iter(_repair(provider, report, faulty) if faulty else [])
+    repaired = iter(_repair(provider, report, faulty, allowed_fields) if faulty else [])
     final = [next(repaired) if hunt["problems"] else hunt for hunt in first]
     kept: Dict[str, Dict[str, Any]] = {}
     for hunt in final:
@@ -202,6 +239,7 @@ def _finish(provider: Any, report: str, reply: Any, prompt: str) -> Dict[str, An
         "model": reply.model,
         "report_sha256": _sha256(report),
         "prompt_sha256": _sha256(prompt + REPAIR),
+        **_inventory_meta(inventory),
     }
 
 
@@ -210,17 +248,41 @@ def _public_only() -> None:
         raise data_rules.DataRuleError("Hunts are written this way only from a report that a person marked public")
 
 
-def write_hunts(report: str, provider: Any) -> Dict[str, Any]:
-    """Hunts, rejected hunts and gaps for one public report. Run it inside ``data_rules.job("public")``."""
+def write_hunts(report: str, provider: Any, *, inventory: Optional[FieldInventory] = None) -> Dict[str, Any]:
+    """Hunts, rejected hunts and gaps for one public report. Run it inside ``data_rules.job("public")``.
+
+    When ``inventory`` is supplied, only its queryable field names are sent to
+    the model and accepted by :func:`check_hunt`; metadata (``source``,
+    ``indices``, ``notes``, and non-searchable fields) is withheld. Callers must
+    ensure those field names are permitted for the active data-rule label.
+    """
     _public_only()
-    return _finish(provider, report, _ask(provider, PROMPT, report), PROMPT)
+    allowed_fields = _inventory_fields(inventory)
+    return _finish(
+        provider, report, _ask(provider, PROMPT, report, allowed_fields=allowed_fields), PROMPT, allowed_fields, inventory
+    )
 
 
-def rewrite_hunt(report: str, hunt: Dict[str, Any], note: str, provider: Any) -> Dict[str, Any]:
+def rewrite_hunt(
+    report: str,
+    hunt: Dict[str, Any],
+    note: str,
+    provider: Any,
+    *,
+    inventory: Optional[FieldInventory] = None,
+) -> Dict[str, Any]:
     """A new version of one hunt that follows a reviewer's note. The note goes to the model, so it must be public too."""
     _public_only()
     if not note.strip():
         raise ValueError("A note is needed to rewrite a hunt")
+    allowed_fields = _inventory_fields(inventory)
     old = json.dumps({key: hunt[key] for key in ("title", "query", "quote")}, indent=1, ensure_ascii=False)
-    reply = _ask(provider, REWRITE, report, f"HUNT\n{old}", f"REVIEWER'S NOTE\n{note.strip()}")
-    return _finish(provider, report, reply, REWRITE)
+    reply = _ask(
+        provider,
+        REWRITE,
+        report,
+        f"HUNT\n{old}",
+        f"REVIEWER'S NOTE\n{note.strip()}",
+        allowed_fields=allowed_fields,
+    )
+    return _finish(provider, report, reply, REWRITE, allowed_fields, inventory)

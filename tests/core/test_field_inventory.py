@@ -416,3 +416,203 @@ def test_end_to_end_fixture_draft_inventory_and_native_fields_compatibility(tmp_
     loaded = load_field_inventory(out)
     assert loaded == draft
     assert isinstance(loaded, FieldInventory)
+
+
+# --- Phase 3.3: Verified promotion from sampled events & CLI ----------------
+
+
+def test_promote_inventory_from_events_verifies_only_observed_queryable_fields(tmp_path: Path) -> None:
+    from hecate_agent.core.field_inventory import promote_inventory_from_events
+
+    draft = build_draft_inventory_from_elastic_mapping(FIXTURE_PATH)
+    events: list[dict[str, object]] = [
+        {
+            "_index": "example-fictional-telemetry-2026.01",
+            "_id": "1",
+            "_source": {
+                "@timestamp": "2026-12-30T10:00:00Z",
+                "process": {"command_line": "whoami.exe", "pid": 0},
+                "dns": {"answers": [{"data": "192.0.2.10"}, {"data": "192.0.2.11"}]},
+                "winlog": {"event_data": {"raw_blob": "should-stay-non-searchable"}},
+                "o365": {"audit": {"Operation": "FileDownloaded", "Parameters": {"IgnoredSample": "x"}}},
+                "custom": {"unmapped": "extra"},
+                "empty_str": "",
+                "none_val": None,
+            },
+            "fields": {"process.command_line.keyword": ["whoami.exe"]},
+        },
+        {
+            "@timestamp": "2026-12-30T10:01:00Z",
+            "o365.audit.Operation": "UserLoggedIn",
+            "destination.port": 0,
+            "event": {"outcome": ""},
+            "dns": {"answers": []},
+        },
+    ]
+
+    report = promote_inventory_from_events(
+        draft,
+        events,
+        source="fixture-events",
+        min_observed=1,
+        time_window_start="2026-12-30T10:00:00Z",
+        time_window_end="2026-12-30T10:05:00Z",
+    )
+    verified = report.verified_inventory
+    assert verified.status == "verified"
+    assert verified.draft is False
+    assert verified.source == "fixture-events"
+    assert verified.source_sha256 is not None and len(verified.source_sha256) == 64
+    assert report.parent_status == "declared"
+    assert report.parent_source_sha256 == draft.source_sha256
+    assert report.sample_count == 2
+    assert report.observed_counts["dns.answers.data"] == 1  # counted once per event
+    assert report.observed_counts["o365.audit.Operation"] == 2
+    assert report.observed_counts["destination.port"] == 1  # 0 counts as populated
+    assert report.observed_counts["process.pid"] == 1  # 0 counts as populated
+    assert "event.outcome" not in report.observed_counts  # "" ignored
+    assert "none_val" not in report.observed_counts
+
+    # Observed queryable fields promoted (including explicit fields.keyword)
+    assert set(report.promoted_fields) == {
+        "@timestamp",
+        "destination.port",
+        "dns.answers.data",
+        "o365.audit.Operation",
+        "process.command_line",
+        "process.command_line.keyword",
+        "process.pid",
+    }
+    # Non-searchable and unmapped fields never promoted
+    assert "winlog.event_data.raw_blob" not in verified.fields
+    assert "o365.audit.Parameters" not in verified.fields
+    assert "custom.unmapped" not in verified.fields
+    assert "custom.unmapped" in report.unknown_event_fields
+    assert "message.keyword" not in verified.fields  # multi-field not directly observed
+    assert "message.keyword" in report.unobserved_declared_fields
+    assert set(report.non_searchable_declared_fields) == {
+        "message.unindexed_copy",
+        "o365.audit.Parameters",
+        "winlog.event_data.raw_blob",
+    }
+    assert verified.notes is not None and draft.source_sha256 is not None and draft.source_sha256 in verified.notes
+
+    # Report JSON omits raw event values
+    report_path = report.write_json(tmp_path / "report.json")
+    report_text = report_path.read_text(encoding="utf-8")
+    assert "whoami.exe" not in report_text
+    assert "should-stay-non-searchable" not in report_text
+
+
+def test_promote_inventory_validation_guards(tmp_path: Path) -> None:
+    from hecate_agent.core.field_inventory import promote_inventory_from_events
+
+    synthetic = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="synthetic",
+        draft=False,
+        fields={"@timestamp": FieldEntry(type="date")},
+    )
+    with pytest.raises(ValueError, match="synthetic"):
+        promote_inventory_from_events(synthetic, [{"@timestamp": "2026-12-30T00:00:00Z"}])
+
+    declared = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="declared",
+        draft=True,
+        fields={
+            "@timestamp": FieldEntry(type="date"),
+            "host.id": FieldEntry(type="keyword"),
+        },
+    )
+    with pytest.raises(ValueError, match="empty"):
+        promote_inventory_from_events(declared, [])
+    with pytest.raises(ValueError, match="No queryable declared fields"):
+        promote_inventory_from_events(declared, [{"other.field": "x"}])
+    with pytest.raises(ValueError, match="at least 2"):
+        promote_inventory_from_events(declared, [{"@timestamp": "2026-12-30T00:00:00Z"}], min_observed=2)
+    with pytest.raises(ValueError, match="max_events"):
+        promote_inventory_from_events(
+            declared,
+            [{"@timestamp": "1"}, {"@timestamp": "2"}],
+            max_events=1,
+        )
+    with pytest.raises(ValueError, match="JSON object"):
+        promote_inventory_from_events(declared, ["not-an-object"])  # type: ignore[list-item]
+    with pytest.raises(ValueError, match="min_observed"):
+        promote_inventory_from_events(declared, [{"@timestamp": "1"}], min_observed=0)
+    with pytest.raises(ValueError, match="min_observed"):
+        promote_inventory_from_events(declared, [{"@timestamp": "1"}], min_observed=True)
+
+    # Raw NDJSON & Elasticsearch search response wrappers preserve exact file SHA-256
+    ndjson_file = tmp_path / "events.ndjson"
+    ndjson_raw = b'{"@timestamp":"2026-12-30T00:00:00Z","host":{"id":"h1"}}\n{"@timestamp":"2026-12-30T00:01:00Z"}\n'
+    ndjson_file.write_bytes(ndjson_raw)
+    rep_ndjson = promote_inventory_from_events(declared, ndjson_file, min_observed=2)
+    assert rep_ndjson.sample_sha256 == hashlib.sha256(ndjson_raw).hexdigest()
+    assert rep_ndjson.promoted_fields == ("@timestamp",)
+
+    es_resp = json.dumps({"hits": {"hits": [{"_source": {"@timestamp": "2026-12-30T00:00:00Z"}}]}}).encode()
+    rep_es = promote_inventory_from_events(declared, es_resp)
+    assert rep_es.sample_sha256 == hashlib.sha256(es_resp).hexdigest()
+    assert rep_es.promoted_fields == ("@timestamp",)
+
+    # Re-promoting a verified inventory with min_observed=1 and boolean False works
+    declared_bool = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="declared",
+        draft=True,
+        fields={"file.code_signature.signed": FieldEntry(type="boolean")},
+    )
+    rep_bool = promote_inventory_from_events(declared_bool, [{"file": {"code_signature": {"signed": False}}}])
+    assert rep_bool.promoted_fields == ("file.code_signature.signed",)
+
+
+def test_field_inventory_cli_workflow(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from hecate_agent.cli import cli
+
+    runner = CliRunner()
+    draft_path = tmp_path / "draft.json"
+    verified_path = tmp_path / "verified.json"
+    report_path = tmp_path / "promotion.json"
+    events_path = tmp_path / "sample.json"
+    events_path.write_text(
+        json.dumps([{"@timestamp": "2026-12-30T10:00:00Z", "o365": {"audit": {"Operation": "MailItemsAccessed"}}}]),
+        encoding="utf-8",
+    )
+
+    res_build = runner.invoke(
+        cli,
+        ["field-inventory", "from-elastic-mapping", str(FIXTURE_PATH), str(draft_path), "--dataset", "o365.audit"],
+    )
+    assert res_build.exit_code == 0, res_build.output
+    assert "Wrote declared draft inventory" in res_build.output
+    assert "66 queryable, 3 non-searchable" in res_build.output
+
+    res_inspect = runner.invoke(cli, ["field-inventory", "inspect", str(draft_path)])
+    assert res_inspect.exit_code == 0, res_inspect.output
+    assert "status: declared" in res_inspect.output
+    assert "draft: True" in res_inspect.output
+    assert "datasets: o365.audit" in res_inspect.output
+
+    res_verify = runner.invoke(
+        cli,
+        [
+            "field-inventory",
+            "verify",
+            str(draft_path),
+            str(events_path),
+            str(verified_path),
+            "--report",
+            str(report_path),
+        ],
+    )
+    assert res_verify.exit_code == 0, res_verify.output
+    assert "Verified 2 field(s) from 1 event(s)" in res_verify.output
+    loaded_verified = load_field_inventory(verified_path)
+    assert loaded_verified.status == "verified"
+    assert loaded_verified.draft is False
+    assert set(loaded_verified.fields) == {"@timestamp", "o365.audit.Operation"}
+    assert json.loads(report_path.read_text(encoding="utf-8"))["promoted_count"] == 2
