@@ -98,3 +98,24 @@ def test_an_appliance_report_is_network_devices_evidence() -> None:
 )
 def test_edge_appliance_products_are_network_devices(text: str) -> None:
     assert platform_evidence([text]).supported == ["Network Devices"]
+
+
+def test_primary_actor_extracted_for_platform_evidence() -> None:
+    text = "Threat Actor: APT29\nAPT29 executed cmd.exe and powershell.exe on Windows."
+    assert platform_evidence([text]).supported == ["Windows"]
+
+
+def test_cisco_ios_xe_is_network_devices_not_ios() -> None:
+    evidence = platform_evidence(["Cisco IOS XE jailbreak"])
+    assert evidence.supported == ["Network Devices"]
+
+
+def test_distinct_boundaries_and_false_positive_marker_exclusions() -> None:
+    win = platform_evidence(["autorun.exe and run.exe executed."])
+    assert {m["marker"] for m in win.markers["Windows"]} == {"autorun.exe", "run.exe"}
+    assert platform_evidence(["AWS cloud instance"]).supported == []
+    azure_ad = platform_evidence(["Azure AD token theft"])
+    assert "IaaS" not in azure_ad.markers
+    assert "Identity Provider" in azure_ad.supported
+    assert "Windows" not in platform_evidence(["The doc explains the alert."]).markers
+    assert platform_evidence(["See hxxps://evil.example/a.apk and b.dex."]).supported == []

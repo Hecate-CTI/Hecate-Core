@@ -171,28 +171,52 @@ _CATALOG: Tuple[Tuple[str, str, str], ...] = (
     ("T1550.001", "Application Access Token", r"\boauth (app|application|token|consent)\b|\bconsent grant\b|\btoken theft\b"),
 )  # fmt: skip
 
-_COMPILED = tuple((tid, label, re.compile(pattern)) for tid, label, pattern in _CATALOG)
+_COMPILED = tuple((tid, label, re.compile(pattern, re.IGNORECASE)) for tid, label, pattern in _CATALOG)
 
-#: A sentence about what a tool offers or could do, rather than what happened.
-_CAPABILITY_RE = re.compile(
-    r"\b(public|published|prior|vendor) (\w+ ){0,2}(analysis|reporting|research|documentation)\b"
-    r"|\bgives? (an |the )?operators?\b|\b(meant|intended) to\b|\bobjective\b|\bcapabilit(y|ies)\b|\bcan (be used to|also|perform|take|capture|execute|run|steal)\b"
+#: Explicit capability phrases that generic reporting verbs must not override.
+_EXPLICIT_CAPABILITY_RE = re.compile(
+    r"\bgives? (an |the )?operators?\b|\b(meant|intended) to\b|\bcapabilit(y|ies)\b"
+    r"|\bcan\s+(?:also\s+|even\s+|potentially\s+|be used to\s+)?(?:"
+    r"perform|take|capture|execute|run|steal|dump|exfiltrate|collect|harvest|inject|download|upload"
+    r"|modify|delete|encrypt|decrypt|bypass|disable|escalate|persist|log|record|keylog|spawn|create"
+    r"|launch|open|read|write|access|deploy|spread|scan|enumerate|discover|intercept|monitor|sniff"
+    r"|proxy|tunnel|pivot|relay|communicate|connect|establish|terminate|kill|clear|wipe|remove|hide"
+    r"|evade|masquerade|exploit|compromise|abuse|target|move|send|receive|load|drop|install|start|stop"
+    r"|query|list|extract|export|archive|compress|stage)\b"
     r"|\b(is|are) (able|capable) (to|of)\b|\bsupports?\b|\boffers?\b|\bprovid(es|ing) \w+( \w+)? with\b"
     r"|\bfeatures? (include|such as)\b|\ballows? (operators|attackers|the operator)\b|\bdesigned to\b|\bcould be used\b"
     # A feature list: "a fileless VShell RAT ... enabling command execution, file access, screen capture".
     r"|\b(enabl(es?|ing)|allow(s|ing))\b[^.;]{0,80},"
 )
+#: Documentation or objective framing that can still sit beside an observed claim.
+_DOC_ONLY_CAPABILITY_RE = re.compile(
+    r"\b(public|published|prior|vendor) (\w+ ){0,2}(analysis|reporting|research|documentation)\b|\bobjective\b"
+)
+#: A sentence about what a tool offers or could do, rather than what happened.
+_CAPABILITY_RE = re.compile(f"{_EXPLICIT_CAPABILITY_RE.pattern}|{_DOC_ONLY_CAPABILITY_RE.pattern}")
 #: A sentence that reports what the sample, actor or intrusion actually did.
 _OBSERVED_RE = re.compile(
     r"\bobserved\b|\bin this (sample|campaign|intrusion|case|run)\b|\bduring (execution|the (run|analysis|sandbox))\b"
     r"|\bwe (saw|observed|found)\b|\bwas (seen|observed)\b|\bthe (sample|pcap|sandbox run)\b"
 )
 
+#: Actor identifier matcher excluding ATT&CK tactic IDs (TA00xx, including TA-00xx).
+_ACTOR_ID_RE = re.compile(r"\b(?:(?:unc|uat|apt|fin|dev)-?\d{2,5}|ta-?(?!00\d{2}\b)\d{2,5})\b|\bearth [a-z]+\b", re.IGNORECASE)
+_ACTOR_HEADER_RE = re.compile(
+    r"(?:^|\n)\s*(?:>\s*)?(?:\*\*)?(?:Adversary/Attribution|Threat Actor|Actor|Adversary|Attribution)(?:\*\*)?\s*:\s*(?:\*\*)?([^\n\r]+)",
+    re.IGNORECASE,
+)
+_ACTOR_HEADER_REJECT_RE = re.compile(
+    r"^(?:none|unknown|unattributed|n/?a|not\b|no\b|never\b|neither\b|unrelated\b|unconfirmed\b|possibly\b|suspected?\b|alleged\w*\b)"
+    r"|\b(?:not|never|no)\s+(?:attributed|linked|related|confirmed)\b",
+    re.IGNORECASE,
+)
+
 #: A sentence about another actor or campaign, typical of attribution
 #: comparisons ("UAT-8302 ... sideloading ... no lure match"). It describes
 #: someone else's tradecraft, so it neither supports nor rules out a mapping.
 _CONTEXT_RE = re.compile(
-    r"\b(unc|uat|apt|ta(?!00\d{2}\b)|fin|dev)-?\d{2,5}\b|\bearth [a-z]+\b|\bno (ioc|lure|infrastructure|windows)\b[^.]{0,30}\bmatch\b"
+    r"\b(?:(?:unc|uat|apt|fin|dev)-?\d{2,5}|ta-?(?!00\d{2}\b)\d{2,5})\b|\bearth [a-z]+\b|\bno (ioc|lure|infrastructure|windows)\b[^.]{0,30}\bmatch\b"
     r"|\bdifferent malware\b|\bpublished (chains|access|reporting)\b|\b(an|the) unrelated\b"
     # A description of what a legitimate subsystem does, not of this intrusion:
     # "BTM ... is used to track anything that installs itself to run
@@ -232,8 +256,8 @@ _LEAD_IN_CLAUSE = 250
 #: Label and metadata lines in a CTI item: a title or a tag list names a topic
 #: without describing what happened, so it is not evidence.
 _LABEL_LINE = re.compile(
-    r"^\s*(>\s*)?(otx pulse|misp event|rss|tags|adversary/attribution|indicators|key indicators|references|link|source"
-    r"|org|tlp|threat level|mitre att&ck techniques|filehash-\w+|ipv4|url|hostname|domain)\b.{0,40}:",
+    r"^\s*(?:>\s*)?(?:\*\*)?(?:otx pulse|misp event|rss|tags|adversary/attribution|indicators|key indicators|references|link"
+    r"|source(?:\s+url)?|org|tlp|threat level|mitre att&ck techniques|filehash-\w+|ipv4|url|hostname|domain)(?:\*\*)?\s*:",
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
@@ -255,11 +279,12 @@ def sentences(text: str) -> List[str]:
 #: A statement that something did NOT happen ("Not observed: an operator
 #: issuing a command"). It rules a behaviour out; it is not evidence of it.
 _NEGATED_RE = re.compile(
-    r"\b(not|never|n't) (been )?(observed|seen|successful|succeeded)\b"
+    r"\b(?:not|never|(?:was|were|is|are|did|does|do|has|have|had)n['\u2019]t)\s+(?:been\s+)?(?:observed|seen|successful|succeeded)\b"
     r"|\bnot one (?:[\w\s]{1,40})?succeeded\b"
     r"|\b(?:zero|no|0) confirmed (?:compromise|infection|victim|execution|success)s?\b"
     r"|\bno (?:evidence|sign|indication)s? (?:of|that)\b"
-    r"|\b(?:did|does|was|were) not (?:use|show|perform|occur|succeed)\w*\b"
+    r"|\b(?:(?:did|does|do|was|were|is|are|has|have|had)\s+not|(?:didn|doesn|don|wasn|weren|isn|aren|hasn|haven|hadn)['\u2019]t)\s+"
+    r"(?:use|show|perform|occur|succeed|execut|run|ran|launch|download|upload|exfiltrat|inject|dump|steal|collect|creat|modif|delet|encrypt|decrypt|bypass|disabl|install|deploy|connect|communicat|beacon|establish|open|write|read|access|drop|load|persist|target|compromis|exploit|send|receiv|captur|record|trigger|start|work|appear|exist|match|affect|impact)\w*\b"
     r"|\b(?:unsuccessful|failed to|attempted but failed)\b"
 )
 #: Advice to defenders: mitigation, remediation, hardening. It names what to
@@ -267,7 +292,7 @@ _NEGATED_RE = re.compile(
 #: needed: systemctl disable --now node-red" was read as observed T1569.003.
 _DEFENDER_ADVICE_RE = re.compile(
     r"\b(to mitigate|as a mitigation|mitigation steps?|remediation|workarounds?|we recommend"
-    r"|(is|are) (strongly )?recommended|(defenders|administrators|admins) should"
+    r"|(is|are) (strongly )?recommended|(defenders|administrators|admins|customers|organizations|users|enterprises|teams) should"
     r"|if (it is|it's|they are) not (needed|required|in use)|enable authentication"
     r"|upgrade to (version |v)?\d|apply the (vendor )?(patch|update|fix)"
     r"|deploy (?:fleet-wide|across|via|using)|(?:use|install) (?:a |the )?browser extensions? "
@@ -292,16 +317,29 @@ _WINDOW_OVER = 450
 _WINDOW = 200
 
 
+def _normalize_actor_id(value: str) -> str:
+    return re.sub(r"\s+", " ", value.lower().replace("-", "")).strip("*_` #:\t ")
+
+
+def _allowed_actor_ids(primary_actor: Optional[str]) -> set[str]:
+    if not primary_actor:
+        return set()
+    cleaned = primary_actor.strip().strip("*_` #:\t ")
+    if not cleaned or _ACTOR_HEADER_REJECT_RE.search(cleaned):
+        return set()
+    ids = {_normalize_actor_id(m) for m in _ACTOR_ID_RE.findall(cleaned)}
+    return ids if ids else {_normalize_actor_id(cleaned)}
+
+
 def extract_primary_actor(text: str) -> Optional[str]:
     """Actor name the report attributes activity to, e.g. UNC-3882, APT29, UAT-8302."""
-    match = re.search(
-        r"(?:^|\n)\s*(?:>\s*)?(?:\*\*)?(?:Adversary/Attribution|Threat Actor|Actor|Adversary|Attribution)(?:\*\*)?\s*:\s*(?:\*\*)?([^\n\r(]+)",
-        text or "",
-        re.IGNORECASE,
-    )
+    match = _ACTOR_HEADER_RE.search(text or "")
     if match:
-        val = match.group(1).strip().strip("*_` #:\t ")
-        if val and val.lower() not in ("none", "unknown", "unattributed", "n/a"):
+        raw_line = match.group(1).strip()
+        if _ACTOR_HEADER_REJECT_RE.search(raw_line):
+            return None
+        val = raw_line.split("(", 1)[0].strip().strip("*_` #:\t ")
+        if val and not _ACTOR_HEADER_REJECT_RE.search(val):
             return val
     return None
 
@@ -317,11 +355,10 @@ def sentence_status(sentence: str, actor_material: bool = False, primary_actor: 
     # Analyst constraints are not observations of the mentioned behavior.
     if re.match(r"^(?:do not|never)\s+(?:infer|claim|label|manufacture|assert)\b", lowered):
         return "context"
-    ctx_match = _CONTEXT_RE.search(lowered)
-    if ctx_match:
-        matched_str = ctx_match.group(0).lower().replace("-", "")
-        clean_actor = (primary_actor or "").lower().replace("-", "").strip("*_` #:\t ")
-        if not (clean_actor and (clean_actor == matched_str or clean_actor in matched_str or matched_str in clean_actor)):
+    actor_ids = _allowed_actor_ids(primary_actor)
+    for ctx_match in _CONTEXT_RE.finditer(lowered):
+        matched_id = _normalize_actor_id(ctx_match.group(0))
+        if matched_id not in actor_ids:
             return "context"
     if attacker_side(lowered, actor_material):
         return "context"
@@ -329,8 +366,9 @@ def sentence_status(sentence: str, actor_material: bool = False, primary_actor: 
     # happening, so it must not stand as observed use for an asserted ID either.
     if _NEGATED_RE.search(lowered) or _DEFENDER_ADVICE_RE.search(lowered):
         return "negated"
-    if _CAPABILITY_RE.search(lowered) and not _OBSERVED_RE.search(lowered):
-        return "capability"
+    if _CAPABILITY_RE.search(lowered):
+        if _EXPLICIT_CAPABILITY_RE.search(lowered) or not _OBSERVED_RE.search(lowered):
+            return "capability"
     return "observed"
 
 
@@ -406,9 +444,8 @@ def map_behaviours(texts: Iterable[Tuple[str, str]], primary_actor: Optional[str
                 break
     for source, text in texts:
         for sentence in sentences(text):
-            lowered = sentence.lower()
             for tid, label, pattern in _COMPILED:
-                match = pattern.search(lowered)
+                match = pattern.search(sentence)
                 if not match:
                     continue
                 status, passage = passage_status(
@@ -428,10 +465,15 @@ def _name_pattern(names: Iterable[str]) -> Optional["re.Pattern[str]"]:
     # "Databases" is T1213.006's whole name; a report on a database server says
     # the word in every paragraph without describing data being taken from one.
     phrases = [re.escape(n.lower()) for n in names if n and len(n) >= 4 and not name_is_everyday_word(n)]
-    return re.compile(r"\b(" + "|".join(phrases) + r")\b") if phrases else None
+    return re.compile(r"\b(" + "|".join(phrases) + r")\b", re.IGNORECASE) if phrases else None
 
 
-def technique_support(technique_id: str, names: Iterable[str], text: str) -> Optional[TechniqueEvidence]:
+def technique_support(
+    technique_id: str,
+    names: Iterable[str],
+    text: str,
+    primary_actor: Optional[str] = None,
+) -> Optional[TechniqueEvidence]:
     """The best passage in ``text`` for a technique, by its catalog behaviour or its ATT&CK name.
 
     Returns None when nothing in the text mentions it. The result's status
@@ -445,24 +487,25 @@ def technique_support(technique_id: str, names: Iterable[str], text: str) -> Opt
     # T1190), so a candidate the source supports has a passage to show.
     phrases = [re.escape(p.lower()) for p in _REPORT_WORDING.get(technique_id, ())]
     if phrases:
-        catalog.append(("report wording", re.compile(r"\b(" + "|".join(phrases) + r")\b")))
+        catalog.append(("report wording", re.compile(r"\b(" + "|".join(phrases) + r")\b", re.IGNORECASE)))
     by_name = _name_pattern(names)
     best: Optional[TechniqueEvidence] = None
     actor_material = actor_material_report(text)
+    if not primary_actor:
+        primary_actor = extract_primary_actor(text)
     for sentence in sentences(text):
-        lowered = sentence.lower()
         match, label = None, None
         for lbl, pattern in catalog:
-            match = pattern.search(lowered)
+            match = pattern.search(sentence)
             if match:
                 label = lbl
                 break
         if match is None and by_name is not None:
-            match = by_name.search(lowered)
+            match = by_name.search(sentence)
             label = "technique name" if match else None
         if match is None or label is None:
             continue
-        status, passage = passage_status(sentence, match.start(), match.end(), actor_material)
+        status, passage = passage_status(sentence, match.start(), match.end(), actor_material, primary_actor=primary_actor)
         if status == "context":
             continue
         if status == "negated":
