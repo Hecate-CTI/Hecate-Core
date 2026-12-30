@@ -635,3 +635,294 @@ def build_draft_inventory_from_elastic_mapping(
         notes=_DEFAULT_MAPPING_DRAFT_NOTE if notes is None else notes,
         fields=fields,
     )
+
+
+DEFAULT_MAX_SAMPLE_EVENTS = 10_000
+
+
+def _flatten_observed_fields(obj: Mapping[str, Any], prefix: str, out: set[str]) -> None:
+    """Collect dotted field paths holding at least one populated value in one event."""
+    for raw_key, value in obj.items():
+        if not isinstance(raw_key, str) or not raw_key or raw_key != raw_key.strip():
+            continue
+        path = f"{prefix}.{raw_key}" if prefix else raw_key
+        if value is None or value == "":
+            continue
+        if isinstance(value, Mapping):
+            if value:
+                _flatten_observed_fields(value, path, out)
+            continue
+        if isinstance(value, list):
+            if not value:
+                continue
+            has_scalar = False
+            for item in value:
+                if item is None or item == "":
+                    continue
+                if isinstance(item, Mapping):
+                    if item:
+                        _flatten_observed_fields(item, path, out)
+                elif isinstance(item, list):
+                    if any(sub is not None and sub != "" for sub in item):
+                        has_scalar = True
+                else:
+                    has_scalar = True
+            if has_scalar:
+                out.add(path)
+            continue
+        out.add(path)
+
+
+def _event_fields(event: Any) -> set[str]:
+    if not isinstance(event, Mapping):
+        raise ValueError("Each sampled event must be a JSON object")
+    observed: set[str] = set()
+    is_es_hit = isinstance(event.get("_source"), Mapping) or (
+        isinstance(event.get("fields"), Mapping) and any(k in event for k in ("_index", "_id", "_score"))
+    )
+    if is_es_hit:
+        if isinstance(event.get("_source"), Mapping):
+            _flatten_observed_fields(event["_source"], "", observed)
+        if isinstance(event.get("fields"), Mapping):
+            _flatten_observed_fields(event["fields"], "", observed)
+        return observed
+    _flatten_observed_fields(event, "", observed)
+    return observed
+
+
+def _parse_events_bytes(raw: bytes, *, max_events: int) -> list[Any]:
+    if not raw or not raw.strip():
+        raise ValueError("Event sample is empty")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Event sample is not valid UTF-8: {exc}") from exc
+    stripped = text.strip()
+    if stripped.startswith("["):
+        parsed = json.loads(stripped, parse_constant=_reject_json_constant)
+        if not isinstance(parsed, list):
+            raise ValueError("Event sample JSON must be an array or search response")
+        if len(parsed) > max_events:
+            raise ValueError(f"Event sample has {len(parsed)} events, exceeding max_events={max_events}")
+        return parsed
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped, parse_constant=_reject_json_constant)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            hits = parsed.get("hits")
+            if isinstance(hits, dict) and isinstance(hits.get("hits"), list):
+                items = hits["hits"]
+                if len(items) > max_events:
+                    raise ValueError(f"Event sample has {len(items)} hits, exceeding max_events={max_events}")
+                return list(items)
+            return [parsed]
+    events: list[Any] = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        if len(events) >= max_events:
+            raise ValueError(f"Event sample exceeds max_events={max_events}")
+        try:
+            events.append(json.loads(line, parse_constant=_reject_json_constant))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid NDJSON event on line {line_no}: {exc}") from exc
+    return events
+
+
+def _read_events_input(
+    events_or_path: str | os.PathLike[str] | bytes | Sequence[Mapping[str, Any]],
+    *,
+    source: str | None,
+    max_events: int,
+) -> tuple[list[Any], str, str]:
+    if isinstance(events_or_path, os.PathLike):
+        path = Path(events_or_path)
+        raw = path.read_bytes()
+        return _parse_events_bytes(raw, max_events=max_events), source or str(path), hashlib.sha256(raw).hexdigest()
+    if isinstance(events_or_path, bytes):
+        return (
+            _parse_events_bytes(events_or_path, max_events=max_events),
+            source or "<bytes>",
+            hashlib.sha256(events_or_path).hexdigest(),
+        )
+    if isinstance(events_or_path, str):
+        if "\x00" not in events_or_path and "\n" not in events_or_path:
+            try:
+                candidate = Path(events_or_path)
+                if candidate.is_file():
+                    raw = candidate.read_bytes()
+                    return (
+                        _parse_events_bytes(raw, max_events=max_events),
+                        source or str(candidate),
+                        hashlib.sha256(raw).hexdigest(),
+                    )
+            except OSError:
+                pass
+        stripped = events_or_path.lstrip()
+        if stripped.startswith(("[", "{")):
+            raw = events_or_path.encode("utf-8")
+            return (
+                _parse_events_bytes(raw, max_events=max_events),
+                source or "<string>",
+                hashlib.sha256(raw).hexdigest(),
+            )
+        raise FileNotFoundError(f"Event sample file not found: {events_or_path}")
+    if isinstance(events_or_path, Sequence):
+        items = list(events_or_path)
+        if len(items) > max_events:
+            raise ValueError(f"Event sample has {len(items)} events, exceeding max_events={max_events}")
+        canonical = json.dumps(items, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode(
+            "utf-8"
+        )
+        return items, source or "<events>", hashlib.sha256(canonical).hexdigest()
+    raise ValueError(f"Unsupported event sample input type: {type(events_or_path).__name__}")
+
+
+@dataclass(frozen=True)
+class PromotionReport:
+    """Audit record describing which declared fields were verified from sampled events."""
+
+    verified_inventory: FieldInventory
+    sample_source: str
+    sample_sha256: str
+    sample_count: int
+    min_observed: int
+    parent_status: InventoryStatus
+    parent_source_sha256: str | None
+    time_window_start: str | None
+    time_window_end: str | None
+    observed_counts: dict[str, int]
+    promoted_fields: tuple[str, ...]
+    unobserved_declared_fields: tuple[str, ...]
+    non_searchable_declared_fields: tuple[str, ...]
+    unknown_event_fields: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable promotion summary (without raw event values)."""
+        return {
+            "sample_source": self.sample_source,
+            "sample_sha256": self.sample_sha256,
+            "sample_count": self.sample_count,
+            "min_observed": self.min_observed,
+            "parent_status": self.parent_status,
+            "parent_source_sha256": self.parent_source_sha256,
+            "time_window_start": self.time_window_start,
+            "time_window_end": self.time_window_end,
+            "promoted_count": len(self.promoted_fields),
+            "promoted_fields": list(self.promoted_fields),
+            "unobserved_declared_fields": list(self.unobserved_declared_fields),
+            "non_searchable_declared_fields": list(self.non_searchable_declared_fields),
+            "unknown_event_fields": list(self.unknown_event_fields),
+            "observed_counts": dict(sorted(self.observed_counts.items())),
+        }
+
+    def to_json(self, *, indent: int = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False) + "\n"
+
+    def write_json(self, path: str | os.PathLike[str]) -> Path:
+        target = Path(path)
+        atomic_write_text(target, self.to_json())
+        return target
+
+
+def promote_inventory_from_events(
+    inventory: FieldInventory,
+    events_or_path: str | os.PathLike[str] | bytes | Sequence[Mapping[str, Any]],
+    *,
+    source: str | None = None,
+    min_observed: int = 1,
+    max_events: int = DEFAULT_MAX_SAMPLE_EVENTS,
+    time_window_start: str | None = None,
+    time_window_end: str | None = None,
+) -> PromotionReport:
+    """Promote only observed queryable fields from a ``declared`` (or ``verified``) inventory.
+
+    Synthetic inventories are refused: synthetic fixtures can never verify live
+    telemetry availability. Each field is counted at most once per event, and
+    multi-fields such as ``.keyword`` are promoted only if directly observed
+    (e.g. via an Elastic hit's ``fields`` object).
+    """
+    if not isinstance(inventory, FieldInventory):
+        raise ValueError("inventory must be a FieldInventory")
+    if inventory.status == "synthetic":
+        raise ValueError("Cannot promote a synthetic inventory to verified")
+    if isinstance(min_observed, bool) or not isinstance(min_observed, int) or min_observed < 1:
+        raise ValueError("min_observed must be an integer >= 1")
+    if isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1:
+        raise ValueError("max_events must be an integer >= 1")
+    if time_window_start is not None:
+        _require_non_empty_str(time_window_start, "time_window_start")
+    if time_window_end is not None:
+        _require_non_empty_str(time_window_end, "time_window_end")
+
+    events, sample_source, sample_sha256 = _read_events_input(events_or_path, source=source, max_events=max_events)
+    if not events:
+        raise ValueError("Event sample is empty")
+
+    counts: dict[str, int] = {}
+    for event in events:
+        for field_name in _event_fields(event):
+            counts[field_name] = counts.get(field_name, 0) + 1
+
+    queryable = inventory.queryable_fields()
+    non_searchable = tuple(sorted(inventory.non_searchable_fields()))
+    promoted_names = tuple(sorted(name for name in queryable if counts.get(name, 0) >= min_observed))
+    if not promoted_names:
+        raise ValueError(
+            f"No queryable declared fields were observed in at least {min_observed} of {len(events)} sampled event(s)"
+        )
+
+    unobserved = tuple(sorted(name for name in queryable if name not in promoted_names))
+    unknown = tuple(sorted(name for name in counts if name not in inventory.fields))
+
+    window_note = ""
+    if time_window_start or time_window_end:
+        window_note = f"; window={time_window_start or '?'}..{time_window_end or '?'}"
+    parent_digest = inventory.source_sha256 or "none"
+    verified_fields: dict[str, FieldEntry] = {}
+    for name in promoted_names:
+        entry = inventory.fields[name]
+        obs_note = f"observed in {counts[name]}/{len(events)} sampled event(s)"
+        combined_note = f"{entry.notes}; {obs_note}" if entry.notes else obs_note
+        verified_fields[name] = FieldEntry(
+            type=entry.type,
+            searchable=entry.searchable,
+            indexed=entry.indexed,
+            enabled=entry.enabled,
+            multi_field_of=entry.multi_field_of,
+            notes=combined_note,
+        )
+
+    verified = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="verified",
+        draft=False,
+        source=sample_source,
+        source_sha256=sample_sha256,
+        indices=inventory.indices,
+        datasets=inventory.datasets,
+        notes=(
+            f"Verified from {len(events)} sampled event(s) (min_observed={min_observed}{window_note}); "
+            f"parent status={inventory.status}, parent source_sha256={parent_digest}. "
+            "Only directly observed queryable fields are included."
+        ),
+        fields=verified_fields,
+    )
+    return PromotionReport(
+        verified_inventory=verified,
+        sample_source=sample_source,
+        sample_sha256=sample_sha256,
+        sample_count=len(events),
+        min_observed=min_observed,
+        parent_status=inventory.status,
+        parent_source_sha256=inventory.source_sha256,
+        time_window_start=time_window_start,
+        time_window_end=time_window_end,
+        observed_counts=dict(sorted(counts.items())),
+        promoted_fields=promoted_names,
+        unobserved_declared_fields=unobserved,
+        non_searchable_declared_fields=non_searchable,
+        unknown_event_fields=unknown,
+    )

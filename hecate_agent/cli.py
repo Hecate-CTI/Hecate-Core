@@ -15,6 +15,7 @@ from hecate_agent.__version__ import __version__  # noqa: E402
 from hecate_agent.commands import attack, config, context, demo, env, hunt, investigate, maturity, research, similar, splunk  # noqa: E402
 from hecate_agent.commands.agent import agent  # noqa: E402
 from hecate_agent.commands.data_rules import data_rules  # noqa: E402
+from hecate_agent.commands.field_inventory import field_inventory  # noqa: E402
 from hecate_agent.commands.eval import eval_cmd, eval_gold_cmd  # noqa: E402
 from hecate_agent.commands.model_quality import eval_compare_cmd, eval_suite_cmd  # noqa: E402
 from hecate_agent.commands.monitor import monitor  # noqa: E402
@@ -120,6 +121,7 @@ cli.add_command(monitor)
 # MCP server command
 cli.add_command(mcp)
 cli.add_command(data_rules)
+cli.add_command(field_inventory)
 
 # Integration commands (optional, requires additional dependencies)
 if splunk is not None:
