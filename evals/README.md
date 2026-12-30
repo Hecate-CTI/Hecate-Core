@@ -8,6 +8,7 @@ save the marks, then add the run:
 ```bash
 python evals/compare/scoreboard.py sheet RUNS/VERSION REPORTS review.md
 python evals/compare/scoreboard.py marks review.md
+../Hecate-Runner/.venv/bin/python evals/compare/lab.py RUNS/VERSION   # does Elasticsearch run each query?
 python evals/compare/scoreboard.py add RUNS/VERSION REPORTS --note "what changed"
 ```
 

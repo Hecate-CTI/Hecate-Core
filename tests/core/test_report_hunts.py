@@ -172,3 +172,19 @@ def test_the_saved_record_matches_the_query_and_holds_every_check():
     entry = report_hunts.record(found["hunts"][0], GOOD["query"] + "\n")
     assert entry["parses"] is True and entry["unknown_fields"] == [] and entry["quote_in_report"] is True
     assert entry["lab"] is None and len(entry["sha256"]) == 64
+
+
+def test_hunts_that_failed_outside_go_back_with_the_reason_they_failed():
+    failed = GOOD | {"problems": ["Elasticsearch refused it: 1st argument must be [ip]"]}
+    provider = Replies(reply(GOOD | {"number": 1, "title": "Fixed"}))
+    with data_rules.job("public"):
+        (fixed,) = report_hunts.repair_hunts(REPORT, [failed], provider)
+    assert "1st argument must be [ip]" in provider.asked[0]
+    assert fixed["title"] == "Fixed" and fixed["problems"] == []
+
+
+def test_a_private_report_is_not_repaired_in_the_cloud():
+    provider = Replies()
+    with pytest.raises(data_rules.DataRuleError), data_rules.job():
+        report_hunts.repair_hunts(REPORT, [GOOD | {"problems": ["x"]}], provider)
+    assert provider.asked == []
