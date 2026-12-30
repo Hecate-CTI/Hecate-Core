@@ -806,6 +806,21 @@ class BedrockProvider(LLMProvider):
 # ---------------------------------------------------------------------------
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _urlopen_ollama(req: Any, timeout: float) -> Any:
+    """Open an Ollama request, bypassing proxy env vars for loopback hosts."""
+    import urllib.parse
+    import urllib.request
+
+    host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 class OllamaProvider(LLMProvider):
     """Provider for locally-running Ollama models.
 
@@ -898,7 +913,7 @@ class OllamaProvider(LLMProvider):
 
         start = time.monotonic()
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            with _urlopen_ollama(req, timeout=self.timeout_sec) as resp:
                 duration_ms = int((time.monotonic() - start) * 1000)
                 body = json.loads(resp.read().decode("utf-8"))
         except TimeoutError:
@@ -1092,7 +1107,7 @@ def _ollama_is_running(base_url: str = "http://localhost:11434") -> bool:
 
     try:
         req = urllib.request.Request("{}/api/version".format(base_url))
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with _urlopen_ollama(req, timeout=2) as resp:
             return bool(resp.status == 200)
     except Exception:
         return False
@@ -1105,7 +1120,7 @@ def _get_default_ollama_model(base_url: str = "http://localhost:11434") -> str:
 
     try:
         req = urllib.request.Request(f"{base_url}/api/tags")
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with _urlopen_ollama(req, timeout=2) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             models = data.get("models", [])
             for m in models:
