@@ -543,6 +543,29 @@ def test_numbered_nested_bold_headings_and_non_sticky_colon_lines():
     assert reasons["evil.example"] == "context"
 
 
+def test_hashtag_in_title_does_not_exclude_subheadings():
+    from hecate_agent.core.behavior_extraction import report_passages
+
+    doc = (
+        "# #StopRansomware: SafePay Ransomware\n"
+        "## Technical Details\n"
+        "### Initial Access\n"
+        "SafePay actors executed cmd.exe on Windows.\n"
+        "#StopRansomware actors executed whoami.exe on Windows.\n"
+        "## Indicators of Compromise\n"
+        "evil.example\n"
+        "## Mitigations\n"
+        "### Short-Term\n"
+        "Enable multi-factor authentication.\n"
+    )
+    reasons = {p.text: r for p, r in report_passages(doc)}
+    assert reasons["# #StopRansomware: SafePay Ransomware"] == "context"
+    assert reasons["SafePay actors executed cmd.exe on Windows."] == ""
+    assert reasons["#StopRansomware actors executed whoami.exe on Windows."] == ""
+    assert reasons["evil.example"] == "context"
+    assert reasons["Enable multi-factor authentication."] == "advice"
+
+
 def test_source_url_preserved_on_session():
     provider = Mock(spec=["model", "provider_name", "complete"])
     provider.model = "test"

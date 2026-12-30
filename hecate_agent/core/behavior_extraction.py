@@ -369,7 +369,7 @@ def _passages(text: str) -> list[Passage]:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.startswith("#") or _BOLD_HEADING_RE.fullmatch(stripped):
+        if re.match(r"^#+(?:\s|$)", stripped) or _BOLD_HEADING_RE.fullmatch(stripped):
             start = line_start + len(line) - len(line.lstrip())
             end = line_start + len(line.rstrip())
             parts.append(Passage(len(parts) + 1, start, end, stripped))
@@ -415,7 +415,7 @@ def _report_primary_actor(passages: list[Passage]) -> str | None:
     if header_actor:
         return header_actor
     for p in passages:
-        if p.text.startswith("#") or p.text.endswith(":") or len(p.text.split()) < 5:
+        if re.match(r"^#+(?:\s|$)", p.text) or p.text.endswith(":") or len(p.text.split()) < 5:
             continue
         if _CAMPAIGN_OPENER_RE.search(p.text) and not _ATTRIBUTION_UNCERTAIN_RE.search(p.text):
             actors = _ACTOR_ID_RE.findall(p.text)
@@ -428,7 +428,11 @@ def _report_primary_actor(passages: list[Passage]) -> str | None:
 def _hold(text: str, primary_actor: str | None = None) -> str:
     if len(text.encode()) > 2300:
         return "oversize"
-    if text.endswith("?") or re.match(r"^(?:https?://|tags:|references:|source:|```|#)", text, re.I) or len(text.split()) < 3:
+    if (
+        text.endswith("?")
+        or re.match(r"^(?:https?://|tags:|references:|source:|```|#(?:\s|#|$))", text, re.I)
+        or len(text.split()) < 3
+    ):
         return "context"
     for reason, pattern in _HOLD:
         sample = _MONTH_MAY_RE.sub("MONTH", text) if reason == "uncertain" else text
@@ -753,7 +757,7 @@ def _exclusions(passages: list[Passage]) -> dict[int, str]:
         return ""
 
     for p in passages:
-        md_match = re.match(r"^(#+)\s*(.*)$", p.text)
+        md_match = re.match(r"^(#+)(?:\s+(.*)|$)$", p.text)
         bold_match = _BOLD_HEADING_RE.fullmatch(p.text)
         if md_match:
             level = len(md_match.group(1))
