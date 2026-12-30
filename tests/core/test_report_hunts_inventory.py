@@ -12,11 +12,9 @@ from hecate_agent.core.field_inventory import (
     FIELD_INVENTORY_SCHEMA_VERSION,
     FieldEntry,
     FieldInventory,
-    build_draft_inventory_from_elastic_mapping,
 )
 from hecate_agent.core.llm_provider import LLMProvider, LLMResponse
 
-FIXTURE_MAPPING = Path(__file__).resolve().parents[1] / "fixtures" / "example_elastic_mapping.json"
 REPORT = "The actor downloaded the archive via SharePoint (FileDownloaded)."
 QUOTE = "The actor downloaded the archive via SharePoint"
 
@@ -41,80 +39,80 @@ def _workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HECATE_WORKSPACE", str(tmp_path))
 
 
-def test_write_hunts_uses_inventory_queryable_fields_and_withholds_metadata() -> None:
-    inv = build_draft_inventory_from_elastic_mapping(
-        FIXTURE_MAPPING,
-        source="secret-customer-mapping.json",
-        notes="DO-NOT-SEND-NOTE",
-    )
-    good = {
-        "title": "SharePoint download",
-        "query": 'any where o365.audit.Operation == "FileDownloaded"',
-        "quote": QUOTE,
-    }
-    bad = {
-        "title": "Disabled field",
-        "query": 'any where o365.audit.Parameters == "x"',
-        "quote": QUOTE,
-    }
-    provider = _Replies(
-        {"hunts": [good, bad], "not_covered": [], "context": []},
-        {"hunts": [{"number": 1, **good}]},
-    )
-    with data_rules.job("public"):
-        found = report_hunts.write_hunts(REPORT, provider, inventory=inv)
-
-    # Prompt contains queryable fields only — never metadata or non-searchable fields.
-    prompt_fields = provider.asked[0].split("FIELDS\n", 1)[1].split("\n\n", 1)[0].split()
-    assert "o365.audit.Operation" in prompt_fields
-    assert "o365.audit.Parameters" not in prompt_fields
-    assert "winlog.event_data.raw_blob" not in prompt_fields
-    assert "secret-customer-mapping.json" not in provider.asked[0]
-    assert "DO-NOT-SEND-NOTE" not in provider.asked[0]
-    assert "example-fictional-telemetry-2026.01" not in provider.asked[0]
-
-    # Repair prompt received the non-searchable field error.
-    assert "o365.audit.Parameters" in provider.asked[1]
-    assert found["inventory_status"] == "declared"
-    assert found["inventory_draft"] is True
-    assert found["inventory_source_sha256"] == inv.source_sha256
-    assert len(found["hunts"]) == 1
-    assert found["hunts"][0]["unknown_fields"] == []
-
-    rec = report_hunts.record(found["hunts"][0], good["query"] + "\n", inventory=inv)
-    assert rec["inventory_status"] == "declared"
-    assert rec["inventory_draft"] is True
-    assert rec["inventory_source_sha256"] == inv.source_sha256
-
-
-def test_check_hunt_and_rewrite_hunt_respect_inventory_and_reject_empty_queryable() -> None:
-    inv = FieldInventory(
+def _inventory(*names: str) -> FieldInventory:
+    return FieldInventory(
         schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
         status="verified",
         draft=False,
-        fields={"o365.audit.Operation": FieldEntry(type="keyword")},
+        source="secret-customer-mapping.json",
+        notes="DO-NOT-SEND-NOTE",
+        fields={name: FieldEntry(type="keyword") for name in names},
     )
-    hunt = {"title": "SharePoint", "query": 'any where process.name == "x"', "quote": QUOTE}
-    checked = report_hunts.check_hunt(hunt, REPORT, fields=inv.queryable_fields())
-    assert checked["unknown_fields"] == ["process.name"]
 
-    good = {"title": "SharePoint", "query": 'any where o365.audit.Operation == "FileDownloaded"', "quote": QUOTE}
-    provider = _Replies({"hunts": [good]})
+
+HAS = {"title": "Archive tool", "query": 'process where process.name == "7z.exe"', "quote": QUOTE}
+LACKS = {"title": "Lookup", "query": 'network where dns.question.name == "a.example"', "quote": QUOTE}
+FAULTY = {"title": "Faulty", "query": 'any where acme.secret_field == "x"', "quote": QUOTE}
+
+
+def test_nothing_from_an_inventory_reaches_the_model() -> None:
+    """A client's field list describes its systems, so it stays local, in the first call and the repair."""
+    inventory = _inventory("process.name", "acme.secret_field")
+    answers = {"hunts": [HAS, LACKS, FAULTY]}, {"hunts": [{"number": 1, **LACKS}]}
+    with_it, without = _Replies(*answers), _Replies(*answers)
     with data_rules.job("public"):
-        rewritten = report_hunts.rewrite_hunt(REPORT, hunt, "Use O365 operation field.", provider, inventory=inv)
-    assert rewritten["inventory_status"] == "verified"
-    assert rewritten["inventory_draft"] is False
-    assert rewritten["hunts"][0]["unknown_fields"] == []
+        report_hunts.write_hunts(REPORT, with_it, inventory=inventory)
+        report_hunts.write_hunts(REPORT, without)
+        report_hunts.rewrite_hunt(REPORT, HAS, "Shorter.", again := _Replies({"hunts": [LACKS]}), inventory=inventory)
+    assert with_it.asked == without.asked
+    assert len(with_it.asked) == 2
+    for text in again.asked + with_it.asked[:1]:
+        assert "acme" not in text and "secret-customer" not in text and "DO-NOT-SEND" not in text
 
-    no_queryable = FieldInventory(
-        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
-        status="declared",
-        draft=True,
-        fields={"raw": FieldEntry(type="text", searchable=False, indexed=False, enabled=False)},
-    )
-    with pytest.raises(ValueError, match="no queryable fields"), data_rules.job("public"):
-        report_hunts.write_hunts(REPORT, _Replies(), inventory=no_queryable)
 
-    # Without inventory, metadata keys remain omitted for backwards compatibility.
-    compat_rec = report_hunts.record(rewritten["hunts"][0], good["query"])
-    assert "inventory_status" not in compat_rec
+def test_a_hunt_that_needs_a_missing_field_becomes_a_gap_that_names_it() -> None:
+    gap = {"behaviour": "Sleeping", "reason": "no field"}
+    with data_rules.job("public"):
+        found = report_hunts.write_hunts(
+            REPORT, _Replies({"hunts": [HAS, LACKS], "not_covered": [gap]}), inventory=_inventory("process.name")
+        )
+    assert [hunt["title"] for hunt in found["hunts"]] == ["Archive tool"]
+    assert found["not_covered"][0] == gap
+    assert found["not_covered"][1]["behaviour"] == "Lookup"
+    assert "dns.question.name" in found["not_covered"][1]["reason"]
+
+
+def test_removing_a_field_moves_every_hunt_that_uses_it() -> None:
+    def kept(*names: str) -> int:
+        with data_rules.job("public"):
+            answer = _Replies({"hunts": [HAS, LACKS]})
+            return len(report_hunts.write_hunts(REPORT, answer, inventory=_inventory(*names))["hunts"])
+
+    assert [kept("process.name", "dns.question.name"), kept("process.name"), kept("host.id")] == [2, 1, 0]
+
+
+def test_a_rewrite_that_needs_a_missing_field_is_rejected_with_the_reason() -> None:
+    with data_rules.job("public"):
+        found = report_hunts.rewrite_hunt(
+            REPORT, HAS, "Use DNS.", _Replies({"hunts": [LACKS]}), inventory=_inventory("process.name")
+        )
+    assert found["hunts"] == []
+    assert "dns.question.name" in found["rejected"][0]["problems"][0]
+
+
+def test_the_inventory_is_recorded_and_an_empty_one_is_refused() -> None:
+    inventory = _inventory("process.name")
+    with data_rules.job("public"):
+        found = report_hunts.write_hunts(REPORT, _Replies({"hunts": [HAS]}), inventory=inventory)
+        assert (found["inventory_status"], found["inventory_draft"]) == ("verified", False)
+        saved = report_hunts.record(found["hunts"][0], "q", inventory=inventory)
+        assert saved["inventory_status"] == "verified"
+        assert "inventory_status" not in report_hunts.record(found["hunts"][0], "q")
+        provider = _Replies()
+        hidden = FieldEntry(type="text", searchable=False, indexed=False, enabled=False)
+        empty = FieldInventory(
+            schema_version=FIELD_INVENTORY_SCHEMA_VERSION, status="declared", draft=True, fields={"raw": hidden}
+        )
+        with pytest.raises(ValueError, match="no queryable fields"):
+            report_hunts.write_hunts(REPORT, provider, inventory=empty)
+        assert provider.asked == []
