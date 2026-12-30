@@ -823,7 +823,7 @@ def test_windows_complete_hashes_and_dns_answer_use_ecs_with_source_scope():
         assert 'host.os.type:"windows"' in eql and " or " in eql
         assert "winlog.event_data.Hashes" in query(category, {"Hashes|contains": [f"SHA256={sha}", "IMPHASH=partial"]})
     dns = query("dns_query", {"QueryName": "example.test", "QueryResults|contains": "192.0.2.5"})
-    assert 'dns.answers.data:"*192.0.2.5*"' in dns and "dns.question.name" in dns
+    assert 'dns.answers.data=="192.0.2.5"' in dns and "dns.question.name" in dns
     assert "winlog.event_data.QueryResults" in query("dns_query", {"QueryResults|contains": "type:  5 example.test;"})
 
 
