@@ -90,6 +90,8 @@ def test_analyst_instruction_does_not_become_observed_run_key_persistence() -> N
 def test_another_actors_tradecraft_is_context_not_evidence() -> None:
     text = "UAT-8302 used Windows SNOWLIGHT, government intrusions, sideloading and different malware; no lure match."
     assert map_behaviours([("primary source", text)]) == []
+    assert sentence_status("Actors used PsExec for lateral movement [ TA0008 ].") == "observed"
+    assert sentence_status("TA505 used PsExec for lateral movement.") == "context"
 
 
 def test_a_bare_fileless_label_does_not_establish_reflective_loading() -> None:
@@ -234,3 +236,34 @@ def test_a_candidate_from_report_wording_has_a_passage() -> None:
     """H-0018 matched T1190 on "RCE" but showed no passage for it."""
     found = technique_support("T1190", [], "Siemens IoT2050 Node-RED unauthenticated root RCE.")
     assert found is not None and found.status == "observed"
+
+
+def test_context_actor_matching_and_negated_attribution() -> None:
+    from hecate_agent.core.technique_evidence import extract_primary_actor
+
+    assert extract_primary_actor("Attribution: Not APT29") is None
+    assert extract_primary_actor("Attribution: APT29 (not confirmed)") is None
+    assert sentence_status("APT29 shares code with APT28, which dumped LSASS.", primary_actor="APT29") == "context"
+    assert sentence_status("APT290 dumped LSASS.", primary_actor="APT29") == "context"
+    assert sentence_status("TA-0001 describes PowerShell execution.") == "observed"
+    support = technique_support("T1059.003", [], "Threat Actor: APT29\nAPT29 executed cmd.exe.")
+    assert support is not None and support.status == "observed"
+
+
+def test_capability_not_overridden_by_generic_reporting_and_extended_status_checks() -> None:
+    assert sentence_status("We found that the malware can capture screenshots.") == "capability"
+    assert sentence_status("The tool can dump credentials.") == "capability"
+    assert sentence_status("The malware wasn\u2019t observed on the host.") == "negated"
+    assert sentence_status("The payload did not execute.") == "negated"
+    assert sentence_status("Customers should apply the security patch.") == "negated"
+    assert sentences("Source IP 1.2.3.4 connected to host:443.") == ["Source IP 1.2.3.4 connected to host:443."]
+    assert sentences("Domain controller dc01.corp ran C:\\temp\\a.exe.") == [
+        "Domain controller dc01.corp ran C:\\temp\\a.exe."
+    ]
+
+
+def test_unicode_dotted_i_does_not_shift_passage_offsets() -> None:
+    text = "İ" * 260 + " " + "a" * 210 + " the malware launched cmd.exe on Windows."
+    found = map_behaviours([("cti", text)])
+    cmd = [e for e in found if e.technique_id == "T1059.003"]
+    assert cmd and "cmd.exe" in cmd[0].passage

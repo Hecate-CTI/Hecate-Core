@@ -117,40 +117,110 @@ def _split_top_level_alt(pattern: str) -> list[str]:
     return parts
 
 
-def _rewrite_trailing_alt_dollar(branch: str) -> str | None:
-    """Convert trailing unescaped (a|b|$) into ((a|b).*)? for Lucene full-string regex."""
-    if not branch.endswith("|$)"):
+def _find_trailing_group(branch: str) -> tuple[int, str] | None:
+    """Find a trailing unescaped '(...)' group using a forward char-class-aware scan."""
+    if not branch.endswith(")"):
         return None
-    # Walk backwards to find the matching '(' of this trailing group.
-    # Refuse if there are nested parens or escaped '$' / '(' before it.
-    depth = 0
-    open_idx = -1
-    i = len(branch) - 1
-    while i >= 0:
-        # Count preceding backslashes to skip escaped delimiters.
-        bs = 0
-        j = i - 1
-        while j >= 0 and branch[j] == "\\":
-            bs += 1
-            j -= 1
-        if bs % 2 == 0:
-            if branch[i] == ")":
-                depth += 1
-            elif branch[i] == "(":
-                depth -= 1
-                if depth == 0:
-                    open_idx = i
-                    break
-        i -= 1
-    if open_idx < 0:
+    stack: list[int] = []
+    in_class = False
+    i = 0
+    n = len(branch)
+    while i < n:
+        ch = branch[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+        elif ch == "[":
+            in_class = True
+            if i + 1 < n and branch[i + 1] == "^":
+                i += 1
+            if i + 1 < n and branch[i + 1] == "]":
+                i += 1
+        elif ch == "(":
+            stack.append(i)
+        elif ch == ")":
+            if not stack:
+                return None
+            open_idx = stack.pop()
+            if i == n - 1:
+                return open_idx, branch[open_idx + 1 : i]
+        i += 1
+    return None
+
+
+def _has_unescaped_anchor(pattern: str) -> bool:
+    """True if pattern contains an unescaped '^' or '$' outside character classes."""
+    in_class = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+        elif ch == "[":
+            in_class = True
+            if i + 1 < n and pattern[i + 1] == "^":
+                i += 1
+            if i + 1 < n and pattern[i + 1] == "]":
+                i += 1
+        elif ch in ("^", "$"):
+            return True
+        i += 1
+    return False
+
+
+def _rewrite_trailing_group(inner: str, *, anchored_end: bool) -> tuple[str, bool] | None:
+    """Rewrite a trailing group containing '$' alternatives for Lucene full-string regex."""
+    alts = _split_top_level_alt(inner)
+    if not any(_has_unescaped_anchor(alt) for alt in alts):
         return None
-    inner = branch[open_idx + 1 : -1]
-    if any(ch in inner for ch in "()"):
+    if any(alt.startswith("^") for alt in alts):
         return None
-    alts = [part for part in _split_top_level_alt(inner) if part != "$"]
-    if not alts or len(alts) == len(_split_top_level_alt(inner)):
+    has_empty = False
+    plain_unanchored: list[str] = []
+    mixed_alts: list[tuple[str, bool]] = []
+    saw_special = False
+    for alt in alts:
+        if alt == "$":
+            has_empty = True
+            continue
+        if _ends_with_unescaped_dollar(alt):
+            saw_special = True
+            mixed_alts.append((alt[:-1], True))
+            continue
+        nested = _find_trailing_group(alt)
+        if nested is not None:
+            rewritten_nested = _rewrite_trailing_group(nested[1], anchored_end=anchored_end)
+            if rewritten_nested is not None:
+                saw_special = True
+                mixed_alts.append((alt[: nested[0]] + rewritten_nested[0], True))
+                continue
+        if _has_unescaped_anchor(alt):
+            return None
+        plain_unanchored.append(alt)
+        mixed_alts.append((alt, anchored_end))
+    if not saw_special and not has_empty:
         return None
-    return branch[:open_idx] + f"(({'|'.join(alts)}).*)?"
+    if anchored_end:
+        rendered = [part for part, _ in mixed_alts]
+        if not rendered:
+            return "", True
+        joined = "|".join(rendered)
+        return (f"({joined})?" if has_empty else f"({joined})"), True
+    if not saw_special and has_empty and plain_unanchored:
+        return f"(({'|'.join(plain_unanchored)}).*)?", True
+    rendered = [part if is_anchored else part + ".*" for part, is_anchored in mixed_alts]
+    if not rendered:
+        return "", True
+    joined = "|".join(rendered)
+    return (f"({joined})?" if has_empty else f"({joined})"), True
 
 
 def _sigma_re_to_fullmatch(raw: str) -> str:
@@ -159,14 +229,210 @@ def _sigma_re_to_fullmatch(raw: str) -> str:
     for branch in _split_top_level_alt(raw):
         has_start = branch.startswith("^")
         body = branch[1:] if has_start else branch
-        if _ends_with_unescaped_dollar(body):
+        has_end = _ends_with_unescaped_dollar(body)
+        if has_end:
             body = body[:-1]
-        elif (alt_tail := _rewrite_trailing_alt_dollar(body)) is not None:
-            body = alt_tail
-        else:
+        trailing = _find_trailing_group(body)
+        if trailing is not None:
+            rewritten_tail = _rewrite_trailing_group(trailing[1], anchored_end=has_end)
+            if rewritten_tail is not None:
+                body = body[: trailing[0]] + rewritten_tail[0]
+                has_end = has_end or rewritten_tail[1]
+        if not has_end:
             body = body + ".*"
+        if _has_unescaped_anchor(body):
+            raise ValueError("Unsupported interior anchor in Elastic EQL regex")
         rewritten.append(body if has_start else ".*" + body)
     return "|".join(rewritten)
+
+
+def _translate_lucene_regex(pattern: str) -> str:
+    """Translate compatible PCRE constructs to Lucene RegExp or fail closed."""
+    out: list[str] = []
+    in_class = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                raise ValueError("Trailing backslash in Elastic EQL regex")
+            nxt = pattern[i + 1]
+            if nxt == "d":
+                out.append("0-9" if in_class else "[0-9]")
+            elif nxt == "w":
+                out.append("A-Za-z0-9_" if in_class else "[A-Za-z0-9_]")
+            elif nxt == "s":
+                out.append(r" \t\r\n\f" if in_class else r"[ \t\r\n\f]")
+            elif nxt in ("D", "W", "S"):
+                if in_class:
+                    raise ValueError(f"Unsupported negated shorthand '\\{nxt}' inside character class in Elastic EQL regex")
+                mapping = {"D": "[^0-9]", "W": "[^A-Za-z0-9_]", "S": r"[^ \t\r\n\f]"}
+                out.append(mapping[nxt])
+            elif not in_class and (nxt in ("b", "B", "A", "Z", "z") or nxt.isdigit()):
+                raise ValueError(f"Unsupported Lucene regex construct '\\{nxt}'")
+            else:
+                out.append(ch + nxt)
+            i += 2
+            continue
+        if in_class:
+            out.append(ch)
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            out.append(ch)
+            i += 1
+            if i < n and pattern[i] == "^":
+                out.append(pattern[i])
+                i += 1
+            if i < n and pattern[i] == "]":
+                out.append(pattern[i])
+                i += 1
+            continue
+        if ch == "(" and i + 1 < n and pattern[i + 1] == "?":
+            if i + 2 < n and pattern[i + 2] == ":":
+                out.append("(")
+                i += 3
+                continue
+            raise ValueError("Unsupported Lucene regex group construct '(?...)'")
+        if ch in ("*", "+", "?", "}") and i + 1 < n and pattern[i + 1] == "?":
+            raise ValueError("Unsupported lazy quantifier in Elastic EQL regex")
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _escape_control_chars(text: str) -> str:
+    """Escape raw newline, tab, and other C0/DEL control characters in query literals."""
+    out: list[str] = []
+    for ch in text:
+        if ch == "\n":
+            out.append(r"\n")
+        elif ch == "\r":
+            out.append(r"\r")
+        elif ch == "\t":
+            out.append(r"\t")
+        elif ch == "\b":
+            out.append(r"\b")
+        elif ch == "\f":
+            out.append(r"\f")
+        else:
+            code = ord(ch)
+            if code < 0x20 or code == 0x7F:
+                out.append(f"\\u{code:04x}")
+            else:
+                out.append(ch)
+    return "".join(out)
+
+
+def _escape_eql_regex(pattern: str) -> str:
+    """Single-pass backslash-aware escaper for Lucene RegExp inside an EQL string."""
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if nxt == '"':
+                out.append(r"\\\"")
+            elif nxt == "\\":
+                out.append(r"\\\\")
+            elif nxt in ("n", "r", "t", "f", "b"):
+                out.append("\\" + nxt)
+            elif ord(nxt) < 0x20 or ord(nxt) == 0x7F:
+                out.append(r"\\" + _escape_control_chars(nxt))
+            else:
+                out.append(r"\\" + nxt)
+            i += 2
+            continue
+        if ch == '"':
+            out.append(r"\\\"")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(_escape_control_chars(ch))
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _escape_cql_regex(pattern: str) -> str:
+    """Single-pass backslash-aware escaper for LogScale CQL '/.../' regex literals."""
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if ord(nxt) < 0x20 or ord(nxt) == 0x7F:
+                out.append("\\" + _escape_control_chars(nxt))
+            else:
+                out.append("\\" + nxt)
+            i += 2
+            continue
+        if ch == "/":
+            out.append(r"\/")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(_escape_control_chars(ch))
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _has_windows_os_predicate(query: str) -> bool:
+    """True when an EQL query contains an unquoted host.os.type Windows filter."""
+    pos = 0
+    n = len(query)
+    while pos < n:
+        ch = query[pos]
+        if ch == '"':
+            pos += 1
+            while pos < n:
+                if query[pos] == "\\":
+                    pos += 2
+                    continue
+                if query[pos] == '"':
+                    pos += 1
+                    break
+                pos += 1
+            continue
+        if query.startswith("host.os.type", pos) and (pos == 0 or query[pos - 1] in " \t("):
+            if re.match(r'host\.os\.type\s*(?::|==)\s*"windows"', query[pos:]):
+                return True
+        pos += 1
+    return False
+
+
+def _freeze_invalid_field_messages(pipeline: Any) -> Any:
+    """Replace pySigma's mutating InvalidFieldTransformation for thread-safe caching."""
+    if pipeline is None:
+        return None
+    from sigma.exceptions import SigmaTransformationError
+    from sigma.processing.transformations.failure import DetectionItemFailureTransformation
+
+    class _ImmutableInvalidFieldTransformation(DetectionItemFailureTransformation):
+        def apply_detection_item(self, detection_item: Any) -> None:
+            raise SigmaTransformationError(
+                f"Invalid SigmaDetectionItem field name encountered: {detection_item.field}. {self.message}",
+                source=detection_item.source,
+            )
+
+    for item in getattr(pipeline, "items", ()):
+        transformation = getattr(item, "transformation", None)
+        if transformation is not None and type(transformation).__name__ == "InvalidFieldTransformation":
+            replacement = _ImmutableInvalidFieldTransformation(message=transformation.message)
+            if hasattr(replacement, "set_processing_item"):
+                replacement.set_processing_item(item)
+            if hasattr(transformation, "_pipeline") and hasattr(replacement, "set_pipeline"):
+                replacement.set_pipeline(transformation._pipeline)
+            item.transformation = replacement
+    return pipeline
+
 
 _BACKEND_CACHE: Dict[str, Any] = {}
 _CACHE_LOCK = threading.Lock()
@@ -249,19 +515,27 @@ _SENTINEL_ASIM_DNS_MAPPING: Dict[str, str] = {
 _PATH_FIELDS = ("Image", "ParentImage", "TargetFilename", "CommandLine", "ParentCommandLine", "CurrentDirectory")
 
 
+def _iter_detection_entries(detection: Any) -> Iterator[tuple[str, Any]]:
+    """Yield (field_key, value) pairs from dict and list-of-dict selection blocks."""
+    if not isinstance(detection, dict):
+        return
+    for block_name, block in detection.items():
+        if block_name in {"condition", "timeframe"}:
+            continue
+        blocks = block if isinstance(block, list) else [block]
+        for sub in blocks:
+            if isinstance(sub, dict):
+                yield from sub.items()
+
+
 def _has_unix_path(detection: Any) -> bool:
     """Whether a process or file field in the detection holds a Unix path such as ``/bin/sh``."""
-    if not isinstance(detection, dict):
-        return False
-    for block in detection.values():
-        if not isinstance(block, dict):
+    for key, value in _iter_detection_entries(detection):
+        if str(key).split("|", 1)[0] not in _PATH_FIELDS:
             continue
-        for key, value in block.items():
-            if str(key).split("|", 1)[0] not in _PATH_FIELDS:
-                continue
-            for item in value if isinstance(value, list) else [value]:
-                if isinstance(item, str) and item.lstrip("*").startswith("/"):
-                    return True
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str) and item.lstrip("*").startswith("/"):
+                return True
     return False
 
 
@@ -366,9 +640,7 @@ def _elastic_hash_items() -> List[Any]:
     """Split Sigma ``Hashes`` values into typed ECS hash fields."""
     return [
         ProcessingItem(
-            transformation=HashesFieldsDetectionItemTransformation(
-                valid_hash_algos=["MD5", "SHA1", "SHA256"]
-            ),
+            transformation=HashesFieldsDetectionItemTransformation(valid_hash_algos=["MD5", "SHA1", "SHA256"]),
             rule_conditions=[
                 LogsourceCondition(category="process_creation"),
                 LogsourceCondition(category="image_load"),
@@ -610,7 +882,7 @@ def build_sentinelone_pipeline() -> Optional[Any]:
                         # whitelist Sysmon's Initiated field, which S1QL lacks.
                         if "EndpointOS" not in fields:
                             fields.append("EndpointOS")
-        return pipeline
+        return _freeze_invalid_field_messages(pipeline)
     except Exception as exc:
         logger.debug("Failed to build SentinelOne pipeline: %s", exc)
         return None
@@ -749,14 +1021,14 @@ class InsightIDRBackend(TextQueryBackend):
     def convert_value_re(self, value: Any, state: ConversionState) -> str:
         from hecate_agent.core.sigma_predicates import slash_pattern
 
-        return slash_pattern(str(value.regexp))
+        return _escape_control_chars(slash_pattern(str(value.regexp)))
 
     def convert_value_str(self, value: Any, state: ConversionState) -> str:
         # LEQL values do not interpret Sigma's wildcard syntax. Use its
         # documented case-insensitive regex predicates to preserve exact,
         # startswith, endswith, and contains semantics, including path escapes.
         # https://docs.rapid7.com/insightidr/components-for-building-a-query/
-        pattern = value.to_regex(custom_escaped="/").regexp
+        pattern = _escape_control_chars(str(value.to_regex(custom_escaped="/").regexp))
         return f"/^{pattern}$/i"
 
     def convert_condition_field_eq_val_bool(self, cond: Any, state: ConversionState) -> str:
@@ -946,13 +1218,16 @@ class SigmaTranspiler:
             if not isinstance(logsource, dict):
                 return rule_yaml
 
-            category = logsource.get("category", "")
+            category = str(logsource.get("category") or "").strip().lower()
             product = logsource.get("product")
             service = logsource.get("service")
+            changed = False
 
             # The FDR pipeline recognizes the macOS product only as macos.
-            if target == cls.TARGET_CROWDSTRIKE and product == "osx":
+            if target == cls.TARGET_CROWDSTRIKE and isinstance(product, str) and product.lower() == "osx":
                 logsource["product"] = "macos"
+                parsed["logsource"] = logsource
+                changed = True
 
             # Name an OS only when the rule itself shows it. Anything else stays
             # unscoped: a guess hides the hunt's other systems without a word.
@@ -960,8 +1235,9 @@ class SigmaTranspiler:
                 if implied_os(category, parsed.get("detection")) == "windows":
                     logsource["product"] = "windows"
                     parsed["logsource"] = logsource
+                    changed = True
 
-            return yaml.dump(parsed, sort_keys=False)
+            return yaml.dump(parsed, sort_keys=False) if changed else rule_yaml
         except Exception:
             return rule_yaml
 
@@ -1076,8 +1352,11 @@ class SigmaTranspiler:
                 query = self._transpile_single_target(normalized, target)
         validation = self.validator.validate(target, query)
         if "x_hecate_file_activity" in rule_yaml and target not in {self.TARGET_ELASTIC, self.TARGET_MDE}:
-            doc = yaml.safe_load(rule_yaml)
-            if isinstance(doc, dict) and doc.get("x_hecate_file_activity") == "write":
+            try:
+                docs = [doc for doc in yaml.safe_load_all(rule_yaml) if isinstance(doc, dict)]
+            except yaml.YAMLError:
+                docs = []
+            if any(doc.get("x_hecate_file_activity") == "write" for doc in docs):
                 validation.issues.append(
                     ValidationIssue(
                         severity="warning",
@@ -1118,18 +1397,19 @@ class SigmaTranspiler:
             scope_eql,
             scope_mde_writes,
             scope_spl_dns,
-            slash_pattern,
             spl_where,
         )
 
         col = SigmaCollection.from_yaml(rule_yaml)
+        if any(not isinstance(rule, SigmaRule) for rule in col.rules):
+            raise ValueError("SigmaCorrelationRule is not supported for single-query transpilation")
         # Pipelines rewrite the log source, so keep the rule's own.
         sources = [(r.logsource.category, r.logsource.product) for r in col.rules]
         # A Linux rule using native ECS event constraints must not silently
         # lose the action or host filter on a non-ECS backend.
         if target != self.TARGET_ELASTIC and any(
-            r.logsource.product == "linux" and
-            any(item.field in {"event.type","file.type","host.id"} for item in detection_items(r))
+            r.logsource.product == "linux"
+            and any(item.field in {"event.type", "file.type", "host.id"} for item in detection_items(r))
             for r in col.rules
         ):
             raise ValueError("Native Linux ECS constraints require Elastic EQL")
@@ -1139,10 +1419,26 @@ class SigmaTranspiler:
             write_scope and (activities != {"write"} or any(r.logsource.category != "file_event" for r in col.rules))
         ):
             raise ValueError("Expected a uniform write scope on file_event rules")
-        if target in {self.TARGET_SPLUNK, self.TARGET_RAPID7}:
+        if len(col.rules) > 1:
+            per_rule_queries: List[str] = []
+            for rule in col.rules:
+                sub_yaml = yaml.safe_dump(rule.to_dict(), sort_keys=False)
+                per_rule_queries.append(
+                    self._transpile_single_target(self.normalize_rule_for_backend(sub_yaml, target), target)
+                )
+            return "\n\n".join(per_rule_queries)
+        if target in {self.TARGET_SPLUNK, self.TARGET_RAPID7, self.TARGET_SENTINELONE}:
             _preserve_ip_guards(col)
 
         if target == self.TARGET_MDE:
+
+            class _EscapedKustoBackend(KustoBackend):  # type: ignore[misc, valid-type]
+                def convert_value_str(self, s: Any, state: ConversionState) -> str:
+                    return _escape_control_chars(cast(str, super().convert_value_str(s, state)))
+
+                def convert_value_re(self, r: Any, state: ConversionState) -> str:
+                    return _escape_control_chars(cast(str, super().convert_value_re(r, state)))
+
             path_predicate = False
             for rule in col.rules:
                 pending = list(rule.detection.detections.values())
@@ -1178,9 +1474,11 @@ class SigmaTranspiler:
                             raise ValueError(f"Sentinel ASIM DNS mapping does not support field {item.field!r}")
                 kusto_backend = _get_or_create_backend(
                     "mde_asim_dns",
-                    lambda: KustoBackend(
-                        processing_pipeline=ProcessingPipeline(
-                            items=[ProcessingItem(transformation=FieldMappingTransformation(_SENTINEL_ASIM_DNS_MAPPING))]
+                    lambda: _EscapedKustoBackend(
+                        processing_pipeline=_freeze_invalid_field_messages(
+                            ProcessingPipeline(
+                                items=[ProcessingItem(transformation=FieldMappingTransformation(_SENTINEL_ASIM_DNS_MAPPING))]
+                            )
                         )
                     ),
                 )
@@ -1203,7 +1501,7 @@ class SigmaTranspiler:
                 target_path = "HecateTargetPath" if is_file else "HecateProcessPath"
                 initiator = "HecateWriterPath" if is_file else "HecateParentPath"
 
-                class _UnixPathBackend(KustoBackend):  # type: ignore[misc, valid-type]
+                class _UnixPathBackend(_EscapedKustoBackend):  # type: ignore[misc, valid-type]
                     def escape_and_quote_field(self, field_name: str) -> str:
                         if field_name == "FolderPath":
                             return target_path
@@ -1212,7 +1510,10 @@ class SigmaTranspiler:
                         return cast(str, super().escape_and_quote_field(field_name))
 
                 path_backend = _get_or_create_backend(
-                    f"mde_unix_{category}", lambda: _UnixPathBackend(processing_pipeline=microsoft_365_defender_pipeline())
+                    f"mde_unix_{category}",
+                    lambda: _UnixPathBackend(
+                        processing_pipeline=_freeze_invalid_field_messages(microsoft_365_defender_pipeline())
+                    ),
                 )
                 queries = path_backend.convert(col)
                 if not queries:
@@ -1227,7 +1528,7 @@ class SigmaTranspiler:
                         if alias in predicate:
                             folder, name = prefix + "FolderPath", prefix + "FileName"
                             lines.append(
-                                f'| extend {alias} = iff(isempty({folder}) or isempty({name}) or '
+                                f"| extend {alias} = iff(isempty({folder}) or isempty({name}) or "
                                 f'{folder} endswith_cs strcat("/", {name}), {folder}, '
                                 f'strcat(trim_end("/+", {folder}), "/", {name}))'
                             )
@@ -1240,9 +1541,19 @@ class SigmaTranspiler:
                 if rule.logsource.category not in {"process_creation", "file_event"}:
                     continue
                 target_field = "TargetFilename" if rule.logsource.category == "file_event" else "Image"
+                windows_only = rule.logsource.product == "windows"
                 for item in detection_items(rule):
                     if item.field == target_field and item.value:
-                        names = [basename(v) for v in item.value]
+                        names: list[Any] = []
+                        for val in item.value:
+                            base_name: Any = basename(val)
+                            if (
+                                base_name is not None
+                                and windows_only
+                                and not (isinstance(val.s[1], str) and val.s[1].startswith("\\"))
+                            ):
+                                base_name = None
+                            names.append(base_name)
                         if all(name is not None for name in names):
                             item.field = "FileName"
                             item.value = names
@@ -1254,9 +1565,7 @@ class SigmaTranspiler:
                 category = getattr(logsource, "category", None)
                 if category:
                     cat = str(category).lower()
-                    if cat in {"webserver", "web", "apache", "nginx", "iis"}:
-                        query_table = "W3CIISLog"
-                    elif cat in {"firewall", "proxy"}:
+                    if cat == "firewall":
                         query_table = "CommonSecurityLog"
                     elif cat in {"cloud", "azure", "office365", "o365"}:
                         query_table = "CloudAppEvents"
@@ -1266,8 +1575,8 @@ class SigmaTranspiler:
             mde_key = f"mde_table_{query_table}" if query_table else "mde_default"
             kusto_backend = _get_or_create_backend(
                 mde_key,
-                lambda: KustoBackend(
-                    processing_pipeline=(
+                lambda: _EscapedKustoBackend(
+                    processing_pipeline=_freeze_invalid_field_messages(
                         microsoft_365_defender_pipeline(query_table=query_table)
                         if query_table
                         else microsoft_365_defender_pipeline()
@@ -1280,7 +1589,11 @@ class SigmaTranspiler:
                 if "Unable to determine table name" in str(k_err):
                     fallback_backend: Any = _get_or_create_backend(
                         "mde_table_DeviceEvents",
-                        lambda: KustoBackend(processing_pipeline=microsoft_365_defender_pipeline(query_table="DeviceEvents")),
+                        lambda: _EscapedKustoBackend(
+                            processing_pipeline=_freeze_invalid_field_messages(
+                                microsoft_365_defender_pipeline(query_table="DeviceEvents")
+                            )
+                        ),
                     )
                     queries = fallback_backend.convert(col)
                 else:
@@ -1338,6 +1651,8 @@ class SigmaTranspiler:
                         return cast(bool, super().compare_precedence(outer, inner))
 
                     def convert_condition_field_eq_val_str(self, cond: Any, state: Any) -> str:
+                        from sigma.types import SpecialChars
+
                         # FDR maps ParentImage to a basename. A Unix suffix
                         # */name is exact there and */name* becomes a prefix.
                         if cond.field == "ParentBaseFileName" and "/" in str(cond.value):
@@ -1349,12 +1664,21 @@ class SigmaTranspiler:
                             if not str(basename) or str(basename).startswith("*"):
                                 raise ValueError("Expected a parent executable basename")
                             cond = replace(cond, value=basename)
+                        # Pure wildcard values like contains: "*" otherwise render as
+                        # field=//i, which CQL parses as a '//' line comment.
+                        if cond.value.s and all(part == SpecialChars.WILDCARD_MULTI for part in cond.value.s):
+                            return f"{self.escape_and_quote_field(cond.field)}=*"
                         return cast(str, super().convert_condition_field_eq_val_str(cond, state))
 
-                    # Delimiters in regex values must not end the CQL literal.
+                    def convert_value_str(self, s: Any, state: ConversionState) -> str:
+                        return _escape_control_chars(cast(str, super().convert_value_str(s, state)))
+
+                    def convert_value_str_re(self, s: Any, state: ConversionState) -> str:
+                        return _escape_control_chars(cast(str, super().convert_value_str_re(s, state)))
+
+                    # Preserve backslash-escaped quotes/slashes and escape only unescaped '/'.
                     def convert_value_re(self, value: Any, state: Any) -> str:
-                        pattern = cast(str, super().convert_value_re(value, state))
-                        return slash_pattern(pattern)
+                        return _escape_cql_regex(str(value.regexp))
 
                 if neutral_dns:
                     # Already reduced to proven basenames. The FDR Windows
@@ -1408,6 +1732,14 @@ class SigmaTranspiler:
                     add_escaped = "\\"
                     re_escape = ('"',)
                     re_flag_prefix = True
+                    # pySigma 0.1.3 sets field_null_expression to 'IS NOT EMPTY' (inverted).
+                    field_null_expression = "{field} IS EMPTY"
+
+                    def convert_value_str(self, s: Any, state: ConversionState) -> str:
+                        return _escape_control_chars(cast(str, super().convert_value_str(s, state)))
+
+                    def convert_value_re(self, r: Any, state: ConversionState) -> str:
+                        return _escape_control_chars(cast(str, super().convert_value_re(r, state)))
 
                     def convert_condition_field_eq_val_str(self, cond: Any, state: Any) -> str:
                         if (
@@ -1417,7 +1749,8 @@ class SigmaTranspiler:
                             import json
 
                             exact = "(?i)^" + str(cond.value.to_regex().regexp) + "$"
-                            return f"{self.escape_and_quote_field(cond.field)} RegExp {json.dumps(exact, ensure_ascii=False)}"
+                            encoded = _escape_control_chars(json.dumps(exact, ensure_ascii=False))
+                            return f"{self.escape_and_quote_field(cond.field)} RegExp {encoded}"
                         return cast(str, super().convert_condition_field_eq_val_str(cond, state))
 
                     def decide_convert_condition_as_in_expression(self, cond: Any, state: Any) -> bool:
@@ -1425,6 +1758,10 @@ class SigmaTranspiler:
                         if cond.args and getattr(cond.args[0], "field", "") in {
                             "DstIP",
                             "SrcIP",
+                            "DstPort",
+                            "SrcPort",
+                            "TgtProcPID",
+                            "SrcProcPID",
                             "TgtProcImagePath",
                             "SrcProcImagePath",
                             "TgtFilePath",
@@ -1464,6 +1801,12 @@ class SigmaTranspiler:
                             return "*\n| where " + spl_where(cond)
                         return super().convert_condition(cond, state)
 
+                    def convert_value_str(self, s: Any, state: ConversionState) -> str:
+                        return _escape_control_chars(cast(str, super().convert_value_str(s, state)))
+
+                    def convert_value_re(self, r: Any, state: ConversionState) -> str:
+                        return _escape_control_chars(cast(str, super().convert_value_re(r, state)))
+
                     # pySigma's default emits literal DestinationIp="10.0.0.0/8",
                     # which never CIDR-matches in Splunk base search. Setting None
                     # expands CIDRs into valid wildcard prefix matches.
@@ -1491,13 +1834,25 @@ class SigmaTranspiler:
             return "\n\n".join(queries)
 
         if target == self.TARGET_ELASTIC:
-            from sigma.types import SigmaNumber, SigmaRegularExpressionFlag
+            from sigma.types import (
+                SigmaCasedString,
+                SigmaNull,
+                SigmaNumber,
+                SigmaRegularExpressionFlag,
+                SigmaString,
+            )
 
             from hecate_agent.core.elastic_sigma_pipeline import (
-                audit_datasets, audit_pipeline, registry_details, uses_windows_event_data, windows_event_pipeline, windows_pipeline,
+                audit_datasets,
+                audit_pipeline,
+                registry_details,
+                uses_windows_event_data,
+                windows_event_pipeline,
+                windows_pipeline,
             )
 
             source = col.rules[0].logsource if col.rules else None
+            source_category = (source.category or "").lower() if source else ""
             datasets = audit_datasets(source.category, source.product, source.service) if source else ()
             _eql_category_map = {
                 "process_creation": "process",
@@ -1528,7 +1883,7 @@ class SigmaTranspiler:
                         cat = str(getattr(getattr(rule, "logsource", None), "category", "") or "").lower()
                         ecs_cat = _eql_category_map.get(cat)
                         if ecs_cat:
-                            return f"{ecs_cat} where {rendered[len('any where '):]}"
+                            return f"{ecs_cat} where {rendered[len('any where ') :]}"
                     return rendered
 
                 # EQL encodes case folding in the operator. Do not insert
@@ -1536,21 +1891,26 @@ class SigmaTranspiler:
                 re_flag_prefix = False
                 re_flags = {SigmaRegularExpressionFlag.IGNORECASE: "~"}
                 re_expression = '{field} regex{flag_i} "{regex}"'
-
+                # Escape newlines/tabs/controls explicitly in convert_value_str instead of
+                # letting pySigma emit backslash + raw newline.
+                add_escaped = '\\"'
                 re_escape = ('"',)
+
+                def convert_value_str(self, s: Any, state: ConversionState) -> str:
+                    return _escape_control_chars(cast(str, super().convert_value_str(s, state)))
 
                 def convert_value_re(self, value: Any, state: Any) -> str:
                     # Lucene matches the entire field, whereas Sigma regexes
-                    # match substrings unless anchored. Rewrite anchors on the
-                    # raw Sigma regex before backend escaping so backslashes
-                    # and quotes remain escaped accurately for EQL.
-                    from sigma.types import SigmaRegularExpression
+                    # match substrings unless anchored. Rewrite anchors and
+                    # translate Lucene-incompatible constructs on the raw regex
+                    # before single-pass EQL+Lucene string escaping.
+                    raw = _translate_lucene_regex(_sigma_re_to_fullmatch(str(value.regexp)))
+                    return _escape_eql_regex(raw)
 
-                    raw = _sigma_re_to_fullmatch(str(value.regexp))
-                    pattern = cast(str, super().convert_value_re(SigmaRegularExpression(raw), state))
-                    # EQL parses the string before Lucene parses the pattern.
-                    # Keep literal quotes escaped at both layers.
-                    return pattern.replace(r'\"', r'\\\"')
+                def convert_condition_field_eq_val_str_case_sensitive(self, cond: Any, state: Any) -> str:
+                    if isinstance(cond.value, SigmaString) and cond.value.contains_special():
+                        return f"{self.escape_and_quote_field(cond.field)} like {self.convert_value_str(cond.value, state)}"
+                    return cast(str, super().convert_condition_field_eq_val_str_case_sensitive(cond, state))
 
                 def convert_condition_field_eq_val_num(self, cond: Any, state: Any) -> str:
                     return f"{self.escape_and_quote_field(cond.field)}=={cond.value}"
@@ -1572,11 +1932,20 @@ class SigmaTranspiler:
                     return cast(str, super().convert_condition_field_eq_val_str(cond, state))
 
                 def decide_convert_condition_as_in_expression(self, cond: Any, state: Any) -> bool:
-                    # EQL's `like~` does not accept IP or numeric ECS fields.
-                    if cond.args and getattr(cond.args[0], "field", "") in {
-                        "source.ip", "destination.ip", "source.port", "destination.port",
-                        "process.pid", "process.parent.pid", "http.response.status_code",
-                    }:
+                    # EQL's `like~` does not accept IP/numeric fields and is case-insensitive.
+                    if cond.args and (
+                        getattr(cond.args[0], "field", "")
+                        in {
+                            "source.ip",
+                            "destination.ip",
+                            "source.port",
+                            "destination.port",
+                            "process.pid",
+                            "process.parent.pid",
+                            "http.response.status_code",
+                        }
+                        or any(isinstance(getattr(arg, "value", None), SigmaCasedString) for arg in cond.args)
+                    ):
                         return False
                     if any(isinstance(getattr(arg, "value", None), SigmaNumber) for arg in cond.args):
                         return False  # `like~` takes strings only, whatever the field
@@ -1589,7 +1958,7 @@ class SigmaTranspiler:
                 es_backend: Any = _get_or_create_backend(
                     "elastic_windows_event", lambda: _ElasticTypedEqlBackend(processing_pipeline=windows_event_pipeline())
                 )
-            elif col.rules and col.rules[0].logsource.category in {"proxy", "webserver"}:
+            elif col.rules and source_category in {"proxy", "webserver"}:
                 # Proxy/webserver fields do not pass through ecs_windows(). Preserve
                 # their meaning with an explicit ECS mapping instead of
                 # emitting raw fields such as c-useragent into EQL.
@@ -1602,7 +1971,7 @@ class SigmaTranspiler:
                         elif item.field not in _ELASTIC_PROXY_MAPPING:
                             raise UnmappedFields(
                                 [item.field],
-                                f"{col.rules[0].logsource.category.title()} ECS mapping does not support field {item.field!r}",
+                                f"{source_category.title()} ECS mapping does not support field {item.field!r}",
                             )
                 es_backend = _get_or_create_backend(
                     "elastic_proxy_webserver",
@@ -1622,12 +1991,10 @@ class SigmaTranspiler:
                 or (
                     not col.rules[0].logsource.product
                     and (
-                        col.rules[0].logsource.category in {"process_creation", "image_load"}
+                        source_category in {"process_creation", "image_load"}
                         or (
                             not col.rules[0].logsource.service
-                            and col.rules[0].logsource.category in {
-                                "file_event", "registry_event", "network_connection", "dns_query"
-                            }
+                            and source_category in {"file_event", "registry_event", "network_connection", "dns_query"}
                         )
                     )
                 )
@@ -1636,7 +2003,7 @@ class SigmaTranspiler:
                 # OS-neutral Hashes into winlog.event_data.Hashes. Use ECS fields
                 # explicitly and reject signals without a mapping.
                 # https://www.elastic.co/docs/reference/ecs/ecs-process
-                category = col.rules[0].logsource.category
+                category = source_category
                 supports_hashes = category in {"process_creation", "image_load"}
                 for rule in col.rules:
                     pending = list(rule.detection.detections.values())
@@ -1670,7 +2037,7 @@ class SigmaTranspiler:
                         )
                     ),
                 )
-            elif source and source.category == "container_runtime":
+            elif source_category == "container_runtime":
                 es_backend = _get_or_create_backend(
                     "elastic_container",
                     lambda: _ElasticTypedEqlBackend(
@@ -1679,11 +2046,10 @@ class SigmaTranspiler:
                         )
                     ),
                 )
-            elif datasets and source and source.category:
-                category = source.category
+            elif datasets and source and source_category:
                 es_backend = _get_or_create_backend(
-                    f"elastic_audit:{category}:{','.join(datasets)}",
-                    lambda: _ElasticTypedEqlBackend(processing_pipeline=audit_pipeline(category, datasets)),
+                    f"elastic_audit:{source_category}:{','.join(datasets)}",
+                    lambda: _ElasticTypedEqlBackend(processing_pipeline=audit_pipeline(source_category, datasets)),
                 )
             else:
                 is_windows = bool(source and source.product == "windows")
@@ -1694,21 +2060,36 @@ class SigmaTranspiler:
                 )
             # Check the Sigma tree before the backend maps the field names.
             # Keep already scoped queries byte-stable for pinned customer packs.
-            add_dns_guard = source and source.category == "dns_query" and not all(
-                requires_dns_name(condition.parsed) for rule in col.rules for condition in rule.detection.parsed_condition
+            has_null_dns_query = any(
+                item.field == "QueryName" and any(isinstance(v, SigmaNull) for v in item.value)
+                for rule in col.rules
+                for item in detection_items(rule)
+            )
+            add_dns_guard = (
+                source_category == "dns_query"
+                and not has_null_dns_query
+                and not all(
+                    requires_dns_name(condition.parsed) for rule in col.rules for condition in rule.detection.parsed_condition
+                )
             )
             queries = es_backend.convert(col)
             if source and (add_dns_guard or write_scope):
                 guard = (
-                    'event.type in ("creation", "change")' if source.category == "file_event" else "dns.question.name != null"
+                    'event.type in ("creation", "change")' if source_category == "file_event" else "dns.question.name != null"
                 )
-                if source.product == "windows" and not any("host.os.type" in q for q in queries):
-                    guard = f'{guard} and host.os.type:"windows"'
-                queries = [scope_eql(q, guard) for q in queries]
+                scoped = []
+                for q in queries:
+                    per_guard = (
+                        f'{guard} and host.os.type:"windows"'
+                        if source.product == "windows" and not _has_windows_os_predicate(q)
+                        else guard
+                    )
+                    scoped.append(scope_eql(q, per_guard))
+                queries = scoped
             elif winlog or (source and source.product == "windows"):
                 guard = (
                     'event.type=="start" and host.os.type:"windows"'
-                    if source and source.product == "windows" and source.category == "process_creation"
+                    if source and source.product == "windows" and source_category == "process_creation"
                     else 'host.os.type:"windows"'
                 )
                 queries = [scope_eql(q, guard) for q in queries]

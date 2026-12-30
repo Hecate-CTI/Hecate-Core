@@ -1,16 +1,18 @@
 """ECS field and source constraints used by the Elastic Sigma backend."""
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from typing import Any
 
+from sigma.conditions import ConditionAND, ConditionOR
 from sigma.modifiers import SigmaContainsModifier
 from sigma.pipelines.elasticsearch import ecs_windows
 from sigma.processing.conditions import (
     IncludeFieldCondition,
     LogsourceCondition,
-    MatchStringCondition,
     RuleContainsFieldCondition,
+    RuleProcessingCondition,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import AddConditionTransformation, ConvertTypeTransformation, FieldMappingTransformation
@@ -40,6 +42,62 @@ class _WindowsHashes(DetectionItemTransformation):
             algo, digest = match[1].split("=")
             fields.append(SigmaDetectionItem(field=f"{self.prefix}.{algo.lower()}", modifiers=[], value=[SigmaString(digest)]))
         return SigmaDetection(detection_items=fields, item_linking=detection_item.value_linking) if fields else None
+
+
+class _WindowsDnsAnswerIp(DetectionItemTransformation):
+    """Map QueryResults|contains IPv4 literals to exact dns.answers.data matches."""
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:
+        if detection_item.modifiers != [SigmaContainsModifier] or detection_item.negated:
+            return None
+        cleaned: list[SigmaType] = []
+        for value in detection_item.value:
+            raw = str(value)
+            if not (raw.startswith("*") and raw.endswith("*")):
+                return None
+            try:
+                addr = ipaddress.IPv4Address(raw[1:-1])
+            except ipaddress.AddressValueError:
+                return None
+            cleaned.append(SigmaString(str(addr)))
+        if not cleaned:
+            return None
+        return SigmaDetection(
+            detection_items=[
+                SigmaDetectionItem(
+                    field="dns.answers.data",
+                    modifiers=[],
+                    value=cleaned,
+                    value_linking=detection_item.value_linking,
+                )
+            ]
+        )
+
+
+def _requires_exact_channel(node: Any, expected: str) -> bool:
+    if isinstance(node, ConditionAND):
+        return any(_requires_exact_channel(child, expected) for child in node.args)
+    if isinstance(node, ConditionOR):
+        return bool(node.args) and all(_requires_exact_channel(child, expected) for child in node.args)
+    return (
+        getattr(node, "field", None) == "Channel"
+        and isinstance(getattr(node, "value", None), SigmaString)
+        and str(node.value) == expected
+    )
+
+
+class _RuleMissingChannelCondition(RuleProcessingCondition):
+    """Skip adding winlog.channel when every detection branch already requires it."""
+
+    def __init__(self, expected: str) -> None:
+        super().__init__()
+        self.expected = expected
+
+    def match(self, rule: Any) -> bool:
+        parsed = [cond.parsed for cond in rule.detection.parsed_condition]
+        if not parsed:
+            return True
+        return not all(_requires_exact_channel(node, self.expected) for node in parsed)
 
 
 class _EcsStringValues(ConvertTypeTransformation):
@@ -85,11 +143,7 @@ def windows_event_pipeline() -> ProcessingPipeline:
     """Keep both process roles and audited object fields in their original record."""
     from hecate_agent.core.sigma_semantics import WINDOWS_EVENT_FIELDS
 
-    mapping = {
-        key: f"winlog.event_data.{key}"
-        for fields in WINDOWS_EVENT_FIELDS.values()
-        for key in fields
-    }
+    mapping = {key: f"winlog.event_data.{key}" for fields in WINDOWS_EVENT_FIELDS.values() for key in fields}
     mapping.update(EventID="event.code", Channel="winlog.channel", Provider_Name="winlog.provider_name")
     return ProcessingPipeline(
         items=[
@@ -121,6 +175,16 @@ def windows_pipeline() -> ProcessingPipeline:
             ".caseless" in str(v) for v in item.transformation.mapping.values()
         ):
             item.transformation = FieldMappingTransformation(_strip_caseless_suffix(item.transformation.mapping))
+        elif (
+            isinstance(item.transformation, AddConditionTransformation)
+            and list(item.transformation.conditions) == ["winlog.channel"]
+            and isinstance(item.transformation.conditions["winlog.channel"], str)
+            and item.rule_condition_linking is all
+            and not item.rule_condition_negation
+            and not item.rule_condition_expression
+        ):
+            channel = item.transformation.conditions["winlog.channel"]
+            item.rule_conditions = [*item.rule_conditions, _RuleMissingChannelCondition(channel)]
     hash_items = [
         ProcessingItem(
             transformation=_WindowsHashes(prefix),
@@ -144,10 +208,8 @@ def windows_pipeline() -> ProcessingPipeline:
                 *hash_items,
                 ProcessingItem(
                     rule_conditions=[LogsourceCondition(product="windows", category="dns_query")],
-                    detection_item_conditions=[
-                        MatchStringCondition(cond="all", pattern=r"^\*(?:[0-9]{1,3}\.){3}[0-9]{1,3}\*\Z")
-                    ],
-                    transformation=FieldMappingTransformation({"QueryResults": "dns.answers.data"}),
+                    field_name_conditions=[IncludeFieldCondition(fields=["QueryResults"])],
+                    transformation=_WindowsDnsAnswerIp(),
                 ),
                 ProcessingItem(
                     rule_conditions=[RuleContainsFieldCondition(field) for field in normalized_fields],
@@ -186,22 +248,25 @@ def registry_details(collection: Any) -> None:
 
 def audit_datasets(category: str | None, product: str | None, service: str | None) -> tuple[str, ...]:
     """Resolve known integration streams, preserving native mappings for other sources."""
-    if category not in ("cloud_audit", "identity_audit"):
+    cat = (category or "").lower()
+    prod = (product or "").lower()
+    svc = (service or "").lower()
+    if cat not in ("cloud_audit", "identity_audit"):
         return ()
     datasets = {
         "aws": ["aws.cloudtrail"],
-        "azure": ["azure.auditlogs"] if category == "identity_audit" else ["azure.auditlogs", "azure.activitylogs"],
+        "azure": ["azure.auditlogs"] if cat == "identity_audit" else ["azure.auditlogs", "azure.activitylogs"],
         "m365": ["o365.audit"],
     }
-    if category == "identity_audit":
+    if cat == "identity_audit":
         del datasets["aws"]
-    if product:
+    if prod:
         aliases = {"office365": "m365", "o365": "m365", "azuread": "azure", "entra": "azure"}
-        supported = datasets.get(aliases.get(product, product), [])
+        supported = datasets.get(aliases.get(prod, prod), [])
     else:
         supported = [name for group in datasets.values() for name in group]
-    if service:
-        supported = [name for name in supported if service in (name, name.split(".")[-1])]
+    if svc:
+        supported = [name for name in supported if svc in (name, name.split(".")[-1])]
     return tuple(supported)
 
 

@@ -176,7 +176,6 @@ def test_d12_a_hypothesis_about_nothing_huntable_is_not_a_go():
     assert score_hypothesis_rubric(output)["verdict"] != "GO"
 
 
-@defect("D13", "correlation rules break Elastic scoping and crash every other target")
 def test_d13_a_correlation_rule_converts_or_is_refused_clearly():
     base = {"name": "shell", **yaml.safe_load(sigma("process_creation", {"Image|endswith": "\\cmd.exe"}, "windows"))}
     burst = {

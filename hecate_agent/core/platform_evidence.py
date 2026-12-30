@@ -15,9 +15,10 @@ and drops what only the model named.
 
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from hecate_agent.core.technique_evidence import actor_material_report, passage_status, sentences
+from hecate_agent.core.provenance import refang
+from hecate_agent.core.technique_evidence import actor_material_report, extract_primary_actor, passage_status, sentences
 
 #: Markers unique to one platform. Ambiguous ones stay out: bash, cron, /tmp/
 #: and Python run on Linux and macOS alike, and architecture tags such as
@@ -29,7 +30,7 @@ _MARKERS: Dict[str, Tuple[str, ...]] = {
         r"%(temp|appdata|programdata|userprofile)%", r"\b[a-z]:\\\\?(windows|users|programdata)\b", r"\bwinword\b",
         r"\bwindows (defender|registry|service|event log)\b", r"\bwin(32|64) api\b", r"\bPE32\b", r"\.lnk\b", r"\.msi\b",
         r"\bwscript\b", r"\bcscript\b", r"\bschtasks\b", r"\bregistry run keys?\b",
-        r"\bdocx?\b",
+        r"\.doc\b|\bdocx\b",
     ),
     "Linux": (
         r"\bELF\b", r"/proc/", r"/dev/shm\b", r"\bsystemd\b", r"\bcrontab\b", r"/etc/(passwd|shadow|ld\.so)",
@@ -46,7 +47,7 @@ _MARKERS: Dict[str, Tuple[str, ...]] = {
     ),
     "IaaS": (
         r"\baws\b", r"\bcloudtrail\b", r"\biam role\b", r"\bec2\b", r"\bs3\b",
-        r"\bassumerole\b", r"\bazure\b", r"\bgcp\b", r"\bgoogle cloud\b", r"\biaas\b",
+        r"\bassumerole\b", r"\bazure\b(?!\s+(?:ad|active directory)\b)", r"\bgcp\b", r"\bgoogle cloud\b", r"\biaas\b",
         r"\bvpc\b", r"\bsecurity group\b",
     ),
     "Identity Provider": (
@@ -78,7 +79,7 @@ _MARKERS: Dict[str, Tuple[str, ...]] = {
         r"\bplay store\b", r"\bgoogle play\b", r"\badb\b", r"\byahfa\b", r"\bdobby\b",
     ),
     "iOS": (
-        r"\.ipa\b", r"\bios\b", r"\biphone\b", r"\bipad\b", r"\bjailbreak\b", r"\bcydia\b",
+        r"\.ipa\b", r"(?<!cisco\s)(?<!catalyst\s)(?<!nexus\s)(?<!nx-)\bios\b(?!\s*[- ]?(?:xe|xr|software)\b)", r"\biphone\b", r"\bipad\b", r"\bjailbreak\b", r"\bcydia\b",
         r"\bapp store\b", r"\btestflight\b",
     ),
 }  # fmt: skip
@@ -89,7 +90,6 @@ _NAMES: Dict[str, str] = {
     "macos": "macOS",
     "mac os": "macOS",
     "android": "Android",
-    "ios": "iOS",
     "iphone": "iOS",
     "ipad": "iOS",
     "container": "Containers",
@@ -99,7 +99,6 @@ _NAMES: Dict[str, str] = {
     "docker": "Containers",
     "iaas": "IaaS",
     "aws": "IaaS",
-    "cloud": "IaaS",
     "identity provider": "Identity Provider",
     "entra id": "Identity Provider",
     "azure ad": "Identity Provider",
@@ -136,17 +135,25 @@ class PlatformEvidence:
         return {**asdict(self), "supported": self.supported}
 
 
-def platform_evidence(texts: List[str]) -> PlatformEvidence:
+def platform_evidence(texts: List[str], primary_actor: Optional[str] = None) -> PlatformEvidence:
     """Platform markers in the sentences of ``texts`` that report observed activity."""
     found: Dict[str, Dict[str, str]] = {}
     patterns = [(p, m) for p, markers in _MARKERS.items() for m in markers]
     patterns += [(platform, rf"\b{re.escape(name)}\b") for name, platform in _NAMES.items()]
-    texts = [re.sub(r"\[[^\]]*\]\([^)]*\)|https?://\S+", " ", text) for text in texts]
-    actor_material = any(actor_material_report(text) for text in texts)
-    for sentence in (s for text in texts for s in sentences(text)):
+    if not primary_actor:
+        for text in texts:
+            primary_actor = extract_primary_actor(text)
+            if primary_actor:
+                break
+    cleaned = [re.sub(r"\[[^\]]*\]\([^)]*\)|h(?:tt|xx)ps?://\S+", " ", refang(text), flags=re.IGNORECASE) for text in texts]
+    actor_material = any(actor_material_report(text) for text in cleaned)
+    for sentence in (s for text in cleaned for s in sentences(text)):
         for platform, pattern in patterns:
             for match in re.finditer(pattern, sentence, re.IGNORECASE):
-                if passage_status(sentence, match.start(), match.end(), actor_material)[0] != "observed":
+                if (
+                    passage_status(sentence, match.start(), match.end(), actor_material, primary_actor=primary_actor)[0]
+                    != "observed"
+                ):
                     continue
                 marker = key = match.group(0).lower()
                 slot = found.setdefault(platform, {})
@@ -155,8 +162,32 @@ def platform_evidence(texts: List[str]) -> PlatformEvidence:
     return PlatformEvidence(markers={platform: _distinct(slot) for platform, slot in found.items()})
 
 
+def _contains_marker(needle: str, haystack: str) -> Optional[Tuple[int, int]]:
+    match = re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", haystack)
+    return (match.start(), match.end()) if match else None
+
+
+def _has_disjoint_parts(compound: str, others: List[str]) -> bool:
+    spans: List[Tuple[str, int, int]] = []
+    for other in others:
+        span = _contains_marker(other, compound)
+        if span is not None:
+            spans.append((other, span[0], span[1]))
+    for i, (_, s1, e1) in enumerate(spans):
+        for _, s2, e2 in spans[i + 1 :]:
+            if e1 <= s2 or e2 <= s1:
+                return True
+    return False
+
+
 def _distinct(slot: Dict[str, str]) -> List[Dict[str, str]]:
-    """One entry per artifact: "kernel32" is dropped when "kernel32.dll" is also found."""
+    """One entry per artifact: "kernel32" is dropped when "kernel32.dll" is also found.
+
+    Uses word boundaries so "run.exe" survives alongside "autorun.exe", and drops
+    a compound span (e.g. "cisco ios xe") when disjoint component markers ("cisco",
+    "ios xe") are both present.
+    """
     keys = list(slot)
-    kept = [k for k in keys if not any(k != other and k in other for other in keys)]
+    atomic = [k for k in keys if not _has_disjoint_parts(k, [o for o in keys if o != k])]
+    kept = [k for k in atomic if not any(k != other and _contains_marker(k, other) is not None for other in atomic)]
     return [{"marker": k, "passage": slot[k].split("\t", 1)[1]} for k in kept]

@@ -29,6 +29,118 @@ _LITERAL = {
     "child_name": r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.exe",
     "domain": r"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}",
 }
+_NON_DOMAIN_EXTENSIONS = frozenset(
+    {
+        "exe",
+        "dll",
+        "sys",
+        "drv",
+        "msi",
+        "msp",
+        "bat",
+        "cmd",
+        "ps1",
+        "psm1",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "hta",
+        "scr",
+        "pif",
+        "cpl",
+        "ocx",
+        "lnk",
+        "jar",
+        "pyc",
+        "bash",
+        "elf",
+        "dylib",
+        "apk",
+        "dex",
+        "aab",
+        "ipa",
+        "dmg",
+        "pkg",
+        "deb",
+        "rpm",
+        "rar",
+        "7z",
+        "tar",
+        "gz",
+        "tgz",
+        "bz2",
+        "xz",
+        "iso",
+        "img",
+        "vhd",
+        "vhdx",
+        "vmdk",
+        "vmx",
+        "doc",
+        "docx",
+        "docm",
+        "xls",
+        "xlsx",
+        "xlsm",
+        "ppt",
+        "pptx",
+        "pdf",
+        "rtf",
+        "txt",
+        "csv",
+        "log",
+        "json",
+        "xml",
+        "yaml",
+        "yml",
+        "ini",
+        "cfg",
+        "conf",
+        "reg",
+        "db",
+        "sqlite",
+        "bak",
+        "tmp",
+        "dat",
+        "bin",
+        "hex",
+        "enc",
+        "dmp",
+        "pdb",
+        "pem",
+        "crt",
+        "cer",
+        "pfx",
+        "p12",
+        "key",
+        "pub",
+        "pcap",
+        "pcapng",
+        "evtx",
+        "eml",
+        "msg",
+    }
+)
+_NON_OS_WINDOWS_RE = re.compile(
+    r"\b(?:maintenance|time|service|change|outage|deployment|patching|patch|backup|update|sliding|browser"
+    r"|pop[- ]?up|dialog|modal|chat|glass|retention|lookback|execution|scheduling|scheduled|quiet|business"
+    r"|rollout|downtime|recovery|grace|observation|capture|collection|monitoring|tuning|context|receive"
+    r"|send|congestion|tcp)\s+windows\b",
+    re.I,
+)
+_SUPPORTED_OS_RE = re.compile(r"\b(?:windows|linux|macos|mac os|osx)\b", re.I)
+_UNSUPPORTED_OS_RE = re.compile(
+    r"\b(?:android|ios|iphone|ipad|esxi|vmware|freebsd|openbsd|netbsd|solaris|aix|hp-ux|chromeos|chromebook|harmonyos)\b",
+    re.I,
+)
+_CLAUSE_STOP_RE = re.compile(
+    r"^(?:enabling|allowing|providing|causing|resulting|leading|ensuring|reducing|improving|supporting"
+    r"|helping|preventing|avoiding|making|leaving|indicating|showing|revealing|demonstrating|confirming"
+    r"|suggesting|using|following|including|meaning|requiring|which|who|whom|whose|where|when|while"
+    r"|whereas|although|though|because|since|if|after|before|until|unless|so|as)\b",
+    re.I,
+)
 
 
 class Stream(BaseModel):
@@ -61,7 +173,7 @@ class Stream(BaseModel):
                 raise ValueError("Missing value vocabulary")
             aliases = set()
             for value, names in vocab.items():
-                if not _VALUE.fullmatch(value) or not names:
+                if not _VALUE.fullmatch(value) or value.strip() != value or not names:
                     raise ValueError("Missing or invalid telemetry value")
                 for name in names:
                     if not _VALUE.fullmatch(name) or name.strip() != name or name.lower() in aliases:
@@ -117,6 +229,8 @@ def _literal(role: str, event: dict[str, Any]) -> str | None:
     raw = re.sub(r"^(?:the |a |an )?", "", raw.strip(), flags=re.I)
     if not re.fullmatch(_LITERAL[role], raw, re.I | re.ASCII) or len(raw) > 240:
         return None
+    if role == "domain" and raw.rsplit(".", 1)[-1].lower() in _NON_DOMAIN_EXTENSIONS:
+        return None
     if any(part in {".", ".."} for part in re.split(r"[/\\]", raw)):
         return None
     return raw
@@ -139,7 +253,41 @@ def _select(obs: Observation, inventory: Inventory) -> tuple[Selection | None, l
         return None, [{"reason": "non_specific_action"}]
     start = e["action_start"] - e["start"] + len(e["action"])
     end = e["object_start"] - e["start"]
-    if e["evidence"][start:end].strip() or re.search(r"\b(?:or|either|unless|except)\b", e["evidence"], re.I):
+    obj_end = end + len(e["object"])
+    clause_left = (
+        max(
+            e["evidence"].rfind(",", 0, e["action_start"] - e["start"]),
+            e["evidence"].rfind(";", 0, e["action_start"] - e["start"]),
+        )
+        + 1
+    )
+    next_comma = e["evidence"].find(",", obj_end)
+    next_semi = e["evidence"].find(";", obj_end)
+    clause_bounds = [pos for pos in (next_comma, next_semi) if pos != -1]
+    clause_right = min(clause_bounds) if clause_bounds else len(e["evidence"])
+    clause = e["evidence"][clause_left:clause_right]
+    trailing_disjunct = False
+    tail_pos = obj_end
+    while tail_pos < len(e["evidence"]):
+        seg_match = re.match(r"^\s*[,;]\s*([^,;.!?]+)", e["evidence"][tail_pos:])
+        if not seg_match:
+            break
+        seg = seg_match.group(1)
+        if re.match(r"^or\b", seg, re.I):
+            trailing_disjunct = True
+            break
+        if _CLAUSE_STOP_RE.match(seg):
+            break
+        if re.search(r"\bor\b", seg, re.I):
+            trailing_disjunct = True
+            break
+        tail_pos += seg_match.end()
+    if (
+        e["evidence"][start:end].strip()
+        or re.search(r"\b(?:either|unless|except)\b", e["evidence"], re.I)
+        or re.search(r"\bor\b", clause, re.I)
+        or trailing_disjunct
+    ):
         return None, [{"reason": "ambiguous_action_target"}]
     candidates = []
     failures: list[dict[str, Any]] = []
@@ -167,8 +315,8 @@ def _select(obs: Observation, inventory: Inventory) -> tuple[Selection | None, l
         for role, field in s.literals.items():
             literal = _literal(role, e)
             if literal and role == "parent_name":
-                prefix = e["evidence"][: e["action_start"] - e["start"]]
-                if not prefix.rstrip().endswith(literal):
+                prefix = e["evidence"][: e["action_start"] - e["start"]].rstrip()
+                if not re.search(r"(?:^|[\s/\\])" + re.escape(literal) + r"$", prefix):
                     literal = None
             if literal and role != "parent_name":
                 tail = e["evidence"][end + len(e["object"]) :]
@@ -188,8 +336,13 @@ def _select(obs: Observation, inventory: Inventory) -> tuple[Selection | None, l
             )
             continue
         if s.scope == "host.id":
-            platforms = {v.lower() for v in re.findall(r"\b(?:windows|linux|macos)\b", e["evidence"], re.I)}
-            if len(platforms) > 1 or (e["platform"] and e["platform"].lower() not in platforms):
+            cleaned_evidence = _NON_OS_WINDOWS_RE.sub(" ", e["evidence"])
+            platforms = {
+                "macos" if v.lower() in {"osx", "mac os"} else v.lower() for v in _SUPPORTED_OS_RE.findall(cleaned_evidence)
+            }
+            has_unsupported = bool(_UNSUPPORTED_OS_RE.search(e["evidence"]))
+            ev_platform = "macos" if (e["platform"] or "").lower() in {"osx", "mac os"} else (e["platform"] or "").lower()
+            if has_unsupported or len(platforms) > 1 or (ev_platform and ev_platform not in platforms):
                 failures.append({"dataset": s.dataset, "reason": "unsupported_platform"})
                 continue
             if platforms:

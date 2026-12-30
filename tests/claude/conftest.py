@@ -109,6 +109,7 @@ def api(monkeypatch, tmp_path):
 
     monkeypatch.setattr(anthropic, "Anthropic", client)
     monkeypatch.setattr("urllib.request.urlopen", fake.ollama)
+    monkeypatch.setattr("hecate_agent.core.llm_provider._urlopen_ollama", fake.ollama)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")
     monkeypatch.setenv("HECATE_WORKSPACE", str(tmp_path))
     monkeypatch.setenv("HECATE_LOCAL_LLM_MODEL", "test-local")

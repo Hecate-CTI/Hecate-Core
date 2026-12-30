@@ -209,9 +209,7 @@ def test_cache_entry_count_is_bounded(tmp_path, provider, monkeypatch):
         assert conn.execute("SELECT count(*) FROM responses").fetchone()[0] == 2
 
 
-def test_one_provider_instance_is_reused_across_chunks_and_classification(
-    tmp_path, provider, monkeypatch
-):
+def test_one_provider_instance_is_reused_across_chunks_and_classification(tmp_path, provider, monkeypatch):
     from hecate_agent.core import llm_router
 
     budget = session(tmp_path)
@@ -233,9 +231,7 @@ def test_extraction_session_routes_phases_through_router(tmp_path, monkeypatch):
             self.region = None
             self.num_ctx = None
             self.think = None
-            self.complete = Mock(
-                return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0)
-            )
+            self.complete = Mock(return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0))
 
     simple = Backend("ollama", "local")
     complex_ = Backend("cloud", "cloud")
@@ -260,9 +256,7 @@ def test_extraction_escalates_invalid_simple_reply(tmp_path, monkeypatch):
             self.region = None
             self.num_ctx = None
             self.think = None
-            self.complete = Mock(
-                return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0)
-            )
+            self.complete = Mock(return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0))
 
     simple = Backend("ollama", "local", "not valid json")
     complex_ = Backend("cloud", "cloud", REPLY)
@@ -275,3 +269,61 @@ def test_extraction_escalates_invalid_simple_reply(tmp_path, monkeypatch):
     assert complex_.complete.call_count == 1
     assert [a.value for a in evidence.artifacts] == ["cmd.exe"]
     assert any(row.get("escalated") for row in evidence.extraction_metrics["attempts"])
+    assert len(evidence.extraction_metrics["attempts"]) == 2
+    assert evidence.extraction_metrics["attempts"][0]["status"] == "invalid_response"
+    assert evidence.extraction_metrics["attempts"][1]["status"] == "ok"
+
+
+def test_cache_key_includes_complex_escalation_backend(tmp_path, monkeypatch):
+    from hecate_agent.core.llm_router import LLMRouter
+
+    class Backend:
+        def __init__(self, name: str, model: str, text: str) -> None:
+            self.provider_name = name
+            self.model = model
+            self.model_id = None
+            self.base_url = None
+            self.region = None
+            self.num_ctx = None
+            self.think = None
+            self.complete = Mock(return_value=llm_provider.LLMResponse(text, 10, 5, model, 1, 0.0))
+
+    simple = Backend("ollama", "local", "not valid json")
+    complex_v1 = Backend("cloud", "cloud-v1", REPLY)
+    complex_v2 = Backend("cloud", "cloud-v2", REPLY)
+    router_v1 = LLMRouter({"simple": simple, "complex": complex_v1})
+    router_v2 = LLMRouter({"simple": simple, "complex": complex_v2})
+
+    monkeypatch.setattr("hecate_agent.core.llm_router.create_router", lambda: router_v1)
+    first = extract(tmp_path)
+    assert first.extraction_metrics["cache_hits"] == 0
+    assert complex_v1.complete.call_count == 1
+
+    monkeypatch.setattr("hecate_agent.core.llm_router.create_router", lambda: router_v2)
+    second = extract(tmp_path)
+    assert second.extraction_metrics["cache_hits"] == 0
+    assert complex_v2.complete.call_count == 1
+
+
+def test_none_response_text_does_not_crash_cache_write(tmp_path, provider):
+    provider.complete.side_effect = None
+    provider.complete.return_value = llm_provider.LLMResponse(None, 10, 5, "model-v1", 1, 0.0)  # type: ignore[arg-type]
+    s = session(tmp_path)
+    s.bind_source(URL, PAGE)
+    out = s.complete([{"role": "user", "content": "hi"}], {}, phase="extraction", validate=lambda r: True)
+    assert out == ""
+    assert s.attempts[-1]["status"] == "invalid_response"
+
+
+def test_negative_token_counts_do_not_expand_budget(tmp_path, provider):
+    provider.complete.side_effect = None
+    provider.complete.return_value = llm_provider.LLMResponse(REPLY, -100, -5000, "model-v1", -5, -1.0)
+    s = session(tmp_path, max_tokens=5000)
+    s.bind_source(URL, PAGE)
+    usage: dict = {}
+    s.complete([{"role": "user", "content": "hi"}], usage, phase="extraction", validate=lambda r: True)
+    assert s.tokens_used >= len("hi".encode()) + 256 + 3000
+    assert usage["input_tokens"] == 0
+    assert usage["output_tokens"] == 0
+    assert usage["llm_duration_ms"] == 0
+    assert usage["cost_usd"] == 0.0

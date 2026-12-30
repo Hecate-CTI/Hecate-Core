@@ -95,6 +95,8 @@ def test_unsupported_fields_keep_the_source_and_reason(key):
         ("Alex moved either a volume or a ledger.", "moved", "a volume", "ambiguous_action_target"),
         ("Alex moved a volume and a ledger.", "moved", "a volume and a ledger", "ambiguous_target"),
         ("Alex moved a volume and froze a ledger.", "moved", "a ledger", "ambiguous_action_target"),
+        ("Alex moved a volume or a ledger.", "moved", "a volume", "ambiguous_action_target"),
+        ("Alex moved a volume, or froze a ledger.", "moved", "a volume", "ambiguous_action_target"),
         ("Alex moved a drawer.", "moved", "a drawer", "insufficient_target"),
         ("Alex indexed a volume.", "indexed", "a volume", "unsupported_operation"),
     ],
@@ -102,6 +104,15 @@ def test_unsupported_fields_keep_the_source_and_reason(key):
 def test_refuse_weak_or_mixed_claims(text, verb, target, reason):
     result = compose([event(text, verb, target)], inventory())
     assert not result["candidates"] and result["gaps"][0]["details"][0]["reason"] == reason
+
+
+def test_unrelated_clause_disjunction_does_not_block_clear_event():
+    text = "By probing or scanning hosts, Alex froze a ledger, enabling faster triage or review."
+    result = compose([event(text, "froze", "a ledger")], inventory())
+    assert len(result["candidates"]) == 1
+    assert result["candidates"][0]["terms"] == [
+        {"event.dataset": "archive.records", "archive.op": "freeze", "asset.class": "ledger"}
+    ]
 
 
 def test_ambiguous_dataset_cannot_be_chosen_by_order():
@@ -167,3 +178,66 @@ def test_compilation_rejects_backend_semantic_drift(monkeypatch, change):
     monkeypatch.setattr(SigmaTranspiler, "transpile", altered)
     with pytest.raises(ValueError):
         compose(pair(), inventory())
+
+
+def test_parent_name_requires_left_boundary():
+    mapping = inventory(
+        scope="host.id", dimensions={}, literals={"parent_name": "process.parent.name", "child_name": "process.name"}
+    )
+    mapping.streams[0].fields.update({"host.id": "keyword", "process.parent.name": "keyword", "process.name": "keyword"})
+    mapping.streams[0].operations = {"spawn": ["spawned"]}
+    bad = event("evil-winword.exe spawned cmd.exe.", "spawned", "cmd.exe", subject="winword.exe")
+    assert not compose([bad], mapping)["candidates"]
+    good = event(r"C:\Program Files\winword.exe spawned cmd.exe.", "spawned", "cmd.exe", subject="winword.exe")
+    assert compose([good], mapping)["candidates"][0]["terms"] == [
+        {
+            "event.dataset": "archive.records",
+            "archive.op": "spawn",
+            "process.parent.name": "winword.exe",
+            "process.name": "cmd.exe",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex moved a volume, a ledger, or a folder.",
+        "Alex moved a volume, a ledger or a folder.",
+    ],
+)
+def test_multi_item_disjunction_lists_are_rejected(text):
+    result = compose([event(text, "moved", "a volume")], inventory())
+    assert not result["candidates"]
+    assert result["gaps"][0]["details"][0]["reason"] == "ambiguous_action_target"
+
+
+def test_unsupported_os_and_osx_normalization():
+    mapping = inventory(scope="host.id", dimensions={}, literals={"file_path": "file.path"})
+    mapping.streams[0].fields.update({"host.id": "keyword", "file.path": "keyword", "host.os.type": "keyword"})
+    for os_name in ("Android", "ESXi"):
+        obs = event(f"On {os_name} Alex moved /tmp/x.", "moved", "/tmp/x")
+        res = compose([obs], mapping)
+        assert not res["candidates"]
+        assert res["gaps"][0]["details"][0]["reason"] == "unsupported_platform"
+    osx = event("On OSX Alex moved /tmp/x.", "moved", "/tmp/x")
+    res_osx = compose([osx], mapping)
+    assert res_osx["candidates"][0]["terms"][0]["host.os.type"] == "macos"
+
+
+def test_domain_rejects_executable_and_maintenance_windows_not_os():
+    dom_map = inventory(scope="organization.id", dimensions={}, literals={"domain": "url.domain"})
+    dom_map.streams[0].fields["url.domain"] = "keyword"
+    assert not compose([event("Alex moved payload.exe.", "moved", "payload.exe")], dom_map)["candidates"]
+    assert compose([event("Alex moved evil.example.", "moved", "evil.example")], dom_map)["candidates"]
+
+    os_map = inventory(scope="host.id", dimensions={}, literals={"file_path": "file.path"})
+    os_map.streams[0].fields.update({"host.id": "keyword", "file.path": "keyword", "host.os.type": "keyword"})
+    res = compose([event("During maintenance windows Alex moved /tmp/x.", "moved", "/tmp/x")], os_map)
+    assert len(res["candidates"]) == 1
+    assert "host.os.type" not in res["candidates"][0]["terms"][0]
+
+
+def test_reject_trailing_whitespace_in_canonical_keys():
+    with pytest.raises(ValidationError):
+        inventory(operations={"freeze ": ["froze"]})

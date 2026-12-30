@@ -103,7 +103,7 @@ def _specs() -> dict[str, Any]:
     return dict(json.loads(files("hecate_agent.data").joinpath("generation/enterprise.json").read_text(encoding="utf-8")))
 
 
-_EXE = r"([A-Za-z0-9_][A-Za-z0-9_-]{0,62}\.exe)"
+_EXE = r"([A-Za-z0-9_](?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){0,62}\.exe)"
 _PROCESS = re.compile(
     rf"(?:On Windows, |Windows: |On a Windows workstation, |The Windows process ){_EXE} (spawned|launched|started) {_EXE}[.]?",
     re.I | re.ASCII,
@@ -119,6 +119,7 @@ def process_pair(text: str) -> tuple[str, str, str] | None:
 
 def specific_event(text: str) -> tuple[str, tuple[str, ...]] | None:
     """Constrained names only. Do not accept paths, commands or query fragments."""
+    text = text.strip()
     if pair := process_pair(text):
         return "WIN-01", (pair[0], pair[2])
     for code, pattern in (
@@ -177,17 +178,20 @@ def _route(text: str) -> tuple[str, tuple[str, ...]] | None:
 
 
 def ecs_field(name: str) -> str:
+    cleaned = name.strip() if isinstance(name, str) else ""
+    if not cleaned:
+        raise ValueError("ECS field name must not be empty")
+    if "." in cleaned or cleaned.startswith("@"):
+        return cleaned
+    from hecate_agent.core.sigma_transpiler import _ELASTIC_LINUX_MAPPING
+
     known = {
+        **_ELASTIC_LINUX_MAPPING,
         "EventID": "event.code",
         "Channel": "winlog.channel",
         "Provider_Name": "winlog.provider_name",
-        "ParentImage": "process.parent.executable",
-        "Image": "process.executable",
-        "CommandLine": "process.command_line",
     }
-    if name.startswith(("m365.", "event.")):
-        return name
-    return known.get(name, "winlog.event_data." + name)
+    return known.get(cleaned, "winlog.event_data." + cleaned)
 
 
 def enterprise_rule(text: str) -> EnterpriseRule | None:
@@ -201,7 +205,9 @@ def enterprise_rule(text: str) -> EnterpriseRule | None:
     sigma = None
     if doc:
         doc.update(
-            id=str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(doc, sort_keys=True))), status="experimental", author="Hecate"
+            id=str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(doc, sort_keys=True).lower())),
+            status="experimental",
+            author="Hecate",
         )
         sigma = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
         SigmaCollection.from_yaml(sigma)

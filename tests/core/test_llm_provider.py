@@ -153,11 +153,20 @@ class TestBedrockProvider:
 
 
 @pytest.mark.unit
+def _mock_opener(mock_resp=None, side_effect=None):
+    opener = MagicMock()
+    if side_effect is not None:
+        opener.open.side_effect = side_effect
+    else:
+        opener.open.return_value = mock_resp
+    return opener
+
+
 class TestOllamaProvider:
     """Test OllamaProvider with mocked urllib."""
 
     def test_ollama_provider_complete(self):
-        """Mocked urlopen returns a properly parsed LLMResponse."""
+        """Mocked opener returns a properly parsed LLMResponse."""
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps(
             {
@@ -167,12 +176,13 @@ class TestOllamaProvider:
             }
         ).encode("utf-8")
         mock_resp.status = 200
-        # complete() uses `with urlopen(...) as resp:` -- a real HTTPResponse's
+        # complete() uses `with opener.open(...) as resp:` -- a real HTTPResponse's
         # __enter__ returns itself, so the mock must too (MagicMock's default
         # __enter__ return value is a *different* auto-generated mock).
         mock_resp.__enter__.return_value = mock_resp
+        opener = _mock_opener(mock_resp)
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        with patch("urllib.request.build_opener", return_value=opener):
             provider = OllamaProvider(model="llama3")
             result = provider.complete(messages=[{"role": "user", "content": "Hi"}])
 
@@ -194,8 +204,9 @@ class TestOllamaProvider:
         ).encode("utf-8")
         mock_resp.status = 200
         mock_resp.__enter__.return_value = mock_resp  # see comment in test_ollama_provider_complete
+        opener = _mock_opener(mock_resp)
 
-        with patch("urllib.request.urlopen", return_value=mock_resp) as mock_urlopen:
+        with patch("urllib.request.build_opener", return_value=opener):
             provider = OllamaProvider(model="llama3")
             provider.complete(
                 messages=[{"role": "user", "content": "test"}],
@@ -203,7 +214,7 @@ class TestOllamaProvider:
                 temperature=0.3,
             )
 
-        sent_request = mock_urlopen.call_args[0][0]
+        sent_request = opener.open.call_args[0][0]
         sent_body = json.loads(sent_request.data.decode("utf-8"))
         assert sent_body["model"] == "llama3"
         assert sent_body["messages"] == [{"role": "user", "content": "test"}]
@@ -216,9 +227,10 @@ class TestOllamaProvider:
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps({"message": {"content": "ok"}}).encode("utf-8")
         mock_resp.__enter__.return_value = mock_resp
-        with patch("urllib.request.urlopen", return_value=mock_resp) as mock_urlopen:
+        opener = _mock_opener(mock_resp)
+        with patch("urllib.request.build_opener", return_value=opener):
             provider.complete(messages=[{"role": "user", "content": "test"}])
-        return json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))["options"]
+        return json.loads(opener.open.call_args[0][0].data.decode("utf-8"))["options"]
 
     def test_ollama_provider_sends_num_ctx_when_set(self):
         """Ollama's 4096 default silently truncated long research and extraction prompts."""
@@ -240,9 +252,10 @@ class TestOllamaProvider:
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps({"message": {"content": "ok"}}).encode("utf-8")
         mock_resp.__enter__.return_value = mock_resp
-        with patch("urllib.request.urlopen", return_value=mock_resp) as mock_urlopen:
+        opener = _mock_opener(mock_resp)
+        with patch("urllib.request.build_opener", return_value=opener):
             provider.complete(messages=[{"role": "user", "content": "test"}])
-        return json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        return json.loads(opener.open.call_args[0][0].data.decode("utf-8"))
 
     def test_ollama_schema_is_opt_in(self):
         schema = {"type": "object"}
@@ -270,13 +283,86 @@ class TestOllamaProvider:
         """ConnectionError is raised when Ollama is unreachable."""
         from urllib.error import URLError
 
-        with patch(
-            "urllib.request.urlopen",
-            side_effect=URLError("Connection refused"),
-        ):
+        opener = _mock_opener(side_effect=URLError("Connection refused"))
+        with patch("urllib.request.build_opener", return_value=opener):
             provider = OllamaProvider()
             with pytest.raises(ConnectionError, match="Cannot reach Ollama"):
                 provider.complete(messages=[{"role": "user", "content": "Hi"}])
+
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "http://127.0.0.1:11434",
+            "http://localhost:11434",
+            "http://LOCALHOST:11434",
+            "http://[::1]:11434",
+        ],
+    )
+    def test_ollama_bypasses_proxy_for_loopback_hosts(self, base_url, monkeypatch):
+        """R13: loopback Ollama calls must bypass http_proxy/all_proxy via ProxyHandler({})."""
+        import urllib.request
+
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:9999")
+        monkeypatch.setenv("all_proxy", "socks5://127.0.0.1:9998")
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps({"message": {"content": "ok"}}).encode("utf-8")
+        mock_resp.status = 200
+        mock_resp.__enter__.return_value = mock_resp
+        opener = _mock_opener(mock_resp)
+
+        with (
+            patch("urllib.request.build_opener", return_value=opener) as mock_build_opener,
+            patch("urllib.request.urlopen") as mock_urlopen,
+        ):
+            provider = OllamaProvider(model="llama3", base_url=base_url)
+            result = provider.complete(messages=[{"role": "user", "content": "Hi"}])
+
+        assert result.text == "ok"
+        mock_urlopen.assert_not_called()
+        mock_build_opener.assert_called_once()
+        handler = mock_build_opener.call_args[0][0]
+        assert isinstance(handler, urllib.request.ProxyHandler)
+        assert handler.proxies == {}
+
+    def test_ollama_uses_default_urlopen_for_non_loopback_host(self):
+        """Non-loopback Ollama endpoints keep default proxy handling."""
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps({"message": {"content": "ok"}}).encode("utf-8")
+        mock_resp.status = 200
+        mock_resp.__enter__.return_value = mock_resp
+
+        with (
+            patch("urllib.request.build_opener") as mock_build_opener,
+            patch("urllib.request.urlopen", return_value=mock_resp) as mock_urlopen,
+        ):
+            provider = OllamaProvider(model="llama3", base_url="http://ollama.internal:11434")
+            result = provider.complete(messages=[{"role": "user", "content": "Hi"}])
+
+        assert result.text == "ok"
+        mock_build_opener.assert_not_called()
+        mock_urlopen.assert_called_once()
+
+    def test_ollama_probe_helpers_bypass_proxy_for_loopback(self):
+        """_ollama_is_running and _get_default_ollama_model also bypass proxies on loopback."""
+        from hecate_agent.core.llm_provider import _get_default_ollama_model, _ollama_is_running
+
+        version_resp = MagicMock(status=200)
+        version_resp.__enter__.return_value = version_resp
+        tags_resp = MagicMock()
+        tags_resp.read.return_value = json.dumps({"models": [{"name": "qwen2.5:14b"}]}).encode("utf-8")
+        tags_resp.__enter__.return_value = tags_resp
+        opener = MagicMock()
+        opener.open.side_effect = [version_resp, tags_resp]
+
+        with (
+            patch("urllib.request.build_opener", return_value=opener) as mock_build_opener,
+            patch("urllib.request.urlopen") as mock_urlopen,
+        ):
+            assert _ollama_is_running("http://127.0.0.1:11434") is True
+            assert _get_default_ollama_model("http://[::1]:11434") == "qwen2.5:14b"
+
+        mock_urlopen.assert_not_called()
+        assert mock_build_opener.call_count == 2
 
 
 # ---------------------------------------------------------------------------

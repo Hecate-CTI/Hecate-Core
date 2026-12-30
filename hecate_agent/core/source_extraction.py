@@ -14,6 +14,30 @@ MAX_CACHE_ENTRIES = 512
 MAX_CACHE_REPLY_BYTES = 128000
 
 
+def _backend_identity(backend: Any) -> Dict[str, Any]:
+    identity: Dict[str, Any] = {
+        attr: getattr(backend, attr, None)
+        for attr in ("provider_name", "model", "model_id", "base_url", "region", "num_ctx", "think")
+    }
+    if (schema := getattr(backend, "response_schema", None)) is not None:
+        identity["response_schema"] = schema
+    return identity
+
+
+def _non_negative_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _non_negative_float(value: Any) -> float:
+    try:
+        return max(0.0, float(value or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class SourceBudgetExceeded(RuntimeError):
     """No further source model calls fit in the stage's budget."""
 
@@ -137,22 +161,20 @@ class SourceExtractionSession:
             if self._provider is None:
                 self._provider = create_router()
             provider = self._provider
-            backend = (
-                provider.provider_for(capability=capability)
-                if isinstance(provider, LLMRouter)
-                else provider
-            )
+            backend = provider.provider_for(capability=capability) if isinstance(provider, LLMRouter) else provider
             # Key the cache on the model that would really answer under the data rules.
             backend = effective_provider(backend, messages) if isinstance(backend, LLMProvider) else backend
             # A whole report needs a longer list of artifacts than one section does.
             reply_limit = 3000 if isinstance(backend, OllamaProvider) else max(3000, len(messages[-1]["content"]) // 8)
             reply_limit = min(reply_limit, 16000)
-            identity = {
-                attr: getattr(backend, attr, None)
-                for attr in ("provider_name", "model", "model_id", "base_url", "region", "num_ctx", "think")
-            }
-            if (schema := getattr(backend, "response_schema", None)) is not None:
-                identity["response_schema"] = schema
+            from hecate_agent.core.llm_escalate import can_escalate
+
+            escalatable = isinstance(provider, LLMRouter) and can_escalate(provider, capability=capability)
+            identity = _backend_identity(backend)
+            if escalatable:
+                larger = provider.complex
+                larger = effective_provider(larger, messages) if isinstance(larger, LLMProvider) else larger
+                identity["escalation"] = _backend_identity(larger)
             key = self._hash([EXTRACTOR_VERSION, self._source, identity, messages, reply_limit, 0.0])
             cached = self._cache_read(key)
             if cached is not None and validate(cached):
@@ -175,24 +197,21 @@ class SourceExtractionSession:
             usage["llm_calls"] = usage.get("llm_calls", 0) + 1
             usage.setdefault("input_token_samples", 0)
 
-            from hecate_agent.core.llm_escalate import can_escalate
+            skip_simple = escalatable and provider.would_clip(messages)
 
-            skip_simple = (
-                isinstance(provider, LLMRouter)
-                and can_escalate(provider, capability=capability)
-                and provider.would_clip(messages)
-            )
-
-            def _record_usage(resp: Any) -> None:
-                usage["input_tokens"] = usage.get("input_tokens", 0) + resp.input_tokens
-                usage["output_tokens"] = usage.get("output_tokens", 0) + resp.output_tokens
-                usage["input_token_samples"] = usage.get("input_token_samples", 0) + int(
-                    resp.input_tokens > 0
-                )
-                usage["max_input_tokens"] = max(usage.get("max_input_tokens", 0), resp.input_tokens)
-                usage["llm_duration_ms"] = usage.get("llm_duration_ms", 0) + resp.duration_ms
-                usage["cost_usd"] = usage.get("cost_usd", 0.0) + resp.cost_usd
+            def _record_usage(resp: Any) -> tuple[int, int]:
+                in_tokens = _non_negative_int(getattr(resp, "input_tokens", 0))
+                out_tokens = _non_negative_int(getattr(resp, "output_tokens", 0))
+                duration_ms = _non_negative_int(getattr(resp, "duration_ms", 0))
+                cost_usd = _non_negative_float(getattr(resp, "cost_usd", 0.0))
+                usage["input_tokens"] = usage.get("input_tokens", 0) + in_tokens
+                usage["output_tokens"] = usage.get("output_tokens", 0) + out_tokens
+                usage["input_token_samples"] = usage.get("input_token_samples", 0) + int(in_tokens > 0)
+                usage["max_input_tokens"] = max(usage.get("max_input_tokens", 0), in_tokens)
+                usage["llm_duration_ms"] = usage.get("llm_duration_ms", 0) + duration_ms
+                usage["cost_usd"] = usage.get("cost_usd", 0.0) + cost_usd
                 usage["models"] = sorted({*usage.get("models", []), resp.model})
+                return in_tokens, out_tokens
 
             if skip_simple:
                 row["escalated"] = True
@@ -216,23 +235,39 @@ class SourceExtractionSession:
             else:
                 response = provider.complete(messages, max_tokens=allowance, temperature=0.0)
 
-            output_bound = response.output_tokens or allowance
-            self.tokens_used += max(prompt_bound, response.input_tokens) + output_bound - reservation
-            _record_usage(response)
+            in_tokens, out_tokens = _record_usage(response)
+            output_bound = out_tokens if out_tokens > 0 else allowance
+            self.tokens_used += max(prompt_bound, in_tokens) + output_bound - reservation
+            reply_text = response.text if isinstance(response.text, str) else ""
+            valid = isinstance(response.text, str) and bool(validate(reply_text))
 
-            if (
-                not skip_simple
-                and not validate(response.text)
-                and isinstance(provider, LLMRouter)
-                and can_escalate(provider, capability=capability)
-            ):
+            if not skip_simple and not valid and escalatable:
                 escalate_allowance = min(reply_limit, self.max_tokens - self.tokens_used - prompt_bound)
                 if self.calls < self.max_calls and escalate_allowance > 0:
+                    row.update(
+                        status="invalid_response",
+                        input_tokens=in_tokens or None,
+                        output_tokens=out_tokens or None,
+                        duration_ms=max(0, round((time.monotonic() - started) * 1000)),
+                    )
+                    self.attempts.append(row)
+                    started = time.monotonic()
                     escalate_reservation = prompt_bound + escalate_allowance
+                    row = {
+                        "phase": phase,
+                        "chunk": chunk,
+                        "retry_depth": depth,
+                        "cache_hit": False,
+                        "status": "error",
+                        "input_tokens": None,
+                        "output_tokens": None,
+                        "capability": capability,
+                        "reserved_tokens": escalate_reservation,
+                        "escalated": True,
+                    }
                     self.calls += 1
                     self.tokens_used += escalate_reservation
                     usage["llm_calls"] = usage.get("llm_calls", 0) + 1
-                    row["escalated"] = True
                     from hecate_agent.core.llm_activity import call_meta
 
                     with call_meta(escalated="true", escalate_from="simple"):
@@ -243,20 +278,20 @@ class SourceExtractionSession:
                             tier="complex",
                             capability=capability,
                         )
-                    escalate_output = response.output_tokens or escalate_allowance
-                    self.tokens_used += (
-                        max(prompt_bound, response.input_tokens) + escalate_output - escalate_reservation
-                    )
-                    _record_usage(response)
+                    in_tokens, out_tokens = _record_usage(response)
+                    escalate_output = out_tokens if out_tokens > 0 else escalate_allowance
+                    self.tokens_used += max(prompt_bound, in_tokens) + escalate_output - escalate_reservation
+                    reply_text = response.text if isinstance(response.text, str) else ""
+                    valid = isinstance(response.text, str) and bool(validate(reply_text))
 
             row.update(
-                status="ok" if validate(response.text) else "invalid_response",
-                input_tokens=response.input_tokens or None,
-                output_tokens=response.output_tokens or None,
+                status="ok" if valid else "invalid_response",
+                input_tokens=in_tokens or None,
+                output_tokens=out_tokens or None,
             )
             if row["status"] == "ok":
-                self._cache_write(key, response.text)
-            return str(response.text)
+                self._cache_write(key, reply_text)
+            return reply_text
         except LLMTruncatedError as exc:
             row["status"] = "truncated"
             usage["cost_usd"] = usage.get("cost_usd", 0.0) + exc.cost_usd
