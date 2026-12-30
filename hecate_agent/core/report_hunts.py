@@ -80,8 +80,10 @@ def elastic_fields() -> FrozenSet[str]:
     """The Elastic fields Hecate knows, for every log source."""
     fields = _native("elastic_eql", "cloud_audit", "windows")
     assert fields
-    # EQL reads these two itself: "file where" means event.category is "file".
-    return fields | {"@timestamp", "event.category"}
+    # EQL reads the first two itself: "file where" means event.category is "file". The rest are the
+    # process side of file.code_signature: https://www.elastic.co/docs/reference/ecs/ecs-code_signature
+    signature = {f"process.code_signature.{name}" for name in ("signed", "status", "subject_name")}
+    return fields | {"@timestamp", "event.category"} | signature
 
 
 def used_fields(query: str) -> Set[str]:

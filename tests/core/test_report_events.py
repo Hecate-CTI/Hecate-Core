@@ -1,0 +1,97 @@
+"""Test events for report hunts. The model's replies are made up: this shows the plumbing, not good events."""
+
+import json
+
+import pytest
+
+from hecate_agent.core import data_rules, report_events
+from hecate_agent.core.llm_provider import LLMProvider, LLMResponse
+from hecate_agent.core.report_hunts import elastic_fields
+
+REPORT = "The loader wrote a.docx to C:\\Windows\\Temp.\nIt then opened Word."
+HUNT = {
+    "title": "Document dropped in Temp",
+    "query": 'file where file.name : "SECRET-QUERY*"',
+    "quote": "The loader wrote a.docx",
+}
+WRITE = {"after_seconds": 0, "fields": {"event.category": "file", "file.name": "a.docx"}}
+OPEN = {"after_seconds": 5, "fields": {"event.category": "process", "process.name": "WINWORD.EXE"}}
+GOOD = {
+    "number": 1,
+    "events": [WRITE, OPEN],
+    "near_misses": [{"event": 1, "field": "file.name", "value": "a.txt", "why": "not a document"}],
+    "lookalike": {"what": "Word autosave", "events": [OPEN]},
+}
+
+
+class Reply(LLMProvider):
+    provider_name = "test"
+    model = "made-up"
+
+    def __init__(self, *scenarios):
+        self.scenarios, self.asked = list(scenarios), []
+
+    def complete(self, messages, max_tokens=4096, temperature=0.7):
+        self.asked.append(messages[-1]["content"])
+        return LLMResponse(json.dumps({"scenarios": self.scenarios}), 1, 1, self.model, 1, 0.0)
+
+
+def write(*scenarios, hunts=(HUNT,)):
+    provider = Reply(*scenarios)
+    with data_rules.job("public"):
+        return report_events.write_events(REPORT, list(hunts), provider), provider
+
+
+def test_the_writer_never_sees_the_query():
+    _, provider = write(GOOD)
+    assert "SECRET-QUERY" not in provider.asked[0]
+    assert HUNT["quote"] in provider.asked[0] and REPORT in provider.asked[0]
+
+
+def test_a_near_miss_is_the_real_activity_with_one_field_changed():
+    (found,), _ = write(GOOD)
+    assert found["problems"] == []
+    assert found["match"] == [WRITE, OPEN]
+    changed = {"after_seconds": 0, "fields": WRITE["fields"] | {"file.name": "a.txt"}}
+    assert found["near_misses"] == [{"what": "not a document", "events": [changed, OPEN]}]
+    assert found["lookalike"] == {"what": "Word autosave", "events": [OPEN]}
+
+
+def test_a_near_miss_can_remove_a_field():
+    (found,), _ = write(GOOD | {"near_misses": [{"event": 2, "field": "process.name", "value": None, "why": "x"}]})
+    assert found["near_misses"][0]["events"][1]["fields"] == {"event.category": "process"}
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"events": []},
+        {"events": [{"after_seconds": 0, "fields": {"acme.thing": "x"}}]},
+        {"events": [{"after_seconds": 0, "fields": {"file.name": {"a": 1}}}]},
+        {"events": [{"after_seconds": -1, "fields": {"file.name": "x"}}]},
+        {"events": [{"after_seconds": 0, "fields": {"@timestamp": "2026-01-01"}}]},
+        {"near_misses": []},
+        {"near_misses": [{"event": 9, "field": "file.name", "value": "x", "why": "x"}]},
+        {"near_misses": [{"event": 1, "field": "file.name", "value": "a.docx", "why": "same value"}]},
+        {"lookalike": None},
+    ],
+)
+def test_unusable_events_are_a_problem_and_never_a_result(broken):
+    (found,), _ = write(GOOD | broken)
+    assert found["problems"]
+
+
+def test_a_hunt_the_writer_skipped_is_a_problem():
+    found, _ = write(GOOD, hunts=(HUNT, HUNT))
+    assert [bool(one["problems"]) for one in found] == [False, True]
+
+
+def test_a_private_report_is_refused_before_any_call():
+    provider = Reply(GOOD)
+    with data_rules.job("private"), pytest.raises(data_rules.DataRuleError):
+        report_events.write_events(REPORT, [HUNT], provider)
+    assert provider.asked == []
+
+
+def test_process_signature_fields_are_known():
+    assert {f"process.code_signature.{name}" for name in ("signed", "status", "subject_name")} <= elastic_fields()
