@@ -1,0 +1,314 @@
+{
+  "example-fictional-telemetry-2026.01": {
+    "mappings": {
+      "_meta": {
+        "fictional_example": true,
+        "note": "Made-up synthetic Elastic mapping fixture for Hecate unit tests; contains no real customer data."
+      },
+      "properties": {
+        "@timestamp": {
+          "type": "date"
+        },
+        "message": {
+          "type": "text",
+          "fields": {
+            "keyword": {
+              "type": "keyword",
+              "ignore_above": 256
+            },
+            "unindexed_copy": {
+              "type": "keyword",
+              "index": false
+            }
+          }
+        },
+        "event": {
+          "properties": {
+            "action": {
+              "type": "keyword"
+            },
+            "category": {
+              "type": "keyword"
+            },
+            "code": {
+              "type": "keyword"
+            },
+            "dataset": {
+              "type": "keyword"
+            },
+            "kind": {
+              "type": "keyword"
+            },
+            "outcome": {
+              "type": "keyword"
+            },
+            "provider": {
+              "type": "keyword"
+            },
+            "type": {
+              "type": "keyword"
+            }
+          }
+        },
+        "host": {
+          "properties": {
+            "id": {
+              "type": "keyword"
+            },
+            "name": {
+              "type": "keyword"
+            },
+            "hostname": {
+              "type": "keyword"
+            },
+            "alias_name": {
+              "type": "alias",
+              "path": "host.hostname"
+            },
+            "os": {
+              "properties": {
+                "name": {
+                  "type": "keyword"
+                },
+                "platform": {
+                  "type": "keyword"
+                },
+                "type": {
+                  "type": "keyword"
+                }
+              }
+            }
+          }
+        },
+        "process": {
+          "properties": {
+            "pid": {
+              "type": "long"
+            },
+            "entity_id": {
+              "type": "keyword"
+            },
+            "name": {
+              "type": "keyword"
+            },
+            "executable": {
+              "type": "keyword"
+            },
+            "command_line": {
+              "type": "text",
+              "fields": {
+                "keyword": {
+                  "type": "keyword",
+                  "ignore_above": 1024
+                }
+              }
+            },
+            "hash": {
+              "properties": {
+                "sha256": {
+                  "type": "keyword"
+                }
+              }
+            },
+            "parent": {
+              "properties": {
+                "pid": {
+                  "type": "long"
+                },
+                "name": {
+                  "type": "keyword"
+                },
+                "executable": {
+                  "type": "keyword"
+                },
+                "command_line": {
+                  "type": "text",
+                  "fields": {
+                    "keyword": {
+                      "type": "keyword",
+                      "ignore_above": 1024
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "file": {
+          "properties": {
+            "name": {
+              "type": "keyword"
+            },
+            "path": {
+              "type": "keyword"
+            },
+            "directory": {
+              "type": "keyword"
+            },
+            "hash": {
+              "properties": {
+                "md5": {
+                  "type": "keyword"
+                },
+                "sha256": {
+                  "type": "keyword"
+                }
+              }
+            }
+          }
+        },
+        "source": {
+          "properties": {
+            "ip": {
+              "type": "ip"
+            },
+            "port": {
+              "type": "long"
+            },
+            "domain": {
+              "type": "keyword"
+            }
+          }
+        },
+        "destination": {
+          "properties": {
+            "ip": {
+              "type": "ip"
+            },
+            "port": {
+              "type": "long"
+            },
+            "domain": {
+              "type": "keyword"
+            }
+          }
+        },
+        "network": {
+          "properties": {
+            "bytes": {
+              "type": "long"
+            },
+            "direction": {
+              "type": "keyword"
+            },
+            "protocol": {
+              "type": "keyword"
+            },
+            "transport": {
+              "type": "keyword"
+            }
+          }
+        },
+        "dns": {
+          "properties": {
+            "response_code": {
+              "type": "keyword"
+            },
+            "question": {
+              "properties": {
+                "name": {
+                  "type": "keyword"
+                },
+                "type": {
+                  "type": "keyword"
+                }
+              }
+            },
+            "answers": {
+              "type": "nested",
+              "properties": {
+                "data": {
+                  "type": "keyword"
+                },
+                "type": {
+                  "type": "keyword"
+                }
+              }
+            }
+          }
+        },
+        "user": {
+          "properties": {
+            "id": {
+              "type": "keyword"
+            },
+            "name": {
+              "type": "keyword"
+            },
+            "domain": {
+              "type": "keyword"
+            },
+            "email": {
+              "type": "keyword"
+            },
+            "roles": {
+              "type": "keyword"
+            }
+          }
+        },
+        "winlog": {
+          "properties": {
+            "channel": {
+              "type": "keyword"
+            },
+            "provider_name": {
+              "type": "keyword"
+            },
+            "event_id": {
+              "type": "keyword"
+            },
+            "event_data": {
+              "properties": {
+                "AuthenticationPackageName": {
+                  "type": "keyword"
+                },
+                "LogonType": {
+                  "type": "keyword"
+                },
+                "TargetUserName": {
+                  "type": "keyword"
+                },
+                "raw_blob": {
+                  "type": "text",
+                  "index": false
+                }
+              }
+            }
+          }
+        },
+        "o365": {
+          "properties": {
+            "audit": {
+              "properties": {
+                "ClientIP": {
+                  "type": "ip"
+                },
+                "Operation": {
+                  "type": "keyword"
+                },
+                "ResultStatus": {
+                  "type": "keyword"
+                },
+                "UserId": {
+                  "type": "keyword"
+                },
+                "Workload": {
+                  "type": "keyword"
+                },
+                "Parameters": {
+                  "type": "object",
+                  "enabled": false,
+                  "properties": {
+                    "IgnoredSample": {
+                      "type": "keyword"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
