@@ -91,6 +91,92 @@ def _split_unquoted_pipe(query: str) -> List[str]:
     return stages
 
 
+def _scan_query_segments(query: str) -> List[Tuple[str, str, int]]:
+    """Split a query into ('code' | 'string' | 'regex', text, start_offset) segments."""
+    segments: List[Tuple[str, str, int]] = []
+    n = len(query)
+    idx = 0
+    code_start = 0
+
+    def _flush_code(end: int) -> None:
+        if end > code_start:
+            segments.append(("code", query[code_start:end], code_start))
+
+    while idx < n:
+        ch = query[idx]
+        if ch in ('"', "'"):
+            _flush_code(idx)
+            quote = ch
+            start = idx
+            idx += 1
+            while idx < n:
+                cur = query[idx]
+                if cur == "\\":
+                    idx += 2
+                    continue
+                if cur == quote:
+                    idx += 1
+                    break
+                idx += 1
+            segments.append(("string", query[start:idx], start))
+            code_start = idx
+            continue
+        if ch == "/" and idx > 0 and query[idx - 1] in ("=", "~") and not (idx + 1 < n and query[idx + 1] == "/"):
+            look = idx + 1
+            look_esc = False
+            closed = False
+            while look < n:
+                lch = query[look]
+                if look_esc:
+                    look_esc = False
+                elif lch == "\\":
+                    look_esc = True
+                elif lch == "/":
+                    closed = True
+                    break
+                look += 1
+            if closed:
+                _flush_code(idx)
+                segments.append(("regex", query[idx : look + 1], idx))
+                idx = look + 1
+                code_start = idx
+                continue
+        idx += 1
+
+    _flush_code(n)
+    return segments
+
+
+def _unescape_double_quoted(raw: str) -> str:
+    """Decode standard string literal escapes while keeping regex escapes intact."""
+    out: List[str] = []
+    i = 0
+    n = len(raw)
+    escapes = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", '"': '"', "\\": "\\"}
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in escapes:
+                out.append(escapes[nxt])
+                i += 2
+                continue
+            if nxt == "u" and i + 6 <= n:
+                hex_part = raw[i + 2 : i + 6]
+                try:
+                    out.append(chr(int(hex_part, 16)))
+                    i += 6
+                    continue
+                except ValueError:
+                    pass
+            out.append(ch + nxt)
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 class QueryValidator:
     """Dialect-aware query syntax and grammar validator."""
 
@@ -232,9 +318,11 @@ class QueryValidator:
             )
             return issues
 
-        # Check for unexpanded template markers or placeholder text
-        placeholder_pattern = re.compile(r"(?:<[A-Z0-9_]{3,}>|\bTODO\b|\bFIXME\b)")
-        match = placeholder_pattern.search(query)
+        # Check for unexpanded template markers or placeholder text.
+        # Skip TODO/FIXME inside quoted strings and regex literals so legitimate values pass.
+        placeholder_token = re.compile(r"<[A-Z0-9_]{3,}>")
+        todo_pattern = re.compile(r"\b(?:TODO|FIXME)\b")
+        match = placeholder_token.search(query)
         if match:
             issues.append(
                 ValidationIssue(
@@ -243,16 +331,41 @@ class QueryValidator:
                     message=f"Query contains unexpanded placeholder '{match.group(0)}'",
                 )
             )
+        else:
+            for kind, text, _ in _scan_query_segments(query):
+                if kind == "code":
+                    todo_match = todo_pattern.search(text)
+                    if todo_match:
+                        issues.append(
+                            ValidationIssue(
+                                severity="error",
+                                code="UNEXPANDED_PLACEHOLDER",
+                                message=f"Query contains unexpanded placeholder '{todo_match.group(0)}'",
+                            )
+                        )
+                        break
 
-        # Check for null bytes or illegal control characters
-        if "\0" in query:
-            issues.append(
-                ValidationIssue(
-                    severity="error",
-                    code="ILLEGAL_CONTROL_CHARACTER",
-                    message="Query contains null byte character",
+        # Check for null bytes or illegal control characters (including raw newlines/tabs inside literals)
+        for kind, text, _ in _scan_query_segments(query):
+            if kind in ("string", "regex"):
+                if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            code="ILLEGAL_CONTROL_CHARACTER",
+                            message=f"Query contains raw control character or newline inside {kind} literal",
+                        )
+                    )
+                    break
+            elif any(ch == "\r" or (ord(ch) < 0x20 and ch not in ("\n", "\t")) or ord(ch) == 0x7F for ch in text):
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="ILLEGAL_CONTROL_CHARACTER",
+                        message="Query contains illegal control character",
+                    )
                 )
-            )
+                break
 
         return issues
 
@@ -370,29 +483,64 @@ class QueryValidator:
         return issues
 
     def _validate_embedded_regexes(self, query: str) -> List[ValidationIssue]:
-        """Validate any embedded regular expressions."""
+        """Validate embedded regular expressions across all supported dialects."""
         issues: List[ValidationIssue] = []
-        regex_matches = re.finditer(r"=/([^/\n\\]*(?:\\.[^/\n\\]*)*)/([a-z]*)", query)
-        for m in regex_matches:
-            raw_pattern = m.group(1)
-            flags_str = m.group(2)
-            flags = 0
-            if "i" in flags_str:
-                flags |= re.IGNORECASE
-            if "m" in flags_str:
-                flags |= re.MULTILINE
-            if "s" in flags_str:
-                flags |= re.DOTALL
+
+        def _check(pattern: str, flags: int = 0) -> None:
             try:
-                re.compile(raw_pattern, flags)
+                re.compile(pattern, flags)
             except re.error as exc:
                 issues.append(
                     ValidationIssue(
                         severity="error",
                         code="INVALID_REGEX_SYNTAX",
-                        message=f"Invalid regular expression '/{raw_pattern}/': {exc}",
+                        message=f"Invalid regular expression '/{pattern}/': {exc}",
                     )
                 )
+
+        segments = _scan_query_segments(query)
+        for idx, (kind, text, start) in enumerate(segments):
+            if kind == "regex":
+                raw_pattern = text[1:-1]
+                tail = query[start + len(text) :]
+                flags_match = re.match(r"([a-z]*)", tail)
+                flags_str = flags_match.group(1) if flags_match else ""
+                flags = 0
+                if "i" in flags_str:
+                    flags |= re.IGNORECASE
+                if "m" in flags_str:
+                    flags |= re.MULTILINE
+                if "s" in flags_str:
+                    flags |= re.DOTALL
+                _check(raw_pattern, flags)
+            elif kind == "code" and idx + 1 < len(segments) and segments[idx + 1][0] == "string":
+                next_lit = segments[idx + 1][1]
+                if len(next_lit) < 2 or next_lit[0] != next_lit[-1]:
+                    continue
+                is_direct_regex = bool(
+                    re.search(
+                        r"(?:\bregex~?\s*|\bmatches\s+regex\s*@?|\bRegExp\s*|\|\s*regex\s+(?:[\w.:-]+\s*(?:=|!=)\s*)?|\bmatch\s*\([^,()]+,\s*)$",
+                        text,
+                    )
+                )
+                is_quoted_field_match = (
+                    not is_direct_regex
+                    and bool(re.fullmatch(r"\s*,\s*", text))
+                    and idx >= 2
+                    and segments[idx - 1][0] == "string"
+                    and segments[idx - 2][0] == "code"
+                    and bool(re.search(r"\bmatch\s*\(\s*$", segments[idx - 2][1]))
+                )
+                if not (is_direct_regex or is_quoted_field_match):
+                    continue
+                inner = next_lit[1:-1]
+                if is_direct_regex and text.endswith("@"):
+                    decoded = inner.replace('""', '"')
+                elif next_lit[0] == '"':
+                    decoded = _unescape_double_quoted(inner)
+                else:
+                    decoded = inner
+                _check(decoded)
         return issues
 
     def _validate_kql(self, query: str) -> List[ValidationIssue]:
@@ -456,6 +604,17 @@ class QueryValidator:
                             message="Empty pipe stage in CQL query",
                         )
                     )
+        # CQL treats unquoted '//' as a line comment (e.g. empty regex 'field=//i').
+        for kind, text, _ in _scan_query_segments(query):
+            if kind == "code" and "//" in text:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="CQL_COMMENT_OR_EMPTY_REGEX",
+                        message="Unquoted '//' starts a comment in CQL (empty regex?)",
+                    )
+                )
+                break
         return issues
 
     def _validate_leql(self, query: str) -> List[ValidationIssue]:

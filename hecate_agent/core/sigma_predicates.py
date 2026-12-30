@@ -7,7 +7,7 @@ import re
 from typing import Any, Iterator
 
 from sigma.conditions import ConditionAND, ConditionNOT, ConditionOR
-from sigma.types import SigmaBool, SigmaNumber, SigmaRegularExpression, SigmaString, SpecialChars
+from sigma.types import SigmaBool, SigmaCasedString, SigmaNumber, SigmaRegularExpression, SigmaString, SpecialChars
 
 
 def detection_items(rule: Any) -> Iterator[Any]:
@@ -93,6 +93,8 @@ def spl_where(node: Any) -> str:
     value = node.value
     if isinstance(value, SigmaRegularExpression):
         pattern = value.escape(escape_escape_char=False)
+    elif isinstance(value, SigmaCasedString):
+        pattern = "^" + str(value.to_regex().regexp) + "$"
     elif isinstance(value, SigmaString):
         pattern = "(?i)^" + str(value.to_regex().regexp) + "$"
     elif isinstance(value, SigmaNumber):
@@ -111,15 +113,20 @@ def slash_pattern(raw: str) -> str:
 
 def scope_eql(query: str, predicate: str) -> str:
     """Scope the whole expression, retaining an existing pipeline OS filter."""
+    stripped = query.lstrip()
+    if stripped.startswith("sequence") and (len(stripped) == 8 or stripped[8].isspace()):
+        raise ValueError("Cannot scope an EQL sequence query with a single-event predicate")
     category, sep, body = query.partition(" where ")
-    if not sep or not body:
+    if not sep or not body or "\n" in category or "[" in category:
         raise ValueError("Expected an EQL event category and predicate")
     prefix = re.match(r'^host\.os\.type:"(?:windows|linux|macos)" and ', body)
     if prefix:
-        if prefix[0] == predicate + " and ":
+        os_clause = prefix[0].removesuffix(" and ")
+        remaining = [part for part in predicate.split(" and ") if part != os_clause]
+        if not remaining:
             return query
         # The pipeline wraps mixed OR expressions before joining the OS filter.
-        return category + sep + prefix[0] + predicate + " and (" + body[prefix.end() :] + ")"
+        return category + sep + prefix[0] + " and ".join(remaining) + " and (" + body[prefix.end() :] + ")"
     return category + sep + predicate + " and (" + body + ")"
 
 

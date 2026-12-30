@@ -66,7 +66,9 @@ def test_file_activity_is_opt_in(product, scope):
     assert ('event.type in ("creation", "change")' in eql) == bool(scope)
     assert ('ActionType in~ ("FileCreated", "FileModified")' in kql) == bool(scope)
     if product == "windows":
-        assert 'FileName in~ ("client.exe", "client")' in kql
+        # Mixed list includes forward-slash "/client", which T23 intentionally
+        # keeps as FolderPath rather than collapsing to a Windows FileName.
+        assert 'FolderPath endswith "\\\\client.exe" or FolderPath endswith "/client"' in kql
 
 
 def test_invalid_file_scope_rejected():
