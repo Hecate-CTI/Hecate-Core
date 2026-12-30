@@ -144,6 +144,18 @@ def test_the_prompt_asks_for_the_victim_side_and_names_no_report():
         assert word not in text
 
 
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+@pytest.mark.parametrize(
+    "rule", ("event.type", "network.direction", "exact name", "the quote must describe what the query looks for")
+)
+def test_every_prompt_asks_for_the_event_the_exact_name_and_a_quote_that_fits(prompt, rule):
+    assert rule in " ".join(prompt.split()).lower()
+
+
+def test_the_field_eql_picks_events_by_is_known():
+    assert "event.category" in report_hunts.elastic_fields()
+
+
 def test_a_note_rewrites_one_hunt_and_the_result_is_checked():
     better = GOOD | {"query": 'process where process.name : "schtasks.exe"'}
     provider = Replies({"hunts": [better]})

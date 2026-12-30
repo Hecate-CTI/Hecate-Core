@@ -21,7 +21,11 @@ from hecate_agent.core.query_validator import _parse_eql
 
 MAX_TOKENS = 16_000
 
-_RULES = """Each query must be valid Elastic EQL and use only the listed fields. For each hunt, copy the sentence or line of the report it rests on, word for word.
+_RULES = """Each query must be valid Elastic EQL and use only the listed fields. For each hunt, copy the sentence or line of the report it rests on, word for word. The quote must describe what the query looks for. If the report says something is unrelated to the activity, do not hunt for it.
+
+Say which event you mean, in every branch and every step of a sequence. A file that is written, a registry value that is set, a process that starts and a connection going out are different from a file that is read, a value that is queried, a process that ends and a connection coming in. Use event.category, event.type, event.action, event.code or network.direction for this. In a sequence, join on the user or process as well as the host when both steps record it.
+
+When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies.
 
 Hunt only for what the victim's own systems would record: their hosts, network, identities and cloud accounts. What happens on the attacker's own machines, servers and accounts, or in activity the report only mentions as related, is not a hunt.
 
@@ -77,7 +81,8 @@ def elastic_fields() -> FrozenSet[str]:
     """The Elastic fields Hecate knows, for every log source."""
     fields = _native("elastic_eql", "cloud_audit", "windows")
     assert fields
-    return fields | {"@timestamp"}
+    # EQL reads these two itself: "file where" means event.category is "file".
+    return fields | {"@timestamp", "event.category"}
 
 
 def used_fields(query: str) -> Set[str]:
