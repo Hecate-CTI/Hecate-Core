@@ -1,3 +1,19 @@
+# Is Hecate getting better?
+
+[SCOREBOARD.md](SCOREBOARD.md) answers that. It counts good hunts per report, compares each
+run with the best earlier one on the same reports, and shows how many of the seven Phase 5
+bars are met on unseen reports. After a run, make a sheet of the hunts that need a mark,
+save the marks, then add the run:
+
+```bash
+python evals/compare/scoreboard.py sheet RUNS/VERSION REPORTS review.md
+python evals/compare/scoreboard.py marks review.md
+python evals/compare/scoreboard.py add RUNS/VERSION REPORTS --note "what changed"
+```
+
+Five hunts per report need a mark, and a script picks them. A mark is kept for the same
+query on the same report. Add `--unseen-by NAME` only for reports Hecate was never tuned on.
+
 # Gold sets
 
 ## Twenty-case model quality suite
