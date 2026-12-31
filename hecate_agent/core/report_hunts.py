@@ -122,7 +122,8 @@ event.action for files, by host.os.type:
 - linux: creation, modification, rename, deletion.
 - macos: modification, rename, deletion, open. None is only for new files, so use modification for a file that is written.
 After a rename, file.path, file.name and file.extension hold the new name.
-A program is unsigned when process.code_signature.exists is false, and its signature is not trusted when process.code_signature.trusted is false."""
+A program is unsigned when process.code_signature.exists is false, and its signature is not trusted when process.code_signature.trusted is false. file.code_signature.signed is only set by legacy Winlogbeat Sysmon, not Elastic Defend. dns.answers.data is not populated by Elastic Defend.
+In system.security and windows.forwarded, winlog.event_data.ProcessId, ProcessName, IpAddress and WorkstationName are removed and moved to process.pid, process.executable, source.ip and source.domain on 80+ event IDs; winlog.event_data.TargetUserSid holds the group SID on group events."""
 
 _WINDOWS = """WINDOWS EVENT LOGS
 Elastic moves some values out of winlog.event_data.
@@ -133,10 +134,11 @@ Elastic moves some values out of winlog.event_data.
 # Where Elastic's ingest pipelines put things. See _ELASTIC_MICROSOFT_CLOUD for the source.
 _CLOUD = """MICROSOFT CLOUD LOGS
 Name one by its event.dataset, and start the query with any where. They record accounts and services, not computers, so do not join on the host. Besides the fields that start with its own name, each log fills in only the general fields given for it.
-- o365.audit: Microsoft 365, including SharePoint, OneDrive, Teams and Exchange. event.action is the operation, such as FileDownloaded. event.provider is the service, such as SharePoint. user.id is the sign-in name and source.ip the client. A SharePoint or OneDrive file is in url.original, file.directory, file.name and file.extension. A Teams team is in group.name. A Teams chat with someone outside the organisation is event.action ChatCreated with o365.audit.ParticipantInfo.HasForeignTenantUsers true.
+- o365.audit: Microsoft 365, including SharePoint, OneDrive, Teams and Exchange. event.action is the operation, such as FileDownloaded. event.provider is the service, such as SharePoint. user.id and o365.audit.UserId hold the sign-in name or "Application" (o365.audit.UserKey holds the Entra GUID); source.ip is the client. o365.audit.Site is a GUID (the URL is o365.audit.SiteUrl). o365.audit.ActorUserId moves to user.email on Yammer events. o365.audit.Parameters is turned from a list of Name/Value pairs into a map (or _raw if a string). A SharePoint or OneDrive file is in url.original, file.directory, file.name and file.extension. A Teams team is in group.name. A Teams chat with someone outside the organisation is event.action ChatCreated with o365.audit.ParticipantInfo.HasForeignTenantUsers true.
 - azure.signinlogs: Entra ID sign-ins. event.outcome is success or failure, and user.name is the sign-in name.
-- azure.auditlogs: changes in Entra ID. azure.auditlogs.operation_name says which, and user.id is who made the change. No listed field holds the account that was changed.
-- azure.graphactivitylogs: Microsoft Graph requests. Use http.request.method, url.path and http.response.status_code."""
+- azure.auditlogs: changes in Entra ID. azure.auditlogs.operation_name says which, and user.id is who made the change. azure.auditlogs.category is always "AuditLogs" (the Entra category such as RoleManagement is in azure.auditlogs.properties.category). additional_details is a list of key/value pairs (use .key and .value). No listed field holds the account that was changed.
+- azure.graphactivitylogs: Microsoft Graph requests. Use http.request.method, url.path and http.response.status_code. user.id holds service_principal_id when user_id is absent. azure.graphactivitylogs.properties.client_auth_method is an integer (0 public, 1 secret, 2 certificate).
+aws.cloudtrail.request_parameters is a JSON string (keyword), not an object, and is removed when retain is flattened or none."""
 
 
 def field_text() -> str:

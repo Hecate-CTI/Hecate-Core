@@ -191,3 +191,235 @@ def test_old_results_and_history_have_no_inferred_prompt(saved):
     del score["prompt_sha256"]
     page = scoreboard.page([score | {"date": "2026-12-30", "set": "development", "note": ""}])
     assert "| unknown |" in page
+
+
+def _case(run, name, hunts, *, outcome="ok"):
+    folder = run / name
+    folder.mkdir(parents=True, exist_ok=True)
+    result = {"outcome": outcome, "hunts": hunts, "not_covered": [{"reason": "no log"}], "seconds": 1}
+    (folder / "result.json").write_text(json.dumps(result))
+    (folder / "lab.json").write_text(json.dumps({hunt["query"]: "" for hunt in hunts}))
+
+
+def test_score_all_seven_bars_from_private_inputs(tmp_path, monkeypatch):
+    run, reports = tmp_path / "run", tmp_path / "reports"
+    reports.mkdir()
+    labels = {"one": {"behaviors": {"a": "covered", "b": "covered", "c": "gap"}, "cannot_hunt": {}}}
+    _case(run, "one", [{"query": 'process where process.name == "loader"', "quotes": ["The loader ran", "every 15 minutes."]}])
+    (reports / "one.txt").write_text(REPORT)
+    for n in range(3):
+        name = f"quiet-{n}"
+        _case(run, name, [])
+        labels[name] = {"nothing_to_hunt": True}
+        (reports / f"{name}.txt").write_text(f"Only background information {n}")
+    label_file, sheet = tmp_path / "private.json", tmp_path / "sheet.md"
+    label_file.write_text(json.dumps(labels))
+    for name in ("HISTORY", "MARKS", "PAGE"):
+        monkeypatch.setattr(scoreboard, name, tmp_path / name)
+
+    def cli(*args):
+        monkeypatch.setattr(sys, "argv", ["scoreboard.py", *map(str, args)])
+        assert scoreboard.main() == 0
+
+    cli("sheet", run, reports, sheet)
+    blank = sheet.read_text()
+    assert "Report says:" in blank and "The loader ran" in blank and "every 15 minutes." in blank
+    assert "Quote supports it:" in blank
+    sheet.write_text(
+        blank.replace("Mark: \n", "Mark: run as is\n").replace("Quote supports it: \n", "Quote supports it: yes\n")
+    )
+    cli("marks", sheet)
+    cli("add", run, reports, "--labels", label_file, "--unseen-by", "tester")
+    assert "7 of 7" in scoreboard.PAGE.read_text()
+    (score,) = scoreboard._load()
+    assert scoreboard.bars(score)[4][2] == "2 of 3 (67%)"
+    for path in (scoreboard.HISTORY, scoreboard.MARKS, scoreboard.PAGE):
+        assert "The loader" not in path.read_text() and "quiet-0" not in path.read_text()
+    assert not scoreboard.sample(run, {"one": REPORT}, scoreboard._marks())
+    cli("add", run, reports)
+    assert scoreboard._load() == [score]
+    label_file.write_text('{"one": {"behaviors": {"a":"covered","a":"gap"}}}')
+    with pytest.raises(ValueError, match="duplicate"):
+        cli("add", run, reports, "--labels", label_file)
+    assert scoreboard._load() == [score]
+    assert "7 of 7" in scoreboard.PAGE.read_text()
+    # A historical run may have only the aggregate support count on record.
+    old = {k: v for k, v in scoreboard._marks().items() if not k.startswith("support:")}
+    scoreboard.MARKS.write_text(json.dumps(old))
+    cli("add", run, reports)
+    assert scoreboard._load() == [score]
+
+
+def test_support_requires_both_a_real_quote_and_the_review_for_this_quote(tmp_path, monkeypatch):
+    monkeypatch.setattr(scoreboard, "MARKS", tmp_path / "marks.json")
+    run = tmp_path / "run"
+    query = 'process where process.name == "loader"'
+    sheet = f"""## H-0042
+
+A title
+
+Report: one
+
+Report says: The loader ran
+
+```
+{query}
+```
+
+Lab: Found its test events.
+- Also matches a lookalike
+
+Mark: run as is
+Quote supports it: no
+"""
+    assert scoreboard._save_marks(sheet) == 1
+    reports = {"one": REPORT}
+    _case(run, "one", [{"query": query, "quote": "The loader ran"}])
+
+    def state():
+        return scoreboard.bars(scoreboard.measure(run, reports, scoreboard._marks()))[2][3]
+
+    assert state() == "missed"
+    _case(run, "one", [{"query": query, "quote": "made up"}])
+    assert state() == "not measured"
+    assert len(scoreboard.sample(run, reports, scoreboard._marks())) == 1
+    scoreboard._save_marks(sheet.replace("The loader ran", "made up").replace("it: no", "it: yes"))
+    assert state() == "missed"
+    before = scoreboard.MARKS.read_bytes()
+    with pytest.raises(ValueError):
+        scoreboard._save_marks(sheet + sheet.replace("it: no", "it: maybe"))
+    assert scoreboard.MARKS.read_bytes() == before
+
+
+def test_legacy_marks_remain_usable_without_inventing_quote_support(tmp_path, monkeypatch):
+    monkeypatch.setattr(scoreboard, "MARKS", tmp_path / "marks.json")
+    query = 'process where process.name == "loader"'
+    _case(tmp_path, "one", [{"query": query, "quote": "The loader ran"}])
+    scoreboard._save_marks(f"\n## H-01\n\nReport: one\n\n```\n{query}\n```\n\nMark: run as is\n")
+    score = scoreboard.measure(tmp_path, {"one": REPORT}, scoreboard._marks())
+    assert score["usable"] == 1 and scoreboard.bars(score)[2][3] == "not measured"
+    assert len(scoreboard.sample(tmp_path, {"one": REPORT}, scoreboard._marks())) == 1
+
+
+def test_failed_run_or_returned_hunt_cannot_count_as_abstention(tmp_path):
+    reports = {"one": REPORT, "two": "two", "three": "three", "four": "four"}
+    _case(tmp_path, "one", [{"query": "any where true", "quote": "The loader ran"}])
+    _case(tmp_path, "two", [], outcome="error")
+    _case(tmp_path, "three", [])
+    _case(tmp_path, "four", [{"query": "any where true", "quote": "four"}])
+    labels = {name: {"nothing_to_hunt": True} for name in reports}
+    labels["one"] = {"behaviors": {"a": "covered", "b": "gap", "c": "missed"}, "cannot_hunt": {}}
+    score = scoreboard.measure(tmp_path, reports, {}, labels=labels)
+    assert [bar[3] for bar in scoreboard.bars(score)[4:]] == ["missed"] * 3
+    assert "1 of 3" in scoreboard.bars(score)[6][2]
+
+
+def test_thresholds_and_incomplete_evidence():
+    score = row(
+        20,
+        20,
+        quote_found=20,
+        support_marked=19,
+        supported=19,
+        behaviors=5,
+        cannot_hunt_complete=True,
+        covered=3,
+        missed=0,
+        nothing_reports=2,
+        abstained=2,
+    )
+    assert [bar[3] for bar in scoreboard.bars(score)[2:]] == ["not measured", "met", "met", "met", "not measured"]
+    assert scoreboard.bars(score | {"support_marked": 20})[2][3] == "met"
+    assert scoreboard.bars(score | {"support_marked": 20, "supported": 18})[2][3] == "missed"
+    assert scoreboard.bars(score | {"support_marked": 20, "quote_found": 18})[2][3] == "missed"
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [{}, {"other": {"nothing_to_hunt": True}}, {"case-a": {"behaviors": {}}}, {"case-a": {"behaviors": {"a": "typo"}}}],
+)
+def test_invalid_labels_are_not_silently_scored(saved, labels):
+    with pytest.raises(ValueError):
+        scoreboard.measure(saved / "short", {"case-a": REPORT}, {}, labels=labels)
+
+
+def test_sheet_round_trips_all_evidence_and_separates_model_reasoning(tmp_path, monkeypatch):
+    for name in ("HISTORY", "MARKS"):
+        monkeypatch.setattr(scoreboard, name, tmp_path / name)
+    run, reports, sheet = tmp_path / "run", tmp_path / "reports", tmp_path / "review.md"
+    reports.mkdir()
+    report = REPORT + " The file was loader.exe. It was on a workstation."
+    (reports / "one.txt").write_text(report)
+    query = 'process where process.name == "loader.exe"'
+    hunt = {
+        "query": query,
+        "quotes": ["The loader ran", "every 15 minutes."],
+        "value_lines": ["The file was loader.exe.", "It was on a workstation."],
+        "added": "Assume\nprocess logging.",
+        "not_in_report": ["missing.exe", "other.exe"],
+    }
+    _case(run, "one", [hunt])
+    monkeypatch.setattr(sys, "argv", ["scoreboard.py", "sheet", str(run), str(reports), str(sheet)])
+    assert scoreboard.main() == 0
+    blank = sheet.read_text()
+    lines = blank.splitlines()
+    assert "Report says: The loader ran every 15 minutes. The file was loader.exe. It was on a workstation." in lines
+    assert "Model reasoning (not from the report): Assume process logging." in lines
+    assert "Values not in the report: missing.exe, other.exe" in lines
+    marked = blank.replace("Mark: \n", "Mark: run as is\n").replace("Quote supports it: \n", "Quote supports it: yes\n")
+    assert scoreboard._save_marks(marked) == 1
+    marks = scoreboard._marks()
+    assert not scoreboard.sample(run, {"one": report}, marks)
+    assert scoreboard.measure(run, {"one": report}, marks)["supported"] == 1
+    for change in ({"value_lines": hunt["value_lines"][:1]}, {"quotes": ["The loader ran"]}):
+        _case(run, "one", [hunt | change])
+        (changed,) = scoreboard.sample(run, {"one": report}, marks)
+        assert changed["mark"] == "run as is" and changed["support"] == ""
+    _case(run, "one", [hunt | {"added": "new assumption", "not_in_report": []}])
+    assert not scoreboard.sample(run, {"one": report}, marks)
+
+
+@pytest.mark.parametrize("extra", [{}, {"value_lines": []}])
+def test_no_value_lines_reuses_existing_citation_decisions(tmp_path, extra):
+    query = "any where true"
+    _case(tmp_path, "one", [{"query": query, "quotes": ["The loader", "ran"]} | extra])
+    key = scoreboard.hunt_key("one", query)
+    old = "support:" + scoreboard._digest(key + "\nThe loader ran")
+    assert not scoreboard.sample(tmp_path, {"one": REPORT}, {key: "run as is", old: "yes"})
+
+
+def test_non_huntable_behaviors_count_only_towards_omissions(tmp_path):
+    _case(tmp_path, "one", [{"query": "any where true", "quote": "The loader"}])
+    labels = {"one": {"behaviors": {"a": "covered", "b": "missed"}, "cannot_hunt": {"c": "gap", "d": "missed"}}}
+    score = scoreboard.measure(tmp_path, {"one": REPORT}, {}, labels=labels)
+    assert (score["covered"], score["behaviors"], score["missed"]) == (1, 2, 2)
+    assert scoreboard.bars(score)[4][2:] == ("1 of 2 (50%)", "missed")
+    assert scoreboard.bars(score)[5][2:] == ("2", "missed")
+    labels["one"]["behaviors"]["b"] = "covered"
+    bars = scoreboard.bars(scoreboard.measure(tmp_path, {"one": REPORT}, {}, labels=labels))
+    assert bars[4][2:] == ("2 of 2 (100%)", "met")
+    assert bars[5][2:] == ("1", "missed")
+
+
+def test_omissions_need_a_decision_for_every_behavior_report(tmp_path):
+    reports = {"one": REPORT, "two": "another", "quiet": "background"}
+    for case in reports:
+        _case(tmp_path, case, [])
+    labels = {"one": {"behaviors": {"a": "gap"}}, "two": {"behaviors": {"b": "gap"}}, "quiet": {"nothing_to_hunt": True}}
+
+    def omission():
+        return scoreboard.bars(scoreboard.measure(tmp_path, reports, {}, labels=labels))[5][3]
+
+    assert omission() == "not measured"
+    labels["one"]["cannot_hunt"] = {"x": "gap"}
+    assert omission() == "not measured"
+    labels["two"]["cannot_hunt"] = {}
+    assert omission() == "met"
+    assert scoreboard.bars(row(1, 1, quote_found=1, behaviors=1, covered=1, missed=0))[5][3] == "not measured"
+
+
+@pytest.mark.parametrize("invalid", [{"c": "covered"}, {"c": "typo"}, {"": "gap"}, [], None])
+def test_invalid_cannot_hunt_labels_are_rejected(saved, invalid):
+    labels = {"case-a": {"behaviors": {"b": "covered"}, "cannot_hunt": invalid}}
+    with pytest.raises(ValueError):
+        scoreboard.measure(saved / "short", {"case-a": REPORT}, {}, labels=labels)

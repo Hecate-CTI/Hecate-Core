@@ -111,10 +111,11 @@ def test_verified_microsoft_cloud_fields_are_included_for_cloud_audit_only():
         "azure.signinlogs.properties.session_id",
         "azure.graphactivitylogs.properties.c_idtyp",
     } <= cloud
-    # Neither defined nor queried by Elastic's rules under these names.
+    # Neither defined nor queried by Elastic's rules under these names (or Entra sends a key/value list).
     undefined = {
         "azure.auditlogs.result",
         "azure.auditlogs.properties.target_resources.type",
+        "azure.auditlogs.properties.additional_details.user_agent",
     }
     assert not (undefined & cloud)
     assert "azure.signinlogs.properties.ip_address" not in cloud
