@@ -90,12 +90,38 @@ def _reject_cloud_endpoint_fields(fields: Dict[str, Any]) -> None:
 
 # Only explicit opposites. Vendor-specific action names and composite types
 # can describe more than one operation, so do not infer their meaning.
+# For each type, map a conflicting action to its counterpart in the same vocabulary.
 _OPPOSITE_ACTIONS = {
-    "creation": {"delete", "deleted", "deletion", "file_delete", "file_deleted", "file_deletion"},
-    "deletion": {"create", "created", "creation", "file_create", "file_created", "file_creation"},
-    "start": {"end", "ended", "stop", "stopped", "termination", "terminated", "process_end", "process_terminated"},
-    "end": {"start", "started", "process_start", "process_started"},
+    "creation": {
+        "delete": "create",
+        "deleted": "created",
+        "deletion": "creation",
+        "file_delete": "file_create",
+        "file_deleted": "file_created",
+        "file_deletion": "file_creation",
+    },
+    "deletion": {
+        "create": "delete",
+        "created": "deleted",
+        "creation": "deletion",
+        "file_create": "file_delete",
+        "file_created": "file_deleted",
+        "file_creation": "file_deletion",
+    },
+    "start": {
+        "end": "start",
+        "ended": "started",
+        "stop": "start",
+        "stopped": "started",
+        "termination": "start",
+        "terminated": "started",
+        "process_end": "process_start",
+        "process_terminated": "process_started",
+    },
+    "end": {"start": "end", "started": "ended", "process_start": "process_end", "process_started": "process_terminated"},
 }
+_REVERSE_TYPE = {"creation": "deletion", "deletion": "creation", "start": "end", "end": "start"}
+_REVERSE_DIRECTION = {"inbound": "outbound", "outbound": "inbound", "ingress": "egress", "egress": "ingress"}
 _LOCAL_RANGES = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
 
 
@@ -112,11 +138,11 @@ class _Contradiction(ValueError):
 def _reject_contradictions(fields: Dict[str, Any]) -> None:
     kind = _single_text(fields.get("event.type"))
     action = _single_text(fields.get("event.action"))
-    if action in _OPPOSITE_ACTIONS.get(kind, set()):
+    if action in _OPPOSITE_ACTIONS.get(kind, {}):
         raise _Contradiction(f"event.type {kind!r} contradicts event.action {action!r}")
 
     direction = _single_text(fields.get("network.direction"))
-    if direction not in {"inbound", "ingress", "outbound", "egress"}:
+    if direction not in _REVERSE_DIRECTION:
         return
     try:
         source = ipaddress.ip_address(_single_text(fields.get("source.ip")))
@@ -176,6 +202,34 @@ def _events(value: Any) -> List[Dict[str, Any]]:
     ]
 
 
+def _repair_linked_fields(fields: Dict[str, Any], field: str, before: Any) -> None:
+    """The match passed validation. Preserve the edit that introduced the contradiction."""
+
+    def replace(name: str, value: str) -> None:
+        fields[name] = [value] if isinstance(fields[name], list) else value
+
+    if field == "event.type":
+        kind = _single_text(fields[field])
+        replace("event.action", _OPPOSITE_ACTIONS[kind][_single_text(fields["event.action"])])
+    elif field == "event.action":
+        replace("event.type", _REVERSE_TYPE[_single_text(fields["event.type"])])
+    elif field in {"source.ip", "destination.ip"}:
+        replace("network.direction", _REVERSE_DIRECTION[_single_text(fields["network.direction"])])
+        address = field.removesuffix(".ip") + ".address"
+        if address in fields and _single_text(before) and _single_text(fields[address]) == _single_text(before):
+            replace(address, _single_text(fields[field]))
+    elif field == "network.direction":
+        # Ports, names and addresses belong to their endpoint, even if only one side has them.
+        endpoints = {key: fields.pop(key) for key in list(fields) if key.startswith(("source.", "destination."))}
+        known = elastic_fields()
+        for name, content in endpoints.items():
+            side, suffix = name.split(".", 1)
+            other = ("destination." if side == "source" else "source.") + suffix
+            if other not in known:
+                raise _Contradiction(f"cannot reverse network.direction without the unknown field {other}")
+            fields[other] = content
+
+
 def _near_miss(events: List[Dict[str, Any]], change: Any) -> Dict[str, Any]:
     if not isinstance(change, dict):
         raise ValueError("a near miss is not usable")
@@ -190,7 +244,12 @@ def _near_miss(events: List[Dict[str, Any]], change: Any) -> Dict[str, Any]:
         fields[str(field)] = value
     _keep_together(fields, str(field), before, value)
     changed = [*events[: number - 1], events[number - 1] | {"fields": fields}, *events[number:]]
-    return {"what": str(change.get("why") or ""), "events": _events(changed)}
+    near = {"what": str(change.get("why") or "")}
+    try:
+        return near | {"events": _events(changed)}
+    except _Contradiction as exc:
+        _repair_linked_fields(fields, str(field), before)
+        return near | {"events": _events(changed), "repair": {"change": change, "reason": str(exc)}}
 
 
 def _scenario(raw: Any) -> Dict[str, Any]:
