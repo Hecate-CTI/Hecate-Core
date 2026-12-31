@@ -79,9 +79,10 @@ def sample(run: Path, reports: dict[str, str], marks: dict[str, str]) -> list[di
 
 
 def _prompt_hash(result: dict[str, Any]) -> str:
-    """Use the generation record even when scoring on a later revision."""
+    """The first 12 characters, from the generation record. The secret scan takes a whole digest for a key."""
     value = result.get("prompt_sha256")
-    return value.lower() if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value) else "unknown"
+    whole = isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{12}(?:[0-9a-fA-F]{52})?", value)
+    return value[:12].lower() if whole else "unknown"
 
 
 def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[str, Any]:
@@ -224,9 +225,9 @@ def page(history: list[dict[str, Any]]) -> str:
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for index, row in enumerate(history):
-        prompt = _prompt_hash(row)[:12]
+        prompt = _prompt_hash(row)
         if row.get("prompt_hashes"):
-            prompt = "mixed (" + ", ".join(value[:12] for value in row["prompt_hashes"]) + ")"
+            prompt = "mixed (" + ", ".join(row["prompt_hashes"]) + ")"
         waiting = bool(row["marks_needed"])
         good = "-" if waiting else f"{per_report(row):.1f}"
         share = "-" if waiting or not row["marked"] else f"{row['good'] / row['marked']:.0%}"
