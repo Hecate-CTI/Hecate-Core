@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any, Dict, List
 
-from hecate_agent.core.report_hunts import MAX_TOKENS, _public_only, elastic_fields
+from hecate_agent.core.report_hunts import MAX_TOKENS, _public_only, elastic_fields, field_text
 
 # More than any sensible threshold, and few enough for a small lab.
 MOST_REPEATS = 2_000
@@ -170,7 +170,7 @@ def write_events(report: str, hunts: List[Dict[str, Any]], provider: Any) -> Lis
     text = "\n\n".join(
         (
             PROMPT,
-            f"FIELDS\n{' '.join(sorted(elastic_fields()))}",
+            field_text(),
             f"BEHAVIOURS\n{json.dumps(behaviours, indent=1, ensure_ascii=False)}",
             f"REPORT\n{report}",
         )

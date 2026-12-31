@@ -81,7 +81,6 @@ def test_verified_microsoft_cloud_fields_are_included_for_cloud_audit_only():
         "azure.signinlogs.caller_ip_address",
         "azure.signinlogs.properties.status.error_code",
         "azure.auditlogs.properties.initiated_by.user.ipAddress",
-        "azure.auditlogs.properties.target_resources.modified_properties.new_value",
         "azure.graphactivitylogs.result_signature",
         "client.ip",
     }
@@ -105,5 +104,13 @@ def test_verified_microsoft_cloud_fields_are_included_for_cloud_audit_only():
         "azure.graphactivitylogs.properties.user_agent",
     }
     assert not (moved_or_removed & cloud)
+    # The integration does not define these.
+    undefined = {
+        "o365.audit.ChatThreadId",
+        "azure.auditlogs.result",
+        "azure.auditlogs.properties.target_resources.type",
+        "azure.graphactivitylogs.properties.c_idtyp",
+    }
+    assert not (undefined & cloud)
     assert "azure.signinlogs.properties.ip_address" not in cloud
     assert "azure.graphactivitylogs.properties.response_status_code" not in cloud

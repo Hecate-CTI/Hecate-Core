@@ -61,15 +61,18 @@ _ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
 # SourceFile*/SourceRelativeUrl -> file.*, TeamName -> group.name,
 # azure.signinlogs status.failure_reason/status.additional_details, and
 # azure.graphactivitylogs request_uri/user_agent) are excluded so queries match
-# indexed documents. Bare m365.* is NOT an official Elastic namespace.
+# indexed documents. Checked against elastic/integrations at 10d7615. Names with a number
+# in them, such as target_resources.0.type, are left out: EQL cannot read them as is.
+# Bare m365.* is NOT an official Elastic namespace.
 _ELASTIC_MICROSOFT_CLOUD = _fields(
     """
-    client.address client.ip
+    client.address client.ip file.directory file.extension group.name session.id
+    source.as.organization.name source.geo.country_iso_code user.email user.target.id
     o365.audit.Actor.ID o365.audit.Actor.Type o365.audit.ActorUserId
     o365.audit.AppAccessContext.AADSessionId o365.audit.AppAccessContext.ClientAppId
     o365.audit.AppAccessContext.ClientAppName o365.audit.AppAccessContext.UniqueTokenId
     o365.audit.ApplicationDisplayName o365.audit.ApplicationId
-    o365.audit.ChannelGuid o365.audit.ChannelName o365.audit.ChatThreadId
+    o365.audit.ChannelName
     o365.audit.ClientAppId o365.audit.ErrorNumber o365.audit.ItemType
     o365.audit.LogonError o365.audit.ObjectId o365.audit.RecordType
     o365.audit.ResultStatus o365.audit.Site o365.audit.SiteUrl
@@ -89,6 +92,12 @@ _ELASTIC_MICROSOFT_CLOUD = _fields(
     azure.signinlogs.properties.user_display_name azure.signinlogs.properties.user_id
     azure.signinlogs.properties.user_principal_name azure.signinlogs.properties.user_type
     azure.signinlogs.result_description azure.signinlogs.result_type
+    azure.signinlogs.properties.authentication_protocol azure.signinlogs.properties.authentication_requirement
+    azure.signinlogs.properties.device_detail.device_id azure.signinlogs.properties.device_detail.is_managed
+    azure.signinlogs.properties.incoming_token_type azure.signinlogs.properties.risk_level_during_signin
+    azure.signinlogs.properties.risk_state o365.audit.ExternalAccess o365.audit.Parameters.AccessRights
+    o365.audit.Parameters.ForwardAsAttachmentTo o365.audit.Parameters.ForwardTo o365.audit.Parameters.RedirectTo
+    azure.auditlogs.properties.category azure.auditlogs.properties.result_reason
     azure.auditlogs.category azure.auditlogs.operation_name
     azure.auditlogs.properties.activity_display_name
     azure.auditlogs.properties.additional_details.key
@@ -102,22 +111,14 @@ _ELASTIC_MICROSOFT_CLOUD = _fields(
     azure.auditlogs.properties.initiated_by.user.id
     azure.auditlogs.properties.initiated_by.user.ipAddress
     azure.auditlogs.properties.initiated_by.user.userPrincipalName
-    azure.auditlogs.properties.target_resources.display_name
-    azure.auditlogs.properties.target_resources.id
-    azure.auditlogs.properties.target_resources.modified_properties.display_name
-    azure.auditlogs.properties.target_resources.modified_properties.new_value
-    azure.auditlogs.properties.target_resources.modified_properties.old_value
-    azure.auditlogs.properties.target_resources.type
-    azure.auditlogs.result azure.auditlogs.result_reason
     azure.graphactivitylogs.category azure.graphactivitylogs.operation_name
-    azure.graphactivitylogs.properties.app_id azure.graphactivitylogs.properties.c_idtyp
+    azure.graphactivitylogs.properties.app_id
     azure.graphactivitylogs.properties.client_auth_method
     azure.graphactivitylogs.properties.identity_provider
     azure.graphactivitylogs.properties.roles
     azure.graphactivitylogs.properties.scopes azure.graphactivitylogs.properties.service_principal_id
     azure.graphactivitylogs.properties.sign_in_activity_id
-    azure.graphactivitylogs.properties.source_asn azure.graphactivitylogs.properties.token_issued_at
-    azure.graphactivitylogs.properties.user_principal_object_id
+    azure.graphactivitylogs.properties.token_issued_at
     azure.graphactivitylogs.result_signature
     """
 )
