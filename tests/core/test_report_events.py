@@ -115,3 +115,30 @@ def test_an_unusable_repeat_is_a_problem(wrong):
 def test_a_huge_repeat_is_capped_so_the_lab_can_hold_it():
     (found,), _ = write(GOOD | {"events": [WRITE | {"repeat": 32000, "every_seconds": 0.004}]})
     assert found["match"][0]["repeat"] == report_events.MOST_REPEATS
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("process.name", "calc.exe", {"process.name": "calc.exe", "process.executable": "C:\\Tools\\calc.exe"}),
+        ("process.executable", "D:\\x\\calc.exe", {"process.name": "calc.exe", "process.executable": "D:\\x\\calc.exe"}),
+        ("process.name", None, {}),
+    ],
+)
+def test_a_near_miss_changes_a_name_and_its_path_together(field, value, expected):
+    """A real event never names one program and gives the path of another."""
+    start = {
+        "after_seconds": 0,
+        "fields": {"event.category": "process", "process.name": "a.exe", "process.executable": "C:\\Tools\\A.exe"},
+    }
+    (found,), _ = write(GOOD | {"events": [start], "near_misses": [{"event": 1, "field": field, "value": value, "why": "x"}]})
+    assert found["near_misses"][0]["events"][0]["fields"] == {"event.category": "process"} | expected
+    assert found["match"][0]["fields"] == start["fields"]
+
+
+def test_a_path_that_names_something_else_is_left_alone():
+    start = {"after_seconds": 0, "fields": {"file.name": "a.txt", "file.path": "/tmp/other"}}
+    (found,), _ = write(
+        GOOD | {"events": [start], "near_misses": [{"event": 1, "field": "file.name", "value": "b.txt", "why": "x"}]}
+    )
+    assert found["near_misses"][0]["events"][0]["fields"] == {"file.name": "b.txt", "file.path": "/tmp/other"}

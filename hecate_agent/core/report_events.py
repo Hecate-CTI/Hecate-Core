@@ -2,12 +2,14 @@
 
 If the writer saw a query, a match would only show that the query matches itself. It gets the
 report, and each hunt's title and quote. Code builds every near miss from the real activity by
-changing one field, so a query that still matches ignores that field.
+changing one field, so a query that still matches ignores that field. A name and its path change
+together, because no real event names one program and gives the path of another.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List
 
 from hecate_agent.core.report_hunts import MAX_TOKENS, _public_only, elastic_fields
@@ -30,6 +32,32 @@ If you cannot write events for a behaviour with the listed fields, leave it out.
 Answer with JSON only:
 {"scenarios": [{"number": 1, "events": [{"after_seconds": 0, "fields": {"event.category": "", "event.type": ""}}], "near_misses": [{"event": 1, "field": "", "value": "", "why": ""}], "lookalike": {"what": "", "events": []}}]}
 """
+
+
+_PATH_OF = {
+    "process.name": "process.executable",
+    "process.parent.name": "process.parent.executable",
+    "file.name": "file.path",
+}
+_NAME_OF = {path: name for name, path in _PATH_OF.items()}
+
+
+def _keep_together(fields: Dict[str, Any], field: str, before: Any, value: Any) -> None:
+    """After ``field`` changed, change the path or name that said the same thing."""
+    twin = _PATH_OF.get(field) or _NAME_OF.get(field)
+    old = fields.get(twin) if twin else None
+    if not twin or not isinstance(old, str) or not isinstance(before, str):
+        return
+    path, name = (old, before) if field in _PATH_OF else (before, old)
+    folder, last = re.fullmatch(r"(.*[\\/])?([^\\/]*)", path, re.DOTALL).groups()  # type: ignore[union-attr]
+    if last.lower() != name.lower():
+        return
+    if not isinstance(value, str):
+        del fields[twin]
+    elif field in _PATH_OF:
+        fields[twin] = (folder or "") + value
+    else:
+        fields[twin] = re.split(r"[\\/]", value)[-1]
 
 
 def _number(value: Any) -> bool:
@@ -85,6 +113,7 @@ def _near_miss(events: List[Dict[str, Any]], change: Any) -> Dict[str, Any]:
         raise ValueError("a near miss changes nothing")
     if value is not None:
         fields[str(field)] = value
+    _keep_together(fields, str(field), before, value)
     changed = [*events[: number - 1], events[number - 1] | {"fields": fields}, *events[number:]]
     return {"what": str(change.get("why") or ""), "events": _events(changed)}
 
