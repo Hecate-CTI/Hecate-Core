@@ -384,6 +384,30 @@ def _escape_cql_regex(pattern: str) -> str:
     return "".join(out)
 
 
+# Sysmon IDs are provider-specific. A Windows product alone does not imply Sysmon.
+_SYSMON_EVENT_IDS = {"process_creation": 1, "file_event": 11, "network_connection": 3}
+_SYSMON_SOURCE = (
+    "("
+    + " OR ".join(
+        f'{field}="{pattern}"'
+        for field in ("source", "sourcetype")
+        for pattern in ("*Microsoft-Windows-Sysmon/Operational", "Sysmon", "*:Sysmon", "Sysmon:*")
+    )
+    + ")"
+)
+_NON_SYSMON = f"NOT {_SYSMON_SOURCE}"
+
+
+def _scope_splunk_event(query: str, code: int, sysmon_only: bool) -> str:
+    """Scope the whole base search without moving filters across SPL pipeline stages."""
+    event = f"(EventCode={code} OR EventID={code})"
+    guard = f"{_SYSMON_SOURCE} AND {event}" if sysmon_only else f"({_NON_SYSMON} OR {event})"
+    base, pipe, stages = query.partition("\n|")
+    if base.strip() not in {"", "*"}:
+        guard += f" AND ({base})"
+    return guard + pipe + stages
+
+
 def _has_windows_os_predicate(query: str) -> bool:
     """True when an EQL query contains an unquoted host.os.type Windows filter."""
     pos = 0
@@ -1359,6 +1383,15 @@ class SigmaTranspiler:
                 self._declared.fields = declared
                 query = self._transpile_single_target(normalized, target)
         validation = self.validator.validate(target, query)
+        # Derive the warning from the emitted mixed-source guard even on cache hits.
+        if target == self.TARGET_SPLUNK and _NON_SYSMON in query:
+            validation.issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    code="SPLUNK_EVENT_SCOPE",
+                    message="Only recognized Sysmon events are restricted by ID. Verify event types for other sources.",
+                )
+            )
         if "x_hecate_file_activity" in rule_yaml and target not in {self.TARGET_ELASTIC, self.TARGET_MDE}:
             try:
                 docs = [doc for doc in yaml.safe_load_all(rule_yaml) if isinstance(doc, dict)]
@@ -1870,7 +1903,12 @@ class SigmaTranspiler:
                     for r in col.rules
                 )
             )
+            source = col.rules[0].logsource if col.rules else None
+            code = _SYSMON_EVENT_IDS.get((source.category or "").lower()) if source else None
+            sysmon_only = bool(source and (source.service or "").lower() == "sysmon")
             queries = sp_backend.convert(col)
+            if code is not None:
+                queries = [_scope_splunk_event(q, code, sysmon_only) for q in queries]
             if image_dns:
                 queries = [scope_spl_dns(q) for q in queries]
             if not queries:
