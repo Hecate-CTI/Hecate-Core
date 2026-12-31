@@ -342,6 +342,22 @@ def test_a_signature_field_elastic_does_not_have_is_sent_back():
     assert any("process.code_signature.signed" in problem for problem in report_hunts.problems(checked))
 
 
+def test_audit_additional_details_user_agent_is_sent_back_and_traps_are_documented():
+    query = 'any where event.dataset == "azure.auditlogs" and azure.auditlogs.properties.additional_details.user_agent : "x"'
+    checked = report_hunts.check_hunt(GOOD | {"query": query}, REPORT) | {"query": query}
+    assert any(
+        "azure.auditlogs.properties.additional_details.user_agent" in problem
+        for problem in report_hunts.problems(checked)
+    )
+    text = report_hunts.field_text()
+    assert 'azure.auditlogs.category is always "AuditLogs"' in text
+    assert "o365.audit.UserKey" in text
+    assert "o365.audit.SiteUrl" in text
+    assert "client_auth_method is an integer" in text
+    assert "aws.cloudtrail.request_parameters is a JSON string" in text
+    assert "ProcessId, ProcessName, IpAddress and WorkstationName are removed" in text
+
+
 def test_the_model_is_told_which_file_events_each_system_records():
     lines = {line.split(":")[0]: line for line in report_hunts.field_text().splitlines() if line.startswith("- ")}
     assert "creation" in lines["- windows"] and "overwrite" in lines["- windows"]
