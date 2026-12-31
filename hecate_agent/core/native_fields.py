@@ -64,6 +64,8 @@ _ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
 # azure.graphactivitylogs request_uri/user_agent) are excluded so queries match
 # indexed documents. Checked against elastic/integrations at 10d7615. Names with a number
 # in them, such as target_resources.0.type, are left out: EQL cannot read them as is.
+# azure.auditlogs.category is left out because it is always "AuditLogs", and
+# additional_details.user_agent because Entra sends a list there, so it is never filled in.
 # Bare m365.* is NOT an official Elastic namespace.
 _ELASTIC_MICROSOFT_CLOUD = _fields(
     """
@@ -99,7 +101,7 @@ _ELASTIC_MICROSOFT_CLOUD = _fields(
     azure.signinlogs.properties.risk_state o365.audit.ExternalAccess o365.audit.Parameters.AccessRights
     o365.audit.Parameters.ForwardAsAttachmentTo o365.audit.Parameters.ForwardTo o365.audit.Parameters.RedirectTo
     azure.auditlogs.properties.category azure.auditlogs.properties.result_reason
-    azure.auditlogs.category azure.auditlogs.operation_name
+    azure.auditlogs.operation_name
     azure.auditlogs.properties.activity_display_name
     azure.auditlogs.properties.additional_details.key
     azure.auditlogs.properties.additional_details.value
