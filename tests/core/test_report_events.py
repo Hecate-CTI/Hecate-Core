@@ -369,3 +369,81 @@ def test_a_flow_that_cannot_be_reversed_with_known_fields_drops_only_that_near_m
     assert not scenario["problems"] and len(scenario["near_misses"]) == 1
     (drop,) = scenario["dropped_near_misses"]
     assert drop["change"] == reverse and "destination.geo.country_iso_code" in drop["reason"]
+
+
+CONNECT = {
+    "event.category": "network",
+    "event.type": "start",
+    "event.action": "connection_attempted",
+    "event.dataset": "endpoint.events.network",
+    "host.id": "h1",
+    "host.os.type": "windows",
+    "user.name": "ana",
+    "process.entity_id": "p1",
+    "process.name": "settings.exe",
+    "process.executable": "C:\\Temp\\settings.exe",
+    "destination.ip": "8.8.8.8",
+}
+STARTED = {
+    "event.category": "process",
+    "event.type": "start",
+    "event.action": "start",
+    "event.dataset": "endpoint.events.process",
+} | {name: CONNECT[name] for name in CONNECT if name.startswith(("host.", "user.", "process."))}
+
+
+def endpoint(*events, near=None, lookalike=None):
+    (found,), _ = write(
+        GOOD
+        | {
+            "events": [{"after_seconds": n * 5, "fields": fields} for n, fields in enumerate(events)],
+            "near_misses": [near or {"event": 1, "field": "destination.ip", "value": "1.1.1.1", "why": "x"}],
+            "lookalike": {"what": "y", "events": [{"after_seconds": 0, "fields": lookalike or OPEN["fields"]}]},
+        }
+    )
+    assert found["problems"] == []
+    return found
+
+
+def test_a_program_seen_only_in_later_events_gets_the_start_it_must_have_had():
+    found = endpoint(CONNECT, CONNECT)
+    start, *rest = found["match"]
+    assert start == {"after_seconds": 0, "fields": STARTED, "added": "process start"}
+    assert [event["after_seconds"] for event in rest] == [1, 6]
+    assert [event["fields"] for event in rest] == [CONNECT, CONNECT]
+
+
+def test_near_misses_and_lookalikes_get_a_start_that_fits_their_own_events():
+    benign = CONNECT | {
+        "process.entity_id": "p2",
+        "process.name": "updater.exe",
+        "process.executable": "C:\\Temp\\updater.exe",
+    }
+    near = {"event": 1, "field": "process.name", "value": "chrome.exe", "why": "another program"}
+    found = endpoint(CONNECT, near=near, lookalike=benign)
+    for events, name in ((found["near_misses"][0]["events"], "chrome.exe"), (found["lookalike"]["events"], "updater.exe")):
+        assert events[0]["added"] == "process start"
+        assert events[0]["fields"]["process.executable"] == f"C:\\Temp\\{name}"
+
+
+def test_a_near_miss_that_breaks_the_link_to_the_program_does_not_get_a_new_start():
+    near = {"event": 2, "field": "process.entity_id", "value": "p9", "why": "another process"}
+    events = endpoint(CONNECT, CONNECT, near=near)["near_misses"][0]["events"]
+    assert [event["fields"]["process.entity_id"] for event in events if "added" in event] == ["p1"]
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        (STARTED, CONNECT),
+        ({name: value for name, value in CONNECT.items() if name != "process.entity_id"},),
+        ({name: value for name, value in CONNECT.items() if name != "host.os.type"},),
+    ],
+)
+def test_no_start_is_added_when_it_is_there_or_the_program_is_not_known(events):
+    assert [event["fields"] for event in endpoint(*events)["match"]] == list(events)
+
+
+def test_a_start_for_another_source_does_not_claim_to_come_from_elastic_defend():
+    start = endpoint(CONNECT | {"event.dataset": "windows.sysmon_operational"})["match"][0]
+    assert "event.dataset" not in start["fields"] and start["fields"]["event.type"] == "start"
