@@ -8,7 +8,8 @@
 The main number is good hunts per report. A good hunt passes every automatic check and a
 person said they would run it as is or after minor edits. A run is compared with the best
 earlier run on the same reports, so a slow decline shows. A change that chance could
-explain is reported as no clear change. No model is called and no report text is saved.
+explain is reported as no clear change. Run lab.py first: Elasticsearch, not the parser,
+decides whether a query works. No model is called and no report text is saved.
 """
 
 from __future__ import annotations
@@ -51,9 +52,14 @@ def _hunts(run: Path, reports: dict[str, str]) -> list[dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for result in sorted(run.glob("*/result.json")):
         case = result.parent.name
+        lab_file = result.parent / "lab.json"
+        lab = json.loads(lab_file.read_text()) if lab_file.exists() else {}
         for hunt in review.hunts(result.parent):
             key = hunt_key(case, hunt["query"])
-            found.setdefault(key, {"key": key, "case": case, "query": hunt["query"], **checks.check(hunt, reports[case])})
+            checked = {"key": key, "case": case, "query": hunt["query"], "lab": False, **checks.check(hunt, reports[case])}
+            if hunt["query"] in lab:  # Elasticsearch decides, not the parser
+                checked |= {"lab": True, "parses": not lab[hunt["query"]]}
+            found.setdefault(key, checked)
     return list(found.values())
 
 
@@ -79,8 +85,8 @@ def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[s
     hunts = _hunts(run, reports)
     chosen = _to_mark(hunts, marks)
     marked = [hunt for hunt in chosen if hunt["key"] in marks]
-    usable = [hunt for hunt in marked if marks[hunt["key"]] in review.MARKS[:2]]
-    good = [hunt for hunt in usable if hunt["parses"] is not False and not hunt["unknown_fields"] and hunt["quote_in_report"]]
+    usable = [hunt for hunt in marked if marks[hunt["key"]] in review.MARKS[:2] and hunt["parses"] is not False]
+    good = [hunt for hunt in usable if not hunt["unknown_fields"] and hunt["quote_in_report"]]
     return {
         "version": run.name,
         "reports": len(results),
@@ -89,6 +95,7 @@ def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[s
         "failed_runs": sum(result["outcome"] not in ("ok", "draft_created") for result in results.values()),
         "hunts": len(hunts),
         "parse_failed": sum(hunt["parses"] is False for hunt in hunts),
+        "lab_checked": sum(hunt["lab"] for hunt in hunts),
         "parse_not_checked": sum(hunt["parses"] is None for hunt in hunts),
         "unknown_fields": sum(bool(hunt["unknown_fields"]) for hunt in hunts),
         "quote_found": sum(hunt["quote_in_report"] for hunt in hunts),
@@ -161,14 +168,16 @@ def bars(row: dict[str, Any] | None) -> list[tuple[str, str, str, str]]:
             (f"{count} of {total} ({count / total:.0%})", "met" if count / total >= least else "missed") if total else nothing
         )
 
-    fields = usable = quote = nothing
+    fields = usable = quote = ran = nothing
     if row:
+        if row.get("lab_checked") == row["hunts"]:
+            ran = share(row["hunts"] - row["parse_failed"], row["hunts"], 1.0)
         fields = (str(row["unknown_fields"]), "missed" if row["unknown_fields"] else "met")
         if not row["marks_needed"]:
             usable = share(row["usable"], row["marked"], 0.8)
         quote = (share(row["quote_found"], row["hunts"], 0.95)[0] + " found; support not marked", "not measured")
     return [
-        ("Parse and run in the lab", "100%", *nothing),
+        ("Parse and run in the lab", "100%", *ran),
         ("Hunts using unknown fields", "0", *fields),
         ("Quote is in the report and supports the hunt", "at least 95%", *quote),
         ("Would run as is or after minor edits", "at least 80%", *usable),

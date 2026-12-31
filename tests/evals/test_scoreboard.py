@@ -120,3 +120,27 @@ def test_the_page_shows_the_main_number_and_no_report_text():
     assert "0 of 7" in page
     assert "No unseen run yet" in page
     assert "11.7" in page
+
+
+def test_the_lab_overrules_the_parser_and_a_refused_query_is_not_good(saved):
+    """The parser passes queries that Elasticsearch refuses, and refuses some that it runs."""
+    run, reports = saved / "short", {"case-a": REPORT}
+    queries = [hunt["query"] for hunt in json.loads((run / "case-a/result.json").read_text())["hunts"]]
+    marks = {scoreboard.hunt_key("case-a", query): "run as is" for query in queries}
+    before = scoreboard.measure(run, reports, marks)
+    assert before["lab_checked"] == 0
+    results = {query: "" for query in queries} | {queries[0]: "1st argument must be [ip]"}
+    (run / "case-a/lab.json").write_text(json.dumps(results))
+    after = scoreboard.measure(run, reports, marks)
+    assert (after["lab_checked"], after["parse_failed"]) == (len(queries), 1)
+    assert after["good"] == before["good"] - 1
+    assert after["usable"] == before["usable"] - 1  # nobody can run it, whatever its mark
+    states = {name: (result, state) for name, _, result, state in scoreboard.bars(after)}
+    assert states["Parse and run in the lab"] == ("8 of 9 (89%)", "missed")
+
+
+def test_a_run_only_partly_checked_in_the_lab_does_not_meet_that_bar():
+    states = {name: state for name, _, _, state in scoreboard.bars(row(8, 8, quote_found=8, lab_checked=7))}
+    assert states["Parse and run in the lab"] == "not measured"
+    states = {name: state for name, _, _, state in scoreboard.bars(row(8, 8, quote_found=8, lab_checked=8))}
+    assert states["Parse and run in the lab"] == "met"

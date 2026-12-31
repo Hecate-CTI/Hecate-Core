@@ -2,18 +2,18 @@
 
 Written by `evals/compare/scoreboard.py`; do not edit by hand.
 
-**Finish line: 0 of 7 bars met on reports Hecate has never seen.** No unseen run yet.
+**Finish line: 2 of 7 bars met on reports Hecate has never seen.**
 
-**Latest run: FORWARD.** Good hunts per report 12.3 to 13.3, share that are good 86% to 100%.
+**Latest run: FIRST RUN.** Nothing earlier on these reports to compare with.
 
 ## Finish line
 
 | Measure | Bar | Result | State |
 |---|---|---|---|
-| Parse and run in the lab | 100% |  | not measured |
-| Hunts using unknown fields | 0 |  | not measured |
-| Quote is in the report and supports the hunt | at least 95% |  | not measured |
-| Would run as is or after minor edits | at least 80% |  | not measured |
+| Parse and run in the lab | 100% | 58 of 61 (95%) | missed |
+| Hunts using unknown fields | 0 | 0 | met |
+| Quote is in the report and supports the hunt | at least 95% | 61 of 61 (100%) found; support not marked | not measured |
+| Would run as is or after minor edits | at least 80% | 13 of 14 (93%) | met |
 | Labelled behaviors covered | at least 60% |  | not measured |
 | Labelled behaviors neither covered nor listed | 0 |  | not measured |
 | Reports with nothing to hunt that get no hunts | 3 of 3 |  | not measured |
@@ -30,3 +30,4 @@ Each run is compared with the best earlier run on the same reports.
 | 2026-12-30 | prompt | 3 development | 12.3 | 86% | 43 | 35 | $0.32 | FORWARD | Step 5: one short prompt |
 | 2026-12-30 | report-hunts | 3 development | 10.9 | 93% | 35 | 26 | $0.35 | NO CLEAR CHANGE | Phase 2: report-hunts generator with checks and one repair |
 | 2026-12-30 | report-hunts | 3 development | 13.3 | 100% | 40 | 22 | $0.35 | FORWARD | Precise events, exact names, quotes that fit; event.category added |
+| 2026-12-30 | report-hunts | 3 unseen | 18.9 | 93% | 61 | 32 | $0.44 | FIRST RUN | First unseen reports: Linux, Windows and Microsoft 365 |
