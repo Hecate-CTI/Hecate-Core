@@ -182,3 +182,123 @@ def test_cloud_events_cannot_include_endpoint_only_fields(dataset, bad_field, ba
         }
     )
     assert good_found["problems"] == []
+
+
+def change_one(fields, name, value):
+    event = {"after_seconds": 0, "fields": fields}
+    change = {"event": 1, "field": name, "value": value, "why": "different activity"}
+    (scenario,), _ = write(GOOD | {"events": [event], "near_misses": [change]})
+    return scenario
+
+
+@pytest.mark.parametrize(
+    ("event_type", "action", "field", "value"),
+    [
+        ("creation", "creation", "event.type", "deletion"),
+        ("deletion", "deleted", "event.action", "create"),
+        (["creation"], "file_creation", "event.type", ["deletion"]),
+        ("start", "start", "event.type", "end"),
+        ("end", "end", "event.action", "start"),
+    ],
+)
+def test_contradictory_action_and_type_in_near_miss(event_type, action, field, value):
+    result = change_one({"event.type": event_type, "event.action": action}, field, value)
+    assert not result["problems"] and not result["near_misses"]
+    (drop,) = result["dropped_near_misses"]
+    assert all(name in drop["reason"] for name in ("event.type", "event.action"))
+
+
+@pytest.mark.parametrize(
+    ("direction", "source", "destination", "field", "value"),
+    [
+        ("outbound", "10.0.0.3", "8.8.8.8", "network.direction", "inbound"),
+        ("ingress", "1.1.1.1", "192.168.1.3", "network.direction", "egress"),
+        ("inbound", "1.1.1.1", "8.8.8.8", "source.ip", "172.16.0.1"),
+        ("outbound", "8.8.8.8", "1.1.1.1", "destination.ip", "192.168.1.3"),
+        ("egress", "fd00::1", "2606:4700:4700::1111", "network.direction", "ingress"),
+    ],
+)
+def test_near_miss_conflicts_with_address_direction(direction, source, destination, field, value):
+    fields = {"network.direction": direction, "source.ip": source, "destination.ip": destination}
+    result = change_one(fields, field, value)
+    assert not result["problems"] and not result["near_misses"]
+    (drop,) = result["dropped_near_misses"]
+    assert all(name in drop["reason"] for name in fields)
+
+
+@pytest.mark.parametrize(
+    ("source", "destination"),
+    [
+        ("10.0.0.3", "192.168.1.1"),
+        ("1.1.1.1", "8.8.8.8"),
+        ("192.0.2.1", "8.8.8.8"),
+        ("127.0.0.1", "8.8.8.8"),
+        ("100.64.0.2", "8.8.8.8"),
+        ("10.0.0.3", "224.0.0.1"),
+        ("10.0.0.3", "2606:4700:4700::1111"),
+        ("invalid", "8.8.8.8"),
+        (["10.0.0.3", "1.1.1.1"], "8.8.8.8"),
+    ],
+)
+def test_uncertain_ip_pairs_do_not_imply_direction(source, destination):
+    fields = {"source.ip": source, "destination.ip": destination}
+    assert change_one(fields, "network.direction", "inbound")["near_misses"]
+
+
+@pytest.mark.parametrize(
+    ("event_type", "action"),
+    [
+        ("change", "rename"),
+        ("deletion", "policy-creation"),
+        ("start", "creation"),
+        ("creation", "created"),
+        (["creation", "deletion"], "creation"),
+        ("access", "connection_attempted"),
+    ],
+)
+def test_compatible_or_uncertain_actions_are_accepted(event_type, action):
+    assert change_one({"event.type": event_type}, "event.action", action)["near_misses"]
+
+
+def test_problem_is_local_to_one_scenario_in_a_batch():
+    bad = GOOD | {
+        "lookalike": {"events": [{"after_seconds": 0, "fields": {"event.type": "deletion", "event.action": "creation"}}]}
+    }
+    (first, second), _ = write(bad, GOOD | {"number": 2}, hunts=(HUNT, HUNT))
+    assert first["problems"] and not first["match"]
+    assert second["match"] and not second["problems"]
+
+
+@pytest.mark.parametrize("position", [1, 2])
+def test_one_contradictory_near_miss_keeps_the_hunt_testable(position):
+    created = WRITE | {"fields": WRITE["fields"] | {"event.type": "creation", "event.action": "creation"}}
+    bad = {"event": 1, "field": "event.type", "value": "deletion", "why": "file removed"}
+    changes = list(GOOD["near_misses"])
+    changes.insert(position - 1, bad)
+    (scenario,), _ = write(GOOD | {"events": [created, OPEN], "near_misses": changes})
+
+    # Runner tests the hunt against these controls only when problems is empty.
+    assert scenario["problems"] == []
+    assert scenario["match"] == [created, OPEN]
+    assert scenario["lookalike"] == GOOD["lookalike"]
+    renamed = created | {"fields": created["fields"] | {"file.name": "a.txt"}}
+    assert scenario["near_misses"] == [{"what": "not a document", "events": [renamed, OPEN]}]
+    (drop,) = scenario["dropped_near_misses"]
+    assert drop["number"] == position and drop["change"] == bad
+    assert "event.type" in drop["reason"] and "event.action" in drop["reason"]
+
+
+def test_contradictory_match_is_still_a_blocking_problem():
+    bad = WRITE | {"fields": WRITE["fields"] | {"event.type": "deletion", "event.action": "creation"}}
+    (scenario,), _ = write(GOOD | {"events": [bad]})
+    assert "event.action" in scenario["problems"][0]
+    assert not scenario["match"] and not scenario["near_misses"] and scenario["lookalike"] is None
+
+
+def test_dropping_all_contradictory_near_misses_keeps_the_match_and_lookalike():
+    created = WRITE | {"fields": WRITE["fields"] | {"event.type": "creation", "event.action": "creation"}}
+    changes = [{"event": 1, "field": field, "value": "deletion"} for field in ("event.type", "event.action")]
+    (scenario,), _ = write(GOOD | {"events": [created], "near_misses": changes})
+    assert not scenario["problems"] and not scenario["near_misses"]
+    assert scenario["match"] == [created] and scenario["lookalike"] == GOOD["lookalike"]
+    assert [drop["change"] for drop in scenario["dropped_near_misses"]] == changes
