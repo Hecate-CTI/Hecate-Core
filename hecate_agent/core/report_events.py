@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any, Dict, List
 
-from hecate_agent.core.report_hunts import MAX_TOKENS, _public_only, elastic_fields
+from hecate_agent.core.report_hunts import MAX_TOKENS, _public_only, elastic_fields, field_text
 
 # More than any sensible threshold, and few enough for a small lab.
 MOST_REPEATS = 2_000
@@ -21,7 +21,7 @@ PROMPT = """You write test events for threat hunts in Elastic. Below are a threa
 
 For each behaviour, write three things.
 
-1. events: what the victim's own systems would record if the behaviour happened as the report describes it, in order, with the seconds since the first event. Write each event as an Elastic integration such as Elastic Defend, Sysmon, Windows Security, auditd or a web server would record it: fill in every listed field that source records, not only those the behaviour is about. Always include event.category, event.type, host.id and host.os.type, and process.entity_id where there is a process. Use the report's values where it gives them and realistic ones where it does not. One action often leaves one event; write several only if the behaviour is several actions. If the same event happens many times, write it once and add repeat, how many times it happens, and every_seconds, the time between two of them, at the rate the report gives.
+1. events: what the victim's own systems would record if the behaviour happened as the report describes it, in order, with the seconds since the first event. Write each event as an Elastic integration such as Elastic Defend, Sysmon, Windows Security, auditd or a web server would record it: fill in every listed field that source records, not only those the behaviour is about. Always include event.category and event.type, and process.entity_id where there is a process. Include host.id and host.os.type unless it is a cloud log, which records an account and not a computer. Use the report's values where it gives them and realistic ones where it does not. One action often leaves one event; write several only if the behaviour is several actions. If the same event happens many times, write it once and add repeat, how many times it happens, and every_seconds, the time between two of them, at the rate the report gives.
 
 2. near_misses: two changes that each turn this into something else. Each changes one field of one event so that it is no longer the behaviour. Use null to remove the field. Do not change a detail the attacker could vary freely.
 
@@ -146,7 +146,7 @@ def write_events(report: str, hunts: List[Dict[str, Any]], provider: Any) -> Lis
     text = "\n\n".join(
         (
             PROMPT,
-            f"FIELDS\n{' '.join(sorted(elastic_fields()))}",
+            field_text(),
             f"BEHAVIOURS\n{json.dumps(behaviours, indent=1, ensure_ascii=False)}",
             f"REPORT\n{report}",
         )

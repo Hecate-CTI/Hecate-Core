@@ -52,6 +52,37 @@ _ECS = _fields(
 _ELASTIC_SYSMON = _fields("file.code_signature.signed")
 # Elastic AWS integration, cloudtrail data stream, fields/fields.yml.
 _ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
+# Microsoft cloud logs in Elastic, from each data stream's fields/*.yml and ingest pipeline
+# (github.com/elastic/integrations at 10d7615, packages o365 and azure). Many defined fields are moved
+# during ingest, such as o365.audit.Operation to event.action, so only those that remain are here.
+# Names with a number in them, such as target_resources.0.type, are left out: EQL cannot read them as is.
+ELASTIC_MICROSOFT = _fields(
+    """
+    destination.address file.directory file.extension group.name session.id source.as.organization.name
+    source.geo.country_iso_code user.email user.target.id
+    o365.audit.ApplicationDisplayName o365.audit.ApplicationId o365.audit.ChannelName o365.audit.ClientAppId
+    o365.audit.ExternalAccess o365.audit.ItemType o365.audit.LogonError o365.audit.ObjectId
+    o365.audit.Parameters.AccessRights o365.audit.Parameters.ForwardAsAttachmentTo o365.audit.Parameters.ForwardTo
+    o365.audit.Parameters.RedirectTo o365.audit.RecordType o365.audit.ResultStatus o365.audit.SiteUrl
+    o365.audit.TargetUserOrGroupName o365.audit.TargetUserOrGroupType o365.audit.UserType
+    azure.signinlogs.category azure.signinlogs.properties.app_display_name azure.signinlogs.properties.app_id
+    azure.signinlogs.properties.authentication_protocol azure.signinlogs.properties.authentication_requirement
+    azure.signinlogs.properties.client_app_used azure.signinlogs.properties.conditional_access_status
+    azure.signinlogs.properties.device_detail.browser azure.signinlogs.properties.device_detail.device_id
+    azure.signinlogs.properties.device_detail.is_managed azure.signinlogs.properties.device_detail.operating_system
+    azure.signinlogs.properties.incoming_token_type azure.signinlogs.properties.is_interactive
+    azure.signinlogs.properties.resource_display_name azure.signinlogs.properties.risk_level_during_signin
+    azure.signinlogs.properties.risk_state azure.signinlogs.properties.status.error_code
+    azure.signinlogs.properties.user_type
+    azure.auditlogs.operation_name azure.auditlogs.properties.additional_details.user_agent
+    azure.auditlogs.properties.category azure.auditlogs.properties.initiated_by.app.appId
+    azure.auditlogs.properties.initiated_by.app.displayName
+    azure.auditlogs.properties.initiated_by.user.userPrincipalName azure.auditlogs.properties.result_reason
+    azure.graphactivitylogs.properties.app_id azure.graphactivitylogs.properties.roles
+    azure.graphactivitylogs.properties.scopes azure.graphactivitylogs.properties.service_principal_id
+    azure.graphactivitylogs.properties.sign_in_activity_id
+    """
+)
 # Windows Security events, by the names the events themselves use:
 # https://learn.microsoft.com/windows/security/threat-protection/auditing
 _SECURITY_EVENTS = _WINDOWS_EVENTS | _fields(
