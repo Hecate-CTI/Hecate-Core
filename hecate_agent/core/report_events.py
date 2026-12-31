@@ -21,7 +21,7 @@ PROMPT = """You write test events for threat hunts in Elastic. Below are a threa
 
 For each behaviour, write three things.
 
-1. events: what the victim's own systems would record if the behaviour happened as the report describes it, in order, with the seconds since the first event. Write each event as an Elastic integration such as Elastic Defend, Sysmon, Windows Security, auditd, Microsoft 365 (`o365.audit`), Entra ID (`azure.signinlogs`, `azure.auditlogs`, `azure.graphactivitylogs`), or a web server would record it: fill in every listed field that source records, not only those the behaviour is about. Include event.category, event.type, and process.entity_id where there is a process. Include host.id and host.os.type only for endpoint/host events, never on cloud datasets (`o365.*`, `azure.*`). Use the report's values where it gives them and realistic concrete ones (never placeholders such as `...` or base64-encoded `...`) where it does not. One action often leaves one event; write several only if the behaviour is several actions. If the same event happens many times, write it once and add repeat, how many times it happens, and every_seconds, the time between two of them, at the rate the report gives.
+1. events: what the victim's own systems would record if the behaviour happened as the report describes it, in order, with the seconds since the first event. Write each event as an Elastic integration such as Elastic Defend, Sysmon, Windows Security, auditd, Microsoft 365 (`o365.audit`), Entra ID (`azure.signinlogs`, `azure.auditlogs`, `azure.graphactivitylogs`), or a web server would record it: fill in every listed field that source records, not only those the behaviour is about. Include event.category, event.type, and process.entity_id where there is a process. Include host.id and host.os.type only for endpoint/host events (except `host.id` as the tenant ID and `process.name` where `o365.audit` actually writes them), never on `azure.*` cloud datasets. Use the report's values where it gives them and realistic concrete ones (never placeholders such as `...` or base64-encoded `...`) where it does not. One action often leaves one event; write several only if the behaviour is several actions. If the same event happens many times, write it once and add repeat, how many times it happens, and every_seconds, the time between two of them, at the rate the report gives.
 
 2. near_misses: two changes that each turn this into something genuinely harmless and different from the reported behaviour. Each changes one field of one event so that it is no longer the behaviour (keeping coupled fields consistent such as event.type/event.action/event.code, process.pid/process.entity_id, and network.direction/IPs). Use null to remove the field. Do not change a detail the attacker could vary freely, and do not leave an active compromise/cleanup command inside a near miss.
 
@@ -68,11 +68,21 @@ _CLOUD_DATASET_PREFIXES = ("o365.", "azure.")
 _ENDPOINT_ONLY_FIELDS = frozenset({"host.id", "host.os.type"})
 
 
+# Elastic's o365.audit ingest pipeline writes host.id (organization.id) and process.name
+# (Application / ClientProcessName); azure.* pipelines write none of these endpoint fields.
+_O365_ALLOWED_CLOUD_FIELDS = frozenset({"host.id", "process.name"})
+
+
 def _reject_cloud_endpoint_fields(fields: Dict[str, Any]) -> None:
     dataset = fields.get("event.dataset")
     if not isinstance(dataset, str) or not dataset.startswith(_CLOUD_DATASET_PREFIXES):
         return
-    bad = sorted(name for name in fields if name in _ENDPOINT_ONLY_FIELDS or name.startswith(("process.", "registry.")))
+    allowed = _O365_ALLOWED_CLOUD_FIELDS if dataset.startswith("o365.") else frozenset()
+    bad = sorted(
+        name
+        for name in fields
+        if name not in allowed and (name in _ENDPOINT_ONLY_FIELDS or name.startswith(("process.", "registry.")))
+    )
     if bad:
         raise ValueError(f"cloud dataset {dataset!r} cannot include endpoint-only fields: {', '.join(bad)}")
 

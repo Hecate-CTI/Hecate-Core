@@ -75,22 +75,35 @@ def test_verified_microsoft_cloud_fields_are_included_for_cloud_audit_only():
     proc = _native("elastic_eql", "process_creation", "windows")
     assert cloud is not None and proc is not None
     expected = {
-        "o365.audit.Operation",
-        "o365.audit.ClientIP",
         "o365.audit.UserId",
-        "o365.audit.SourceFileName",
-        "o365.audit.TeamName",
+        "o365.audit.ObjectId",
+        "o365.audit.TargetUserOrGroupName",
         "azure.signinlogs.caller_ip_address",
         "azure.signinlogs.properties.status.error_code",
         "azure.auditlogs.properties.initiated_by.user.ipAddress",
         "azure.auditlogs.properties.target_resources.modified_properties.new_value",
         "azure.graphactivitylogs.result_signature",
-        "azure.graphactivitylogs.properties.request_uri",
         "client.ip",
     }
     assert expected <= cloud
-    assert "o365.audit.Operation" not in proc
-    # Bare m365.* and unverified raw MS names must stay excluded.
+    assert "o365.audit.TargetUserOrGroupName" not in proc
+    # Bare m365.*, unverified raw MS names, and fields renamed/removed by Elastic ingest pipelines stay excluded.
     assert not any(name.startswith("m365.") for name in cloud)
+    moved_or_removed = {
+        "o365.audit.Operation",
+        "o365.audit.ClientIP",
+        "o365.audit.ActorIpAddress",
+        "o365.audit.UserAgent",
+        "o365.audit.Workload",
+        "o365.audit.SourceFileName",
+        "o365.audit.SourceRelativeUrl",
+        "o365.audit.SourceFileExtension",
+        "o365.audit.TeamName",
+        "azure.signinlogs.properties.status.failure_reason",
+        "azure.signinlogs.properties.status.additional_details",
+        "azure.graphactivitylogs.properties.request_uri",
+        "azure.graphactivitylogs.properties.user_agent",
+    }
+    assert not (moved_or_removed & cloud)
     assert "azure.signinlogs.properties.ip_address" not in cloud
     assert "azure.graphactivitylogs.properties.response_status_code" not in cloud
