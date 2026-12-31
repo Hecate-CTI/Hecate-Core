@@ -95,3 +95,23 @@ def test_a_private_report_is_refused_before_any_call():
 
 def test_process_signature_fields_are_known():
     assert {f"process.code_signature.{name}" for name in ("signed", "status", "subject_name")} <= elastic_fields()
+
+
+def test_an_event_can_happen_many_times_and_a_near_miss_keeps_that():
+    often = WRITE | {"repeat": 300, "every_seconds": 0.5}
+    (found,), provider = write(GOOD | {"events": [often]})
+    assert found["problems"] == []
+    assert (found["match"][0]["repeat"], found["match"][0]["every_seconds"]) == (300, 0.5)
+    assert found["near_misses"][0]["events"][0]["repeat"] == 300
+    assert "repeat" in provider.asked[0]
+
+
+@pytest.mark.parametrize("wrong", [{"repeat": 0}, {"repeat": "many"}, {"repeat": True}, {"repeat": 2, "every_seconds": -1}])
+def test_an_unusable_repeat_is_a_problem(wrong):
+    (found,), _ = write(GOOD | {"events": [WRITE | wrong]})
+    assert found["problems"]
+
+
+def test_a_huge_repeat_is_capped_so_the_lab_can_hold_it():
+    (found,), _ = write(GOOD | {"events": [WRITE | {"repeat": 32000, "every_seconds": 0.004}]})
+    assert found["match"][0]["repeat"] == report_events.MOST_REPEATS

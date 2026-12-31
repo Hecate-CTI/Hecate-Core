@@ -249,6 +249,12 @@ def _public_only() -> None:
         raise data_rules.DataRuleError("Hunts are written this way only from a report that a person marked public")
 
 
+def repair_hunts(report: str, faulty: List[Dict[str, Any]], provider: Any) -> List[Dict[str, Any]]:
+    """One call to correct hunts that failed elsewhere, such as in the lab, by the ``problems`` each one carries."""
+    _public_only()
+    return _repair(provider, report, faulty)
+
+
 def _missing(hunt: Dict[str, Any], has: FrozenSet[str]) -> str:
     missing = sorted(used_fields(hunt["query"]) - has)
     return f"your field inventory has no {', '.join(missing)}" if missing else ""

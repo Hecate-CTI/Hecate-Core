@@ -12,11 +12,14 @@ from typing import Any, Dict, List
 
 from hecate_agent.core.report_hunts import MAX_TOKENS, _public_only, elastic_fields
 
+# More than any sensible threshold, and few enough for a small lab.
+MOST_REPEATS = 2_000
+
 PROMPT = """You write test events for threat hunts in Elastic. Below are a threat report, the only fields the data has, and a numbered list of behaviours, each with the line of the report it rests on.
 
 For each behaviour, write three things.
 
-1. events: what the victim's own systems would record if the behaviour happened as the report describes it, in order, with the seconds since the first event. Write each event as an Elastic integration such as Elastic Defend, Sysmon, Windows Security, auditd or a web server would record it: fill in every listed field that source records, not only those the behaviour is about. Always include event.category, event.type, host.id and host.os.type, and process.entity_id where there is a process. Use the report's values where it gives them and realistic ones where it does not. One action often leaves one event; write several only if the behaviour is several actions.
+1. events: what the victim's own systems would record if the behaviour happened as the report describes it, in order, with the seconds since the first event. Write each event as an Elastic integration such as Elastic Defend, Sysmon, Windows Security, auditd or a web server would record it: fill in every listed field that source records, not only those the behaviour is about. Always include event.category, event.type, host.id and host.os.type, and process.entity_id where there is a process. Use the report's values where it gives them and realistic ones where it does not. One action often leaves one event; write several only if the behaviour is several actions. If the same event happens many times, write it once and add repeat, how many times it happens, and every_seconds, the time between two of them, at the rate the report gives.
 
 2. near_misses: two changes that each turn this into something else. Each changes one field of one event so that it is no longer the behaviour. Use null to remove the field. Do not change a detail the attacker could vary freely.
 
@@ -29,6 +32,10 @@ Answer with JSON only:
 """
 
 
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _events(value: Any) -> List[Dict[str, Any]]:
     """The events, or ValueError if any of them could not be a real document."""
     if not isinstance(value, list) or not 1 <= len(value) <= 50:
@@ -39,14 +46,31 @@ def _events(value: Any) -> List[Dict[str, Any]]:
         if not isinstance(fields, dict) or not fields:
             raise ValueError("an event has no fields")
         after = event.get("after_seconds")
-        if isinstance(after, bool) or not isinstance(after, (int, float)) or not 0 <= after <= 7 * 86400:
+        if not _number(after) or not 0 <= after <= 7 * 86400:
             raise ValueError("an event has no usable time")
+        repeat, every = event.get("repeat", 1), event.get("every_seconds", 1)
+        if (
+            isinstance(repeat, bool)
+            or not isinstance(repeat, int)
+            or repeat < 1
+            or not _number(every)
+            or not 0 <= every <= 86400
+        ):
+            raise ValueError("an event has no usable repeat")
         if unknown := sorted(set(fields) - known):
             raise ValueError(f"these fields are not in the list: {', '.join(unknown)}")
         for name, content in fields.items():
             if not all(isinstance(one, (str, int, float)) for one in (content if isinstance(content, list) else [content])):
                 raise ValueError(f"{name} has no usable value")
-    return [{"after_seconds": event["after_seconds"], "fields": dict(event["fields"])} for event in value]
+    return [
+        {"after_seconds": event["after_seconds"], "fields": dict(event["fields"])}
+        | (
+            {"repeat": min(event["repeat"], MOST_REPEATS), "every_seconds": event.get("every_seconds", 1)}
+            if event.get("repeat", 1) > 1
+            else {}
+        )
+        for event in value
+    ]
 
 
 def _near_miss(events: List[Dict[str, Any]], change: Any) -> Dict[str, Any]:
