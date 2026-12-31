@@ -112,7 +112,6 @@ def test_d7_promote_never_exports_a_rule_or_query_that_cannot_run(tmp_path, monk
     assert problems == []
 
 
-@defect("D8", "a sentence ending in a colon excludes everything after it")
 def test_d8_a_colon_sentence_does_not_exclude_later_paragraphs():
     text = "The other servers showed no related activity:\nEach was hosted separately.\n\nThe actor deleted the event logs.\n"
     reasons = {passage.text: reason for passage, reason in report_passages(text)}
