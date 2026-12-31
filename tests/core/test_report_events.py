@@ -142,3 +142,43 @@ def test_a_path_that_names_something_else_is_left_alone():
         GOOD | {"events": [start], "near_misses": [{"event": 1, "field": "file.name", "value": "b.txt", "why": "x"}]}
     )
     assert found["near_misses"][0]["events"][0]["fields"] == {"file.name": "b.txt", "file.path": "/tmp/other"}
+
+
+@pytest.mark.parametrize(
+    ("dataset", "bad_field", "bad_value"),
+    [
+        ("o365.audit", "host.os.type", "windows"),
+        ("o365.audit", "process.pid", 1234),
+        ("azure.signinlogs", "host.id", "win-01"),
+        ("azure.signinlogs", "process.name", "powershell.exe"),
+        ("azure.auditlogs", "registry.path", "HKLM\\Software\\Run"),
+    ],
+)
+def test_cloud_events_cannot_include_endpoint_only_fields(dataset, bad_field, bad_value):
+    bad = {"after_seconds": 0, "fields": {"event.dataset": dataset, "event.category": "iam", bad_field: bad_value}}
+    (found,), _ = write(GOOD | {"events": [bad]})
+    assert found["problems"] and bad_field in found["problems"][0]
+
+    # Elastic's o365.audit ingest pipeline writes host.id (tenant) and process.name (app/client process),
+    # and moves Operation/ClientIP into ECS event.action/source.ip.
+    ok = {
+        "after_seconds": 0,
+        "fields": {
+            "event.dataset": "o365.audit",
+            "event.category": "file",
+            "event.action": "FileDownloaded",
+            "source.ip": "198.51.100.10",
+            "host.id": "tenant-id-01",
+            "process.name": "SharePoint",
+            "file.name": "archive.zip",
+        },
+    }
+    (good_found,), _ = write(
+        GOOD
+        | {
+            "events": [ok],
+            "near_misses": [{"event": 1, "field": "event.action", "value": "FilePreviewed", "why": "preview"}],
+            "lookalike": {"what": "normal download", "events": [ok]},
+        }
+    )
+    assert good_found["problems"] == []

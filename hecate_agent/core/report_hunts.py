@@ -84,7 +84,21 @@ def elastic_fields() -> FrozenSet[str]:
     # EQL reads the first two itself: "file where" means event.category is "file". The rest are the
     # process side of file.code_signature: https://www.elastic.co/docs/reference/ecs/ecs-code_signature
     signature = {f"process.code_signature.{name}" for name in ("signed", "status", "subject_name")}
-    return fields | {"@timestamp", "event.category"} | signature
+    return fields | {"@timestamp", "event.category", "destination.address"} | signature
+
+
+# Where Elastic's ingest pipelines put things. See _ELASTIC_MICROSOFT_CLOUD for the source.
+_CLOUD = """MICROSOFT CLOUD LOGS
+Name one by its event.dataset, and start the query with any where. They record accounts and services, not computers, so do not join on the host.
+- o365.audit: Microsoft 365, including SharePoint, OneDrive, Teams and Exchange. event.action is the operation, such as FileDownloaded. event.provider is the service, such as SharePoint. user.id is the sign-in name and source.ip the client. A SharePoint or OneDrive file is in url.original, file.directory, file.name and file.extension. A Teams team is in group.name.
+- azure.signinlogs: Entra ID sign-ins. event.outcome is success or failure, and user.name is the sign-in name.
+- azure.auditlogs: changes in Entra ID. azure.auditlogs.operation_name says which.
+- azure.graphactivitylogs: Microsoft Graph requests. Use http.request.method, url.path and http.response.status_code."""
+
+
+def field_text() -> str:
+    """The fields, as a model is given them."""
+    return f"FIELDS\n{' '.join(sorted(elastic_fields()))}\n\n{_CLOUD}"
 
 
 def used_fields(query: str) -> Set[str]:
@@ -184,7 +198,7 @@ def _listed(answer: Dict[str, Any], key: str) -> List[Any]:
 
 
 def _ask(provider: Any, instructions: str, report: str, *parts: str) -> Any:
-    text = "\n\n".join((instructions, f"FIELDS\n{' '.join(sorted(elastic_fields()))}", *parts, f"REPORT\n{report}"))
+    text = "\n\n".join((instructions, field_text(), *parts, f"REPORT\n{report}"))
     return provider.complete([{"role": "user", "content": text}], max_tokens=MAX_TOKENS)
 
 
