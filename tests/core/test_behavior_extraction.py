@@ -700,3 +700,41 @@ def test_enabled_logging_stopwords_fronted_cross_clause_copy_and_unicode():
         [{"id": 1, "subject": "ActorX", "action": "wrote", "object": "strasse", "platform": "", "family": "file"}],
     )
     assert not sz["incomplete"] and sz["events"][0]["object"] == "Straße"
+
+
+@pytest.mark.parametrize("marker", ["- ", "* ", "1) "])
+def test_exclusion_list_survives_blank_lines_but_not_following_prose(marker):
+    from hecate_agent.core.behavior_extraction import report_passages
+
+    text = (
+        "The following were not observed:\r\n\r\n"
+        f"{marker}The app deleted files.\r\n  \r\n"
+        f"{marker}The app changed permissions.\r\n\r\n"
+        f"{TEXT}"
+    )
+    assert [reason for _, reason in report_passages(text)] == ["negated", "negated", "negated", ""]
+
+
+def test_colon_exclusion_ends_at_paragraph_during_extraction_and_replay():
+    from hecate_agent.core.behavior_extraction import verified_events
+
+    text = "The tool had no other capabilities:\nIt opened files.\n\n" + TEXT
+    result, _ = run(text, [dict(EVENT, id=3)])
+    assert [gap["reason"] for gap in result["gaps"]] == ["negated", "negated"]
+    assert [event["evidence"] for event in verified_events(text, result)] == [TEXT]
+
+
+def test_colon_list_does_not_end_enclosing_markdown_section():
+    from hecate_agent.core.behavior_extraction import report_passages
+
+    text = "## Recommendations\nFailed attempts:\n- The app stopped.\n\n" + TEXT
+    assert [reason for _, reason in report_passages(text)] == ["advice", "negated", "negated", "advice"]
+
+
+def test_numbered_exclusion_list_when_period_is_a_sentence_boundary():
+    from hecate_agent.core.behavior_extraction import report_passages
+
+    text = "Failed attempts:\n\n1. The app stopped.\n\n2. The app restarted.\n\n" + TEXT
+    reasons = {p.text: reason for p, reason in report_passages(text)}
+    assert reasons["The app stopped."] == reasons["The app restarted."] == "negated"
+    assert reasons[TEXT] == ""
