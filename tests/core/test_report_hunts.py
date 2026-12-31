@@ -367,3 +367,50 @@ def test_one_made_up_quote_among_real_ones_sends_the_hunt_back():
 def test_quotes_of_the_wrong_kind_are_an_unusable_answer(quotes):
     with pytest.raises(ValueError, match="usable list"):
         write(reply({"title": "t", "query": GOOD["query"], "quotes": quotes}))
+
+
+LONG = "\n\n".join(
+    [
+        "The loader ran schtasks /create /tn Updater every 15 minutes. " + "It waited between tries. " * 16,
+        "It decoded its settings in memory. " + "The settings hold a server name. " * 13,
+        "How the first account was taken is not known. " + "The logs were gone. " * 20,
+        "About us. " + "We sell security products. " * 16,
+    ]
+)
+TASK = GOOD | {"quote": "The loader ran schtasks /create /tn Updater every 15 minutes."}
+
+
+def test_the_model_reads_the_report_in_numbered_parts_and_must_account_for_each():
+    memory = {"behaviour": "Decodes its settings", "reason": "Only in memory.", "parts": [2]}
+    unknown = {"behaviour": "First access", "reason": "The report does not know.", "parts": [3]}
+    found, provider = write(reply(TASK, not_covered=[memory, unknown], nothing_to_hunt=[4]), report=LONG)
+    assert [f"--- PART {n} ---" in provider.asked[0] for n in range(1, 6)] == [True] * 4 + [False]
+    assert found["not_covered"] == [memory, unknown]
+    assert found["nothing_to_hunt"] == [LONG.split("\n\n")[3][:160]]
+
+
+def test_a_part_the_model_says_nothing_about_is_listed_as_a_gap():
+    found, provider = write(reply(TASK, nothing_to_hunt=[4]), report=LONG)
+    assert len(provider.asked) == 1, "finding out costs nothing"
+    (gap,) = found["not_covered"]
+    assert gap["parts"] == [2, 3] and "It decoded its settings in memory." in gap["behaviour"]
+    assert "did not say" in gap["reason"]
+
+
+@pytest.mark.parametrize("claimed", ("all", [99, 0, -1, "2", None, True, 2.0], None, {"2": 3}))
+def test_a_claim_that_names_no_real_part_accounts_for_nothing(claimed):
+    found, _ = write(
+        reply(TASK, nothing_to_hunt=claimed, not_covered=["odd", {"behaviour": "b", "parts": claimed}]), report=LONG
+    )
+    assert found["not_covered"][-1]["parts"] == [2, 3, 4] and found["nothing_to_hunt"] == []
+
+
+def test_a_rejected_hunt_still_accounts_for_the_part_it_quotes():
+    bad = TASK | {"query": 'any where acme.thing == "x"'}
+    found, _ = write(reply(bad, nothing_to_hunt=[2, 3, 4]), {"hunts": [bad | {"number": 1}]}, report=LONG)
+    assert len(found["rejected"]) == 1 and found["not_covered"] == []
+
+
+def test_the_prompt_asks_for_everything_that_was_left_out():
+    text = " ".join(report_hunts.PROMPT.split()).lower()
+    assert "account for every part" in text and "only in memory" in text and "does not know or explain" in text

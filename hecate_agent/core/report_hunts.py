@@ -4,7 +4,8 @@ The model gets the whole report and the public Elastic field list. A hunt is kep
 query parses, uses only listed fields, looks for no documentation-only address, and quotes
 the report word for word. The report lines that give the names, paths and addresses in the
 query are looked up here, and values the report does not have are listed. A hunt that fails goes back once with its errors, and is listed
-as rejected if it fails again. Nothing here saves, approves or deploys a hunt.
+as rejected if it fails again. The model must also account for every part of the report, and a
+part it says nothing about is listed as a gap. Nothing here saves, approves or deploys a hunt.
 """
 
 from __future__ import annotations
@@ -40,10 +41,10 @@ PROMPT = f"""You write threat hunts for Elastic. Below are a threat report and t
 
 Write EQL hunts for the behaviour the report describes. {_RULES}
 
-List the behaviours in the report that you could not cover, and why. List attacker-side details separately, as context.
+The report is split into numbered parts. Account for every part. Read them in order, and list under "not_covered" each behaviour or step that no hunt looks for, with the reason and the numbers of its parts. Include what happens only in memory, what no log would show, and what the report says it does not know or explain. If a hunt covers only some of what a part describes, list the rest. List attacker-side details separately, as context. Under "nothing_to_hunt", give the numbers of the parts that describe no activity on the victim's side.
 
 Answer with JSON only:
-{{"hunts": [{{"title": "", "query": "", "quotes": [""], "added": ""}}], "not_covered": [{{"behaviour": "", "reason": ""}}], "context": [""]}}
+{{"hunts": [{{"title": "", "query": "", "quotes": [""], "added": ""}}], "not_covered": [{{"behaviour": "", "reason": "", "parts": [1]}}], "context": [""], "nothing_to_hunt": [2]}}
 """
 
 REPAIR = f"""You write threat hunts for Elastic. The hunts below failed the checks shown with them. Correct each one, or leave it out if the report does not support it.
@@ -61,6 +62,8 @@ REWRITE = f"""You write threat hunts for Elastic. A reviewer read the hunt below
 Answer with JSON only:
 {{"hunts": [{{"title": "", "query": "", "quotes": [""], "added": ""}}], "not_covered": [{{"behaviour": "", "reason": ""}}]}}
 """
+
+PART_SIZE = 400  # characters. Short lines share a part, so a long list is not a hundred parts.
 
 _LITERAL = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\])*"')
 _FIELD = re.compile(r"(?<![\w.@])@?[A-Za-z_][\w@]*(?:\.[\w@]+)+|@timestamp")
@@ -423,16 +426,70 @@ def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]], fields: st
     return [_checked(fixed[n], report) if n in fixed else hunt for n, hunt in enumerate(faulty, 1)]
 
 
+def _parts(report: str) -> List[str]:
+    """The report in reading order, cut between lines."""
+    parts, lines = [], []
+    for line in report.splitlines():
+        lines += [line] if line.strip() else []
+        if sum(map(len, lines)) >= PART_SIZE:
+            parts.append("\n".join(lines))
+            lines = []
+    return [*parts, "\n".join(lines)] if lines else parts
+
+
+def _numbered(report: str) -> str:
+    return "\n\n".join(f"--- PART {n} ---\n{part}" for n, part in enumerate(_parts(report), 1))
+
+
+def _account(found: Dict[str, Any], report: str) -> None:
+    """List every part that no hunt quotes, no gap names and the model did not set aside. Costs no call."""
+    parts = dict(enumerate(_parts(report), 1))
+    start = {n: _squash(part)[:160] for n, part in parts.items()}
+
+    def real(claimed: Any) -> Set[int]:
+        return {n for n in claimed if type(n) is int and n in parts} if isinstance(claimed, list) else set()
+
+    skipped = real(found["nothing_to_hunt"])
+    told = skipped.union(*(real(gap.get("parts")) for gap in found["not_covered"] if isinstance(gap, dict)))
+    quoted = {
+        sentence.lower()
+        for hunt in (*found["hunts"], *found["rejected"])
+        for quote in (*hunt["quotes"], *hunt["value_lines"])
+        for sentence in _sentences(quote)
+    }
+    told |= {n for n, part in parts.items() if any(sentence in _squash(part).lower() for sentence in quoted)}
+    found["nothing_to_hunt"] = [start[n] for n in sorted(skipped)]
+    runs: List[List[int]] = []
+    for n in sorted(parts.keys() - told):
+        if runs and runs[-1][-1] == n - 1:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    found["not_covered"] = [
+        *found["not_covered"],
+        *(
+            {
+                "behaviour": f"Part of the report not accounted for, starting: {start[run[0]]}",
+                "reason": "The model did not say what it made of this part. Read it yourself.",
+                "parts": run,
+            }
+            for run in runs
+        ),
+    ]
+
+
 def _finish(
     provider: Any,
     report: str,
     prompt: str,
     inventory: Optional[FieldInventory],
     *parts: str,
+    shown: str = "",
 ) -> Dict[str, Any]:
+    """``shown`` is the report as the first call gets it, if not as it is."""
     # Share one public field list across the first call, any repair and the setup hash.
     fields = field_text()
-    reply = _ask(provider, prompt, fields, report, *parts)
+    reply = _ask(provider, prompt, fields, shown or report, *parts)
     answer = _answer(reply.text)
     first = [_checked(hunt, report) for hunt in answer["hunts"]]
     faulty = [hunt for hunt in first if hunt["problems"]]
@@ -448,6 +505,7 @@ def _finish(
         "sent_back": len(faulty),
         "not_covered": _listed(answer, "not_covered"),
         "context": _listed(answer, "context"),
+        "nothing_to_hunt": _listed(answer, "nothing_to_hunt"),
         "model": reply.model,
         "report_sha256": _sha256(report),
         "prompt_sha256": _sha256(prompt + REPAIR + fields),
@@ -479,7 +537,8 @@ def write_hunts(report: str, provider: Any, *, inventory: Optional[FieldInventor
     """
     _public_only()
     has = _inventory_fields(inventory)
-    found = _finish(provider, report, PROMPT, inventory)
+    found = _finish(provider, report, PROMPT, inventory, shown=_numbered(report))
+    _account(found, report)
     if has is not None:
         lacking = [(hunt, reason) for hunt in found["hunts"] if (reason := _missing(hunt, has))]
         found["hunts"] = [hunt for hunt in found["hunts"] if not _missing(hunt, has)]
