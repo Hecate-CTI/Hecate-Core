@@ -11,7 +11,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List
 
 from hecate_agent.core.report_hunts import MAX_TOKENS, _public_only, elastic_fields, field_text
 
@@ -252,6 +252,55 @@ def _near_miss(events: List[Dict[str, Any]], change: Any) -> Dict[str, Any]:
         return near | {"events": _events(changed), "repair": {"change": change, "reason": str(exc)}}
 
 
+def _programs(events: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The first endpoint event of each program that has an ID but no start event here."""
+    first: Dict[str, Dict[str, Any]] = {}
+    started = set()
+    for event in sorted(events, key=lambda event: event["after_seconds"]):
+        fields = event["fields"]
+        program = _single_text(fields.get("process.entity_id"))
+        if not program or "host.os.type" not in fields:
+            continue
+        first.setdefault(program, event)
+        if _single_text(fields.get("event.category")) == "process" and _single_text(fields.get("event.type")) == "start":
+            started.add(program)
+    return {program: event for program, event in first.items() if program not in started}
+
+
+def _with_starts(events: List[Dict[str, Any]], programs: Iterable[str]) -> List[Dict[str, Any]]:
+    """The events, with the start each of ``programs`` must have had. A writer often begins with what
+    a program did, and a hunt that follows it from its start would then miss it through no fault of its own."""
+    missing = [event for program, event in _programs(events).items() if program in programs]
+    if not missing:
+        return events
+    starts = []
+    for event in missing:
+        fields = {
+            name: value
+            for name, value in event["fields"].items()
+            if name.startswith(("host.", "user.", "process.")) and not name.startswith("user.target.")
+        }
+        fields |= {"event.category": "process", "event.type": "start", "event.action": "start"}
+        if str(event["fields"].get("event.dataset")).startswith("endpoint.events."):
+            fields["event.dataset"] = "endpoint.events.process"
+        starts.append({"after_seconds": event["after_seconds"], "fields": fields, "added": "process start"})
+    return sorted(
+        [*starts, *(event | {"after_seconds": event["after_seconds"] + 1} for event in events)],
+        key=lambda event: event["after_seconds"],
+    )
+
+
+def _add_starts(scenario: Dict[str, Any]) -> None:
+    """After the near misses are made, so that each start agrees with the events it belongs to."""
+    programs = _programs(scenario["match"])
+    scenario["match"] = _with_starts(scenario["match"], programs)
+    for near in scenario["near_misses"]:
+        # Only the same programs: a near miss may cut the link to one, and must not get it back.
+        near["events"] = _with_starts(near["events"], programs)
+    other = scenario["lookalike"]
+    other["events"] = _with_starts(other["events"], _programs(other["events"]))
+
+
 def _scenario(raw: Any) -> Dict[str, Any]:
     try:
         if not isinstance(raw, dict):
@@ -271,13 +320,15 @@ def _scenario(raw: Any) -> Dict[str, Any]:
                 kept.append(_near_miss(events, change))
             except _Contradiction as exc:
                 dropped.append({"number": number, "change": change, "reason": str(exc)})
-        return {
+        scenario = {
             "match": events,
             "near_misses": kept,
             **({"dropped_near_misses": dropped} if dropped else {}),
             "lookalike": {"what": str(other.get("what") or ""), "events": _events(other.get("events"))},
             "problems": [],
         }
+        _add_starts(scenario)
+        return scenario
     except ValueError as exc:
         return {"match": [], "near_misses": [], "lookalike": None, "problems": [str(exc)]}
 
