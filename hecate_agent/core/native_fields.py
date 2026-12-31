@@ -120,6 +120,20 @@ _ELASTIC_MICROSOFT_CLOUD = _fields(
     azure.graphactivitylogs.properties.sign_in_activity_id
     azure.graphactivitylogs.properties.token_issued_at
     azure.graphactivitylogs.result_signature
+    o365.audit.ExtendedProperties.RequestType azure.signinlogs.properties.device_detail.is_compliant
+    azure.signinlogs.properties.device_detail.trust_type azure.signinlogs.properties.unique_token_identifier
+    azure.graphactivitylogs.properties.c_sid
+    """
+) | _fields(
+    # Not defined by the integration, but Elastic stores what it does not define, and its own
+    # production rules use these (github.com/elastic/detection-rules at ac02ecf).
+    """
+    o365.audit.ChatThreadId o365.audit.CommunicationType o365.audit.ParticipantInfo.HasForeignTenantUsers
+    o365.audit.ParticipantInfo.HasGuestUsers o365.audit.ParticipantInfo.HasOtherGuestUsers
+    o365.audit.ParticipantInfo.ParticipatingDomains o365.audit.ResourceTenantId
+    azure.signinlogs.properties.app_owner_tenant_id azure.signinlogs.properties.original_transfer_method
+    azure.signinlogs.properties.session_id
+    azure.graphactivitylogs.properties.c_idtyp azure.graphactivitylogs.properties.user_principal_object_id
     """
 )
 # Windows Security events, by the names the events themselves use:
