@@ -104,12 +104,17 @@ def test_verified_microsoft_cloud_fields_are_included_for_cloud_audit_only():
         "azure.graphactivitylogs.properties.user_agent",
     }
     assert not (moved_or_removed & cloud)
-    # The integration does not define these.
-    undefined = {
+    # The integration does not define these, but Elastic stores them and its own rules query them.
+    assert {
         "o365.audit.ChatThreadId",
+        "o365.audit.ParticipantInfo.HasForeignTenantUsers",
+        "azure.signinlogs.properties.session_id",
+        "azure.graphactivitylogs.properties.c_idtyp",
+    } <= cloud
+    # Neither defined nor queried by Elastic's rules under these names.
+    undefined = {
         "azure.auditlogs.result",
         "azure.auditlogs.properties.target_resources.type",
-        "azure.graphactivitylogs.properties.c_idtyp",
     }
     assert not (undefined & cloud)
     assert "azure.signinlogs.properties.ip_address" not in cloud

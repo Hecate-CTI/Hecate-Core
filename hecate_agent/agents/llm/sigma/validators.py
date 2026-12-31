@@ -534,6 +534,7 @@ _FULL_IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?$")
 def _invented_ip_problem(detection: Dict[str, Any], supplied: Dict[str, List[str]], observables: List[str]) -> Optional[str]:
     """Reject a selection matching an exact IPv4 address no intel supplied."""
     known = " ".join([str(v) for values in (supplied or {}).values() for v in values] + list(observables or []))
+    problems: List[str] = []
     negated = _negated_blocks(detection, str(detection.get("condition", "")))
     for name, block in detection.items():
         if name == "condition" or name in negated:
@@ -545,11 +546,11 @@ def _invented_ip_problem(detection: Dict[str, Any], supplied: Dict[str, List[str
             address = cleaned.split(":", 1)[0]
             if re.search(r"(?<![\d.])" + re.escape(address) + r"(?![\d])", known):
                 continue
-            return (
+            problems.append(
                 f"detection matches the address {address!r}, which no supplied indicator "
                 "or observable names; an invented IP matches nothing the intel describes"
             )
-    return None
+    return "; ".join(dict.fromkeys(problems)) or None
 
 
 _HOST_FIELDS = frozenset(
@@ -583,15 +584,16 @@ def _invented_hash_problem(detection: dict, supplied: dict) -> str | None:
         for k, v in supplied.items()
         if "hash" in k.lower() or k.lower() in ("md5", "sha1", "sha256", "imphash")
     )
+    problems: List[str] = []
     for value in _detection_values(detection):
-        cleaned = value.strip().lower()
-        if len(cleaned) in (32, 40, 64) and re.match(r"^[0-9a-f]+$", cleaned):
-            if cleaned not in known:
-                return (
-                    f"detection matches hash {cleaned!r}, which is absent from the supplied routable indicators; "
-                    "verify source extraction, provenance and file role before using it in this telemetry"
-                )
-    return None
+        # Sigma Hashes selectors commonly carry the algorithm alongside the digest.
+        cleaned = re.sub(r"^(?:md5|sha1|sha256|imphash)=", "", value.strip().lower())
+        if len(cleaned) in (32, 40, 64) and re.fullmatch(r"[0-9a-f]+", cleaned) and cleaned not in known:
+            problems.append(
+                f"detection matches hash {cleaned!r}, which is absent from the supplied routable indicators; "
+                "verify source extraction, provenance and file role before using it in this telemetry"
+            )
+    return "; ".join(dict.fromkeys(problems)) or None
 
 
 def _invented_domain_problem(detection: Dict[str, Any], supplied: Dict[str, List[str]], context: List[str]) -> Optional[str]:
