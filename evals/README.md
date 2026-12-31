@@ -12,8 +12,74 @@ python evals/compare/scoreboard.py marks review.md
 python evals/compare/scoreboard.py add RUNS/VERSION REPORTS --note "what changed"
 ```
 
-Five hunts per report need a mark, and a script picks them. A mark is kept for the same
-query on the same report. Add `--unseen-by NAME` only for reports Hecate was never tuned on.
+## Review the sample
+
+The sheet selects up to five hunts per report by digest. Give each a usability
+mark and answer `Quote supports it:` with `yes` or `no`. The `Report says:`
+line combines the hunt's quotes with every report line Core looked up for
+query values (`value_lines`). Read them together. Do they describe what
+the query looks for? The sheet shows model reasoning (`added`) and values
+missing from the report (`not_in_report`) separately. Neither is source evidence.
+
+Changing the quotes or looked-up lines requires a fresh support decision.
+Older sheets still match hunts with no looked-up lines. If only the usability
+mark exists, a new sheet shows it and asks for support. The marks file stores
+decisions under digests. Keep sheets, report text and labels outside Git.
+
+Core checks every hunt for quote presence. The quote bar requires at least
+95% presence overall and at least 95% of the completed sample with both
+a matching quote and a reviewer’s `yes`. A sample with missing decisions
+stays unmeasured. Usability and the historical good-hunt metric keep their
+existing definitions.
+
+## Score behavior coverage and abstention
+
+Supply a private JSON file with `--labels` on `add`. Use the report filename
+without `.txt` as the key. Review the complete output for each report, including
+the gap list. Assign each independently labelled huntable behavior one outcome.
+
+- `covered` means at least one hunt looks for it.
+- `gap` means no hunt covers it and Hecate explicitly listed the omission.
+- `missed` means neither a hunt nor a listed gap accounts for it.
+
+Use the optional `cannot_hunt` object for behaviors the available telemetry
+cannot reveal. Each entry accepts only `gap` or `missed`. Write `"cannot_hunt": {}`
+when you checked and found none. Omitting the key means you have yet to check.
+
+For a report with no huntable behavior, use `nothing_to_hunt` only when an
+independent reviewer made that determination. The scorer checks the run
+outcome and counts the actual hunts. A failed run cannot earn credit.
+
+```json
+{
+  "example": {
+    "behaviors": {"b1": "covered", "b2": "gap", "b3": "missed"},
+    "cannot_hunt": {"c1": "gap", "c2": "missed"}
+  },
+  "background": {"nothing_to_hunt": true},
+  "advice": {"nothing_to_hunt": true},
+  "context": {"nothing_to_hunt": true}
+}
+```
+
+```bash
+python evals/compare/scoreboard.py add RUNS/VERSION REPORTS --labels PRIVATE.json
+```
+
+Include exactly one entry per run report. Only aggregate counts enter the
+history. The 60% coverage bar uses only `behaviors`. The omissions bar
+requires zero misses across both groups. It stays `not measured` until
+every report with `behaviors` also has `cannot_hunt`. In the example,
+coverage is one of three and there are two omissions (`b3` and `c2`).
+
+Reports marked `nothing_to_hunt` need no `cannot_hunt` key. Abstention
+requires at least three distinct negative reports and no hunts on any of
+them. Two successes out of two still leave that bar unmeasured. Missing
+labels leave the corresponding bars unmeasured on a new run. A raw gap
+count from `--gaps` cannot substitute for labels.
+
+Use `--unseen-by NAME` only for reports Hecate was never tuned on. Re-adding
+the same run keeps its existing label counts when `--labels` is omitted.
 
 # Gold sets
 

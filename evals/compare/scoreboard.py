@@ -2,7 +2,7 @@
 
     python evals/compare/scoreboard.py sheet RUNS/VERSION REPORTS OUT.md      hunts that still need your mark
     python evals/compare/scoreboard.py marks OUT.md                           save the marks you wrote
-    python evals/compare/scoreboard.py add RUNS/VERSION REPORTS --note TEXT   score a run and rewrite SCOREBOARD.md
+    python evals/compare/scoreboard.py add RUNS/VERSION REPORTS [--labels PRIVATE.json] [--note TEXT]
     python evals/compare/scoreboard.py show
 
 The main number is good hunts per report. A good hunt passes every automatic check and a
@@ -48,6 +48,11 @@ def hunt_key(case: str, query: str) -> str:
     return _digest(f"{case}\n{review.lay_out(query)}")
 
 
+def _support_key(case: str, query: str, quote: str) -> str:
+    """A changed citation needs a fresh decision even when the query is identical."""
+    return "support:" + _digest(hunt_key(case, query) + "\n" + " ".join(quote.split()))
+
+
 def _hunts(run: Path, reports: dict[str, str]) -> list[dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for result in sorted(run.glob("*/result.json")):
@@ -57,6 +62,15 @@ def _hunts(run: Path, reports: dict[str, str]) -> list[dict[str, Any]]:
         for hunt in review.hunts(result.parent):
             key = hunt_key(case, hunt["query"])
             checked = {"key": key, "case": case, "query": hunt["query"], "lab": False, **checks.check(hunt, reports[case])}
+            quotes = hunt.get("quotes") or [hunt.get("quote") or ""]
+            evidence = [*quotes, *(hunt.get("value_lines") or [])]
+            quote = " ".join(" ".join(evidence).split())
+            checked.update(
+                quote=quote,
+                support_key=_support_key(case, hunt["query"], quote),
+                added=" ".join((hunt.get("added") or "").split()),
+                not_in_report=", ".join(" ".join(value.split()) for value in hunt.get("not_in_report") or []),
+            )
             if hunt["query"] in lab:  # Elasticsearch decides, not the parser
                 checked |= {"lab": True, "parses": not lab[hunt["query"]]}
             found.setdefault(key, checked)
@@ -75,7 +89,11 @@ def _to_mark(hunts: list[dict[str, Any]], marks: dict[str, str]) -> list[dict[st
 
 
 def sample(run: Path, reports: dict[str, str], marks: dict[str, str]) -> list[dict[str, Any]]:
-    return [hunt for hunt in _to_mark(_hunts(run, reports), marks) if hunt["key"] not in marks]
+    return [
+        hunt | {"mark": marks.get(hunt["key"], ""), "support": marks.get(hunt["support_key"], "")}
+        for hunt in _to_mark(_hunts(run, reports), marks)
+        if hunt["key"] not in marks or hunt["support_key"] not in marks
+    ]
 
 
 def _prompt_hash(result: dict[str, Any]) -> str:
@@ -85,7 +103,54 @@ def _prompt_hash(result: dict[str, Any]) -> str:
     return value[:8].lower() if whole else "unknown"
 
 
-def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[str, Any]:
+def _label_counts(
+    labels: dict[str, Any], results: dict[str, Any], hunts: list[dict[str, Any]], reports: dict[str, str]
+) -> dict[str, int]:
+    """Only a reviewer can identify equivalent behaviors and genuinely empty reports."""
+    if not isinstance(labels, dict) or labels.keys() != results.keys():
+        raise ValueError("labels must include exactly the reports in the run")
+    cases_with_hunts = {hunt["case"] for hunt in hunts}
+    counts = {"behaviors": 0, "covered": 0, "missed": 0, "cannot_hunt": 0, "nothing_reports": 0, "abstained": 0}
+    complete = True
+    seen: set[str] = set()
+    for case, label in labels.items():
+        result = results[case]
+        succeeded = result["outcome"] in ("ok", "draft_created")
+        if isinstance(label, dict) and set(label) == {"nothing_to_hunt"} and label["nothing_to_hunt"] is True:
+            digest = _digest(reports[case])
+            if digest in seen:
+                raise ValueError("the nothing-to-hunt controls must be different reports")
+            seen.add(digest)
+            counts["nothing_reports"] += 1
+            counts["abstained"] += int(succeeded and case not in cases_with_hunts)
+            continue
+        behaviors = label.get("behaviors") if isinstance(label, dict) else None
+        if not isinstance(behaviors, dict) or not behaviors or set(label) - {"behaviors", "cannot_hunt"}:
+            raise ValueError(f"{case} needs labelled behaviors or an explicit nothing_to_hunt decision")
+        if "cannot_hunt" not in label:
+            complete = False
+        cannot_hunt = label.get("cannot_hunt", {})
+        if not isinstance(cannot_hunt, dict):
+            raise ValueError(f"{case} needs a cannot_hunt object")
+        for group, decisions in (("behaviors", behaviors), ("cannot_hunt", cannot_hunt)):
+            allowed = ("covered", "gap", "missed") if group == "behaviors" else ("gap", "missed")
+            for name, decision in decisions.items():
+                if not name.strip() or decision not in allowed:
+                    raise ValueError(f"{case} needs a name and one of {', '.join(allowed)} for each entry in {group}")
+                if decision == "covered" and (not succeeded or case not in cases_with_hunts):
+                    raise ValueError(f"{case} has no successful hunt output to support coverage")
+                if decision == "gap" and not result["not_covered"]:
+                    raise ValueError(f"{case} has no listed gaps")
+                counts[group] += 1
+                counts["covered"] += int(decision == "covered")
+                counts["missed"] += int(decision == "missed")
+    counts["cannot_hunt_complete"] = complete
+    return counts
+
+
+def measure(
+    run: Path, reports: dict[str, str], marks: dict[str, str], *, labels: dict[str, Any] | None = None
+) -> dict[str, Any]:
     results = {path.parent.name: json.loads(path.read_text()) for path in sorted(run.glob("*/result.json"))}
     if not results:
         raise ValueError(f"{run} has no results")
@@ -93,6 +158,7 @@ def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[s
     hunts = _hunts(run, reports)
     chosen = _to_mark(hunts, marks)
     marked = [hunt for hunt in chosen if hunt["key"] in marks]
+    reviewed = [hunt for hunt in chosen if marks.get(hunt["support_key"]) in ("yes", "no")]
     usable = [hunt for hunt in marked if marks[hunt["key"]] in review.MARKS[:2] and hunt["parses"] is not False]
     good = [hunt for hunt in usable if not hunt["unknown_fields"] and hunt["quote_in_report"]]
     return {
@@ -109,6 +175,9 @@ def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[s
         "parse_not_checked": sum(hunt["parses"] is None for hunt in hunts),
         "unknown_fields": sum(bool(hunt["unknown_fields"]) for hunt in hunts),
         "quote_found": sum(hunt["quote_in_report"] for hunt in hunts),
+        "support_marked": len(reviewed),
+        "supported": sum(hunt["quote_in_report"] and marks[hunt["support_key"]] == "yes" for hunt in reviewed),
+        **(_label_counts(labels, results, hunts, reports) if labels is not None else {}),
         "marked": len(marked),
         "marks_needed": len(chosen) - len(marked),
         "usable": len(usable),
@@ -178,22 +247,41 @@ def bars(row: dict[str, Any] | None) -> list[tuple[str, str, str, str]]:
             (f"{count} of {total} ({count / total:.0%})", "met" if count / total >= least else "missed") if total else nothing
         )
 
-    fields = usable = quote = ran = nothing
+    fields = usable = quote = ran = coverage = missing = abstentions = nothing
     if row:
         if row.get("lab_checked") == row["hunts"]:
             ran = share(row["hunts"] - row["parse_failed"], row["hunts"], 1.0)
         fields = (str(row["unknown_fields"]), "missed" if row["unknown_fields"] else "met")
         if not row["marks_needed"]:
             usable = share(row["usable"], row["marked"], 0.8)
-        quote = (share(row["quote_found"], row["hunts"], 0.95)[0] + " found; support not marked", "not measured")
+        sample_size = row["marked"] + row["marks_needed"]
+        reviewed = row.get("support_marked", 0)
+        if row["hunts"]:
+            found, found_state = share(row["quote_found"], row["hunts"], 0.95)
+            if reviewed == sample_size and reviewed:
+                support, state = share(row["supported"], reviewed, 0.95)
+                quote = (
+                    f"{found} found, {support} found and supported in sample",
+                    "missed" if found_state == "missed" else state,
+                )
+            else:
+                quote = (f"{found} found, support marked for {reviewed} of {sample_size}", "not measured")
+        if row.get("behaviors"):
+            coverage = share(row["covered"], row["behaviors"], 0.6)
+            if row.get("cannot_hunt_complete"):
+                missing = (str(row["missed"]), "missed" if row["missed"] else "met")
+        controls = row.get("nothing_reports", 0)
+        if controls:
+            count, state = share(row["abstained"], controls, 1.0)
+            abstentions = (count, state if controls >= 3 else "not measured")
     return [
         ("Parse and run in the lab", "100%", *ran),
         ("Hunts using unknown fields", "0", *fields),
         ("Quote is in the report and supports the hunt", "at least 95%", *quote),
         ("Would run as is or after minor edits", "at least 80%", *usable),
-        ("Labelled behaviors covered", "at least 60%", *nothing),
-        ("Labelled behaviors neither covered nor listed", "0", *nothing),
-        ("Reports with nothing to hunt that get no hunts", "3 of 3", *nothing),
+        ("Labelled behaviors covered", "at least 60%", *coverage),
+        ("Behaviors neither covered nor listed, including those that cannot be hunted", "0", *missing),
+        ("Reports with nothing to hunt that get no hunts", "3 of 3", *abstentions),
     ]
 
 
@@ -251,20 +339,50 @@ def _commit() -> str:
     return done.stdout.strip()
 
 
+def _sheet_evidence(hunt: dict[str, Any]) -> str:
+    """Only the report text on the first line is used for the support decision."""
+    lines = [f"Report says: {hunt['quote']}"]
+    if hunt["added"]:
+        lines.append(f"Model reasoning (not from the report): {hunt['added']}")
+    if hunt["not_in_report"]:
+        lines.append(f"Values not in the report: {hunt['not_in_report']}")
+    return "\n\n".join(lines)
+
+
 def _save_marks(sheet: str) -> int:
     """Read a marked sheet. Each hunt's key is worked out from its report and query, not from its number."""
     marks = _marks()
-    parts = re.findall(r"^## H-\d+\n\nReport: (.+?)\n\n```\n(.*?)\n```\n\nMark:[ \t]*([^\n]*)$", sheet, re.M | re.S)
-    if len(parts) != sheet.count("\nMark:"):
+    sections = re.split(r"^## H-\d+[ \t]*$", sheet, flags=re.M)[1:]
+    if not sections or len(sections) != len(re.findall(r"^Mark:", sheet, re.M)):
         raise ValueError("a hunt in the sheet has lost its layout; nothing was saved")
-    for case, query, mark in parts:
-        mark = mark.strip().lower().rstrip(".")
+    for section in sections:
+        cases = re.findall(r"^Report: ([^\n]+)$", section, re.M)
+        queries = re.findall(r"^```\n(.+?)\n```$", section, re.M | re.S)
+        decisions = re.findall(r"^Mark:[ \t]*([^\n]*)$", section, re.M)
+        quotes = re.findall(r"^Report says:[ \t]*([^\n]*)$", section, re.M)
+        support = re.findall(r"^Quote supports it:[ \t]*([^\n]*)$", section, re.M)
+        if not (len(cases) == len(queries) == len(decisions) == 1 and len(quotes) == len(support) <= 1):
+            raise ValueError("a hunt in the sheet has lost its layout; nothing was saved")
+        case, query = cases[0], queries[0]
+        mark = decisions[0].strip().lower().rstrip(".")
         if mark not in review.MARKS:
             raise ValueError(f"a hunt for {case} is marked {mark!r}; write one of {', '.join(review.MARKS)}")
         marks[hunt_key(case, query)] = mark
+        if support:
+            answer = support[0].strip().lower().rstrip(".")
+            if answer not in ("yes", "no"):
+                raise ValueError(f"a hunt for {case} needs yes or no for quote support")
+            marks[_support_key(case, query, quotes[0])] = answer
     MARKS.parent.mkdir(exist_ok=True)
     MARKS.write_text(json.dumps(marks, indent=0, sort_keys=True) + "\n")
-    return len(parts)
+    return len(sections)
+
+
+def _unique_labels(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate report or behavior in labels")
+    return values
 
 
 def main() -> int:
@@ -272,9 +390,12 @@ def main() -> int:
     parser.add_argument("action", choices=("sheet", "marks", "add", "show"))
     parser.add_argument("paths", nargs="*", type=Path)
     parser.add_argument("--note", default="")
+    parser.add_argument("--labels", type=Path, help="private JSON with reviewer decisions by report for this run")
     parser.add_argument("--gaps", type=int, help="gaps counted by hand, for a version that lists them only in its draft")
     parser.add_argument("--unseen-by", default="", help="your name, if Hecate has never been run or tuned on these reports")
     args = parser.parse_args()
+    if args.labels and args.action != "add":
+        parser.error("--labels applies only to add")
     history = _load()
     if args.action == "marks":
         print(f"{_save_marks(args.paths[0].read_text())} marks saved")
@@ -287,14 +408,24 @@ def main() -> int:
             if out.exists():
                 raise SystemExit(f"{out} exists; it may hold marks, so it is not replaced")
             hunts = sample(run, texts, _marks())
+            header = (
+                review.HEAD
+                + "\nAfter 'Quote supports it:', write yes or no. Does 'Report says' describe what the query looks for?\n"
+            )
             body = "".join(
-                f"\n## H-{n:02d}\n\nReport: {hunt['case']}\n\n```\n{review.lay_out(hunt['query'])}\n```\n\nMark: \n"
+                f"\n## H-{n:02d}\n\nReport: {hunt['case']}\n\n{_sheet_evidence(hunt)}\n\n"
+                f"```\n{review.lay_out(hunt['query'])}\n```\n\nMark: {hunt['mark']}\nQuote supports it: {hunt['support']}\n"
                 for n, hunt in enumerate(hunts, 1)
             )
-            out.write_text(review.HEAD + body)
+            out.write_text(header + body)
             print(f"{len(hunts)} hunts to mark in {out}")
             return 0
-        row = measure(run, texts, _marks())
+        labels = None
+        if args.labels:
+            labels = json.loads(args.labels.read_text(), object_pairs_hook=_unique_labels)
+            if not isinstance(labels, dict):
+                raise ValueError("labels must be a JSON object keyed by report")
+        row = measure(run, texts, _marks(), labels=labels)
         used = {path.parent.name: texts[path.parent.name] for path in run.glob("*/result.json")}
         if args.unseen_by:
             check_unseen(used, history)
@@ -313,8 +444,24 @@ def main() -> int:
         if old is None:
             history.append(row)
         else:  # the same run again, usually with more marks: keep its place, date and code version
+            previous = history[old]
+            if previous["reports_digest"] != row["reports_digest"]:
+                raise ValueError("the reports changed since this run was recorded")
+            if not args.unseen_by:
+                row.update(set=previous["set"], unseen_by=previous.get("unseen_by", ""))
+            # Some runs have only a reviewed aggregate. Never mix it with a partial new sample.
+            same_sample = all(row[key] == previous.get(key) for key in ("hunts", "marked", "marks_needed", "quote_found"))
+            if same_sample and not row["support_marked"] and previous.get("support_marked"):
+                row.update(support_marked=previous["support_marked"], supported=previous["supported"])
+            # Rechecking the lab or importing more marks must not discard private label decisions.
             history[old] = (
-                row | {name: history[old][name] for name in ("date", "core")} | {"note": row["note"] or history[old]["note"]}
+                previous
+                | row
+                | {
+                    "date": previous["date"],
+                    "core": previous["core"],
+                    "note": row["note"] or previous["note"],
+                }
             )
         HISTORY.parent.mkdir(exist_ok=True)
         HISTORY.write_text("".join(json.dumps(entry, sort_keys=True) + "\n" for entry in history))
