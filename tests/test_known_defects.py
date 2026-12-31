@@ -119,7 +119,6 @@ def test_d8_a_colon_sentence_does_not_exclude_later_paragraphs():
     assert reasons["The actor deleted the event logs."] == ""
 
 
-@defect("D9", "ordinary parent processes are rejected once any artifact is verified")
 def test_d9_a_server_process_the_evidence_supports_is_grounded():
     cases = {
         "/redis-server": "Redis wrote the cron file.",
@@ -159,7 +158,6 @@ def test_d11_validation_returns_every_problem():
     assert "203.0.113.9" in str(problem) and digest in str(problem)
 
 
-@defect("D12", "the hypothesis rubric only checks that fields are filled in")
 def test_d12_a_hypothesis_about_nothing_huntable_is_not_a_go():
     output = HypothesisGenerationOutput(
         hypothesis="Bananas ripen faster in warm kitchens",
