@@ -51,12 +51,12 @@ Answer with JSON only, keeping each hunt's number:
 {{"hunts": [{{"number": 1, "title": "", "query": "", "quote": ""}}]}}
 """
 
-REWRITE = f"""You write threat hunts for Elastic. A reviewer read the hunt below and left a note. Write a new version that follows the note and still rests on the report.
+REWRITE = f"""You write threat hunts for Elastic. A reviewer read the hunt below and left a note. Write exactly one new version that follows the note and still rests on the report. If you cannot, write no hunt and say why under not_covered.
 
 {_RULES}
 
 Answer with JSON only:
-{{"hunts": [{{"title": "", "query": "", "quote": ""}}]}}
+{{"hunts": [{{"title": "", "query": "", "quote": ""}}], "not_covered": [{{"behaviour": "", "reason": ""}}]}}
 """
 
 _LITERAL = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\])*"')

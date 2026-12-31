@@ -167,6 +167,15 @@ def test_a_note_rewrites_one_hunt_and_the_result_is_checked():
         report_hunts.rewrite_hunt(REPORT, GOOD, "  ", Replies())
 
 
+def test_a_rewrite_asks_for_one_version_or_the_reason_there_is_none():
+    why = {"behaviour": "Follow the note", "reason": "The report does not name the account."}
+    provider = Replies({"hunts": [], "not_covered": [why]})
+    with data_rules.job("public"):
+        found = report_hunts.rewrite_hunt(REPORT, GOOD, "Name the account.", provider)
+    assert "exactly one new version" in provider.asked[0] and '"not_covered"' in provider.asked[0]
+    assert not found["hunts"] and not found["rejected"] and found["not_covered"] == [why]
+
+
 def test_the_saved_record_matches_the_query_and_holds_every_check():
     found, _ = write(reply(GOOD))
     entry = report_hunts.record(found["hunts"][0], GOOD["query"] + "\n")
