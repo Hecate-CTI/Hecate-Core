@@ -143,7 +143,6 @@ def test_d10_the_prompt_carries_evidence_from_late_in_the_report():
     assert late in prompt
 
 
-@defect("D11", "validation returns only the first problem")
 def test_d11_validation_returns_every_problem():
     digest = "ab" * 32
     raw = {

@@ -1501,22 +1501,26 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
             return None, "rule is not an object"
 
         category = str(raw.get("logsource_category", "")).strip().lower()
+        problems: List[str] = []
         if category not in VALID_LOGSOURCE_CATEGORIES:
-            return None, f"unknown logsource_category {category!r}"
+            problems.append(f"unknown logsource_category {category!r}")
 
         title = str(raw.get("title", "")).strip()
         if not title:
-            return None, f"{category}: title is empty"
+            problems.append("title is empty")
 
         detection, problem = self._normalise_detection(raw)
+        if not problem:
+            if isinstance(detection, dict):
+                detection = _anchor_bare_filenames(_strip_empty_filters(detection))
+                detection = _complete_indicator_lists(detection, input_data.indicators)
+                detection, _ = repair_sigma_semantics(detection)
+            problem = self._validate_detection(detection)
         if problem:
-            return None, f"{category}: {problem}"
-        detection = _anchor_bare_filenames(_strip_empty_filters(detection))
-        detection = _complete_indicator_lists(detection, input_data.indicators)
-        detection, _ = repair_sigma_semantics(detection)
-        problem = self._validate_detection(detection)
-        if problem:
-            return None, f"{category}: {problem}"
+            problems.append(problem)
+        # Field and semantic checks require a known log source and a well-formed detection.
+        if problem or category not in VALID_LOGSOURCE_CATEGORIES:
+            return None, f"{category}: " + "; ".join(problems)
         literals = input_data.query_literals()
         hash_records = list(input_data.indicator_records)
         known_hashes = {str(record.get("value", "")).lower() for record in hash_records}
@@ -1541,7 +1545,7 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
                 if rule_platform:
                     break
         logsource_block = self._logsource_block(category, input_data.platforms, rule_platform=rule_platform)
-        # Each check sees a structurally valid rule; the first to object wins.
+        # Give the retry every independent finding in stable check order.
         checks = (
             lambda d: _placeholder_problem(d, input_data.indicators),
             lambda d: _invented_ip_problem(d, input_data.indicators, input_data.observables),
@@ -1586,8 +1590,10 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         )
         for check in checks:
             problem = check(detection)
-            if problem:
-                return None, f"{category}: {problem}"
+            if problem and problem not in problems:
+                problems.append(problem)
+        if problems:
+            return None, f"{category}: " + "; ".join(problems)
 
         level = str(raw.get("level", "medium")).strip().lower()
         if level not in VALID_LEVELS:
@@ -1698,39 +1704,37 @@ class SigmaGeneratorAgent(LLMAgent[SigmaGenerationInput, SigmaGenerationOutput])
         """
         if not isinstance(detection, dict):
             return "detection must be an object"
+        problems = []
         condition = detection.get("condition")
-        if not isinstance(condition, str) or not condition.strip():
-            return "detection.condition must be a non-empty string"
-
         selections = [k for k in detection if k != "condition"]
         if not selections:
-            return "detection defines no selection blocks"
+            problems.append("detection defines no selection blocks")
         for name in selections:
             if not isinstance(detection[name], (dict, list)):
-                return f"selection {name!r} must be a mapping or list"
-
-        return SigmaGeneratorAgent._unresolved_condition_token(condition, selections)
+                problems.append(f"selection {name!r} must be a mapping or list")
+        if not isinstance(condition, str) or not condition.strip():
+            problems.append("detection.condition must be a non-empty string")
+        elif problem := SigmaGeneratorAgent._unresolved_condition_token(condition, selections):
+            problems.append(problem)
+        return "; ".join(problems) or None
 
     @staticmethod
     def _unresolved_condition_token(condition: str, selections: List[str]) -> Optional[str]:
-        """Report a pipe aggregation, or the first condition token that names no defined block."""
-        return _pipe_condition_problem(condition) or SigmaGeneratorAgent._unresolved_search_token(condition, selections)
-
-    @staticmethod
-    def _unresolved_search_token(search: str, selections: List[str]) -> Optional[str]:
-        """Validate the search half of a condition against the defined blocks."""
+        """Collect unsupported aggregation and undefined references in the search portion."""
+        problems = []
+        if pipe := _pipe_condition_problem(condition):
+            problems.append(pipe)
+        search = condition.partition("|")[0]
         keywords = {"and", "or", "not", "of", "them", "all", "1", "any", "selection"}
-        tokens = {token.strip("()") for token in search.replace("(", " ").replace(")", " ").split()}
-        for token in tokens:
-            if not token or token in keywords or token.isdigit():
+        for token in dict.fromkeys(search.replace("(", " ").replace(")", " ").split()):
+            if token in keywords or token.isdigit():
                 continue
             if token.endswith("*"):
                 if not any(sel.startswith(token[:-1]) for sel in selections):
-                    return f"condition references undefined selection pattern {token!r}"
-                continue
-            if token not in selections:
-                return f"condition references undefined selection {token!r}"
-        return None
+                    problems.append(f"condition references undefined selection pattern {token!r}")
+            elif token not in selections:
+                problems.append(f"condition references undefined selection {token!r}")
+        return "; ".join(problems) or None
 
     @staticmethod
     def _one_rule_per_os(rules: List[SigmaRule], input_data: SigmaGenerationInput) -> Tuple[List[SigmaRule], List[str]]:
