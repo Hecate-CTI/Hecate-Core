@@ -85,8 +85,9 @@ def test_branch_local_regexes_do_not_filter_other_spl_branches():
     }
     out = convert("process_creation", detection, ["splunk_spl", "sentinelone_s1ql", "elastic_eql", "sentinel_kql"], "windows")
     spl = query(out["splunk_spl"])
-    assert spl.startswith("*\n| where ") and "| search " not in spl
-    assert spl.count(" OR ") == 2
+    base, where = spl.split("\n| where ")
+    assert "(EventCode=1 OR EventID=1)" in base and "| search " not in spl
+    assert where.count(" OR ") == 2
     assert spl.count("match('CommandLine', ") == 2
     assert spl.count("match('Image', ") == 3
     s1 = query(out["sentinelone_s1ql"])
@@ -211,3 +212,69 @@ def test_elastic_file_event_scopes_both_alternatives_to_writes(product):
     assert eql.startswith("file where ")
     assert 'event.type in ("creation", "change") and ' in eql
     assert ".txt" in eql and ".log" in eql
+
+
+@pytest.mark.parametrize(
+    ("category", "fields", "code"),
+    [
+        ("process_creation", {"Image": "worker.exe"}, 1),
+        ("file_event", {"TargetFilename|endswith": ".log"}, 11),
+        ("network_connection", {"DestinationPort": 8443}, 3),
+    ],
+)
+@pytest.mark.parametrize("service", ["sysmon", None])
+def test_splunk_limits_sysmon_records_to_the_requested_activity(category, fields, code, service):
+    source = {"category": category, "product": "windows"}
+    if service:
+        source["service"] = service
+    raw = yaml.safe_dump({"title": "Synthetic activity", "logsource": source, "detection": single(**fields)})
+    for _ in range(2):  # Check validation warnings on a cache hit too.
+        result = SigmaTranspiler().transpile(raw, ["splunk_spl"])["splunk_spl"]
+        spl = query(result)
+        assert f"(EventCode={code} OR EventID={code})" in spl
+        warnings = [issue.code for issue in result.validation.issues]
+        if service:
+            assert 'source="WinEventLog:Microsoft-Windows-Sysmon/Operational"' in spl
+            assert "NOT " not in spl and "SPLUNK_EVENT_SCOPE" not in warnings
+        else:
+            assert spl.startswith("(NOT (source=")
+            assert 'sourcetype="*Microsoft-Windows-Sysmon/Operational"' in spl
+            assert f") OR (EventCode={code} OR EventID={code})) AND (" in spl
+            assert warnings.count("SPLUNK_EVENT_SCOPE") == 1
+
+
+def test_splunk_scope_wraps_the_entire_base_search_before_regex_stages():
+    detection = {"one": {"Image": "worker"}, "two": {"ParentImage": "daemon"}, "condition": "one or two"}
+    grouped = query(convert("process_creation", detection, ["splunk_spl"], "linux")["splunk_spl"])
+    assert grouped.endswith(' AND (Image="worker" OR ParentImage="daemon")')
+    regex = query(convert("process_creation", single(**{"Image|re": "^worker$"}), ["splunk_spl"])["splunk_spl"])
+    assert regex.endswith('(EventCode=1 OR EventID=1))\n| regex Image="^worker$"')
+
+
+def test_splunk_other_provider_keeps_its_filter_and_an_unrelated_category_is_unchanged():
+    raw = yaml.safe_dump(
+        {
+            "title": "Synthetic activity",
+            "logsource": {"category": "process_creation", "product": "windows", "service": "security"},
+            "detection": single(Image="worker.exe"),
+        }
+    )
+    result = SigmaTranspiler().transpile(raw, ["splunk_spl"])["splunk_spl"]
+    assert 'source="WinEventLog:Security"' in query(result)
+    assert "SPLUNK_EVENT_SCOPE" in [issue.code for issue in result.validation.issues]
+    dns = convert("dns_query", single(QueryName="example.invalid"), ["splunk_spl"])["splunk_spl"]
+    assert "EventCode" not in query(dns)
+    assert "SPLUNK_EVENT_SCOPE" not in [issue.code for issue in dns.validation.issues]
+
+
+def test_explicit_sysmon_without_product_cannot_match_a_different_providers_event_id():
+    raw = yaml.safe_dump(
+        {
+            "title": "Process start",
+            "logsource": {"category": "process_creation", "service": "sysmon"},
+            "detection": single(Image="worker"),
+        }
+    )
+    spl = query(SigmaTranspiler().transpile(raw, ["splunk_spl"])["splunk_spl"])
+    assert 'source="Sysmon"' in spl and 'sourcetype="Sysmon"' in spl
+    assert "NOT " not in spl and "AND (EventCode=1 OR EventID=1)" in spl
