@@ -149,7 +149,8 @@ def test_hash_and_repair_use_the_exact_field_text_sent(monkeypatch: pytest.Monke
         if rewrite:
             result = report_hunts.rewrite_hunt(REPORT, HAS, "Shorter.", provider)
             prompt = report_hunts.REWRITE
-            old = json.dumps(HAS, indent=1, ensure_ascii=False)
+            shown = {"title": HAS["title"], "query": HAS["query"], "quotes": [QUOTE], "added": ""}
+            old = json.dumps(shown, indent=1, ensure_ascii=False)
             parts = [f"HUNT\n{old}", "REVIEWER'S NOTE\nShorter."]
         else:
             result = report_hunts.write_hunts(REPORT, provider)
