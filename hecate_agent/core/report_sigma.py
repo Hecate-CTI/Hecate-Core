@@ -21,7 +21,7 @@ from hecate_agent.core.sigma_transpiler import SigmaTranspiler, conversion_summa
 
 PROMPT = """You translate threat hunts from Elastic EQL to Sigma. Below are the hunts, each with the line of the threat report it rests on, and the only log source categories and fields you may use.
 
-For each hunt, write one Sigma rule that matches the same events as the query: no more and no fewer. Choose the category that records the behaviour, and add a product when the query is for one operating system. Leave out conditions the category already implies, such as the event being a process start. Use the standard Sigma modifiers contains, startswith, endswith, all, re and cidr. A condition uses only the names of selections with and, or, not and parentheses. It never counts.
+For each hunt, write one Sigma rule that matches the same events as the query: no more and no fewer. Choose the category that records the behaviour, and add a product when the query is for one operating system. Leave out conditions the category already implies, such as the event being a process start. Use the standard Sigma modifiers contains, startswith, endswith, all and cidr, and * inside a value for anything between two parts. Image, ParentImage and TargetFilename hold full paths: match a file name with endswith and the path separator in front of it, such as /name on Linux or \\name on Windows. Use re only when nothing else can say it, because some targets cannot run every regex. A condition uses only the names of selections with and, or, not and parentheses. It never counts.
 
 If a hunt cannot be said this way, give the reason in "cannot" instead of a rule that is only close.
 
