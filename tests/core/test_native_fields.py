@@ -119,3 +119,15 @@ def test_verified_microsoft_cloud_fields_are_included_for_cloud_audit_only():
     assert not (undefined & cloud)
     assert "azure.signinlogs.properties.ip_address" not in cloud
     assert "azure.graphactivitylogs.properties.response_status_code" not in cloud
+
+
+@pytest.mark.parametrize("category", ["webserver", "proxy"])
+def test_elastic_cookie_requires_declared_destination_field(category):
+    selection = {"cs-method": "GET", "cs-cookie|contains": "theme="}
+    target = "elastic_eql"
+    field = "http.request.headers.cookie"
+    assert not convert(category, selection, target, declared=["cs-cookie"]).success
+    result = convert(category, selection, target, declared=[field])
+    assert result.success, result.error_message
+    assert field in result.query and "http.request.method" in result.query
+    assert not convert(category, selection, target).success
