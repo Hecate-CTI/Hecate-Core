@@ -105,9 +105,10 @@ def reserved_addresses(query: str) -> List[str]:
     return sorted(set(found))
 
 
-def _inventory_fields(inventory: Optional[FieldInventory]) -> FrozenSet[str]:
+def _inventory_fields(inventory: Optional[FieldInventory]) -> Optional[FrozenSet[str]]:
+    """What the client's data has. It describes their systems, so it is compared here and never sent."""
     if inventory is None:
-        return elastic_fields()
+        return None
     if not isinstance(inventory, FieldInventory):
         raise ValueError("inventory must be a FieldInventory")
     fields = inventory.queryable_fields()
@@ -182,18 +183,18 @@ def _listed(answer: Dict[str, Any], key: str) -> List[Any]:
     return value if isinstance(value, list) else []
 
 
-def _ask(provider: Any, instructions: str, report: str, *parts: str, allowed_fields: FrozenSet[str]) -> Any:
-    text = "\n\n".join((instructions, f"FIELDS\n{' '.join(sorted(allowed_fields))}", *parts, f"REPORT\n{report}"))
+def _ask(provider: Any, instructions: str, report: str, *parts: str) -> Any:
+    text = "\n\n".join((instructions, f"FIELDS\n{' '.join(sorted(elastic_fields()))}", *parts, f"REPORT\n{report}"))
     return provider.complete([{"role": "user", "content": text}], max_tokens=MAX_TOKENS)
 
 
-def _checked(hunt: Dict[str, Any], report: str, allowed_fields: FrozenSet[str]) -> Dict[str, Any]:
+def _checked(hunt: Dict[str, Any], report: str) -> Dict[str, Any]:
     kept = {key: hunt[key].strip() for key in ("title", "query", "quote")}
-    checked = kept | check_hunt(kept, report, fields=allowed_fields)
+    checked = kept | check_hunt(kept, report)
     return checked | {"problems": problems(checked)}
 
 
-def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]], allowed_fields: FrozenSet[str]) -> List[Dict[str, Any]]:
+def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One more call for the hunts that failed. Whatever goes wrong, each hunt comes back once."""
     listed = [
         {"number": n, **{key: hunt[key] for key in ("title", "query", "quote", "problems")}}
@@ -205,14 +206,13 @@ def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]], allowed_fi
             REPAIR,
             report,
             f"HUNTS\n{json.dumps(listed, indent=1, ensure_ascii=False)}",
-            allowed_fields=allowed_fields,
         )
         fixed = {hunt.get("number"): hunt for hunt in _answer(reply.text)["hunts"]}
     except data_rules.DataRuleError:
         raise
     except Exception as exc:  # the hunts that passed must survive a repair that did not
         return [hunt | {"problems": [*hunt["problems"], f"the repair failed ({type(exc).__name__})"]} for hunt in faulty]
-    return [_checked(fixed[n], report, allowed_fields) if n in fixed else hunt for n, hunt in enumerate(faulty, 1)]
+    return [_checked(fixed[n], report) if n in fixed else hunt for n, hunt in enumerate(faulty, 1)]
 
 
 def _finish(
@@ -220,13 +220,12 @@ def _finish(
     report: str,
     reply: Any,
     prompt: str,
-    allowed_fields: FrozenSet[str],
     inventory: Optional[FieldInventory],
 ) -> Dict[str, Any]:
     answer = _answer(reply.text)
-    first = [_checked(hunt, report, allowed_fields) for hunt in answer["hunts"]]
+    first = [_checked(hunt, report) for hunt in answer["hunts"]]
     faulty = [hunt for hunt in first if hunt["problems"]]
-    repaired = iter(_repair(provider, report, faulty, allowed_fields) if faulty else [])
+    repaired = iter(_repair(provider, report, faulty) if faulty else [])
     final = [next(repaired) if hunt["problems"] else hunt for hunt in first]
     kept: Dict[str, Dict[str, Any]] = {}
     for hunt in final:
@@ -250,19 +249,28 @@ def _public_only() -> None:
         raise data_rules.DataRuleError("Hunts are written this way only from a report that a person marked public")
 
 
+def _missing(hunt: Dict[str, Any], has: FrozenSet[str]) -> str:
+    missing = sorted(used_fields(hunt["query"]) - has)
+    return f"your field inventory has no {', '.join(missing)}" if missing else ""
+
+
 def write_hunts(report: str, provider: Any, *, inventory: Optional[FieldInventory] = None) -> Dict[str, Any]:
     """Hunts, rejected hunts and gaps for one public report. Run it inside ``data_rules.job("public")``.
 
-    When ``inventory`` is supplied, only its queryable field names are sent to
-    the model and accepted by :func:`check_hunt`; metadata (``source``,
-    ``indices``, ``notes``, and non-searchable fields) is withheld. Callers must
-    ensure those field names are permitted for the active data-rule label.
+    The model always gets the public field list. With an ``inventory``, a hunt that needs a field
+    the client does not have is listed as a gap, here, after the model has answered.
     """
     _public_only()
-    allowed_fields = _inventory_fields(inventory)
-    return _finish(
-        provider, report, _ask(provider, PROMPT, report, allowed_fields=allowed_fields), PROMPT, allowed_fields, inventory
-    )
+    has = _inventory_fields(inventory)
+    found = _finish(provider, report, _ask(provider, PROMPT, report), PROMPT, inventory)
+    if has is not None:
+        lacking = [(hunt, reason) for hunt in found["hunts"] if (reason := _missing(hunt, has))]
+        found["hunts"] = [hunt for hunt in found["hunts"] if not _missing(hunt, has)]
+        found["not_covered"] = [
+            *found["not_covered"],
+            *({"behaviour": hunt["title"], "reason": reason} for hunt, reason in lacking),
+        ]
+    return found
 
 
 def rewrite_hunt(
@@ -277,7 +285,7 @@ def rewrite_hunt(
     _public_only()
     if not note.strip():
         raise ValueError("A note is needed to rewrite a hunt")
-    allowed_fields = _inventory_fields(inventory)
+    has = _inventory_fields(inventory)
     old = json.dumps({key: hunt[key] for key in ("title", "query", "quote")}, indent=1, ensure_ascii=False)
     reply = _ask(
         provider,
@@ -285,6 +293,10 @@ def rewrite_hunt(
         report,
         f"HUNT\n{old}",
         f"REVIEWER'S NOTE\n{note.strip()}",
-        allowed_fields=allowed_fields,
     )
-    return _finish(provider, report, reply, REWRITE, allowed_fields, inventory)
+    found = _finish(provider, report, reply, REWRITE, inventory)
+    if has is not None:
+        lacking = [hunt | {"problems": [reason]} for hunt in found["hunts"] if (reason := _missing(hunt, has))]
+        found["hunts"] = [hunt for hunt in found["hunts"] if not _missing(hunt, has)]
+        found["rejected"] = [*found["rejected"], *lacking]
+    return found
