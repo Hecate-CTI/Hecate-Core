@@ -8,6 +8,7 @@ together, because no real event names one program and gives the path of another.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from typing import Any, Dict, List
@@ -87,6 +88,51 @@ def _reject_cloud_endpoint_fields(fields: Dict[str, Any]) -> None:
         raise ValueError(f"cloud dataset {dataset!r} cannot include endpoint-only fields: {', '.join(bad)}")
 
 
+# Only explicit opposites. Vendor-specific action names and composite types
+# can describe more than one operation, so do not infer their meaning.
+_OPPOSITE_ACTIONS = {
+    "creation": {"delete", "deleted", "deletion", "file_delete", "file_deleted", "file_deletion"},
+    "deletion": {"create", "created", "creation", "file_create", "file_created", "file_creation"},
+    "start": {"end", "ended", "stop", "stopped", "termination", "terminated", "process_end", "process_terminated"},
+    "end": {"start", "started", "process_start", "process_started"},
+}
+_LOCAL_RANGES = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
+
+
+def _single_text(value: Any) -> str:
+    if isinstance(value, list) and len(value) == 1:
+        value = value[0]
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def _reject_contradictions(fields: Dict[str, Any]) -> None:
+    kind = _single_text(fields.get("event.type"))
+    action = _single_text(fields.get("event.action"))
+    if action in _OPPOSITE_ACTIONS.get(kind, set()):
+        raise ValueError(f"event.type {kind!r} contradicts event.action {action!r}")
+
+    direction = _single_text(fields.get("network.direction"))
+    if direction not in {"inbound", "ingress", "outbound", "egress"}:
+        return
+    try:
+        source = ipaddress.ip_address(_single_text(fields.get("source.ip")))
+        destination = ipaddress.ip_address(_single_text(fields.get("destination.ip")))
+    except ValueError:
+        return
+    if source.version != destination.version:
+        return
+    # Private-use vs global unicast is the only boundary we can infer.
+    # is_private also covers documentation and other special-use ranges.
+    remote, local = (source, destination) if direction in {"inbound", "ingress"} else (destination, source)
+    if (
+        any(remote in network for network in _LOCAL_RANGES)
+        and local.is_global
+        and not local.is_multicast
+        and not local.is_reserved
+    ):
+        raise ValueError(f"network.direction {direction!r} contradicts source.ip and destination.ip")
+
+
 def _events(value: Any) -> List[Dict[str, Any]]:
     """The events, or ValueError if any of them could not be a real document."""
     if not isinstance(value, list) or not 1 <= len(value) <= 50:
@@ -111,6 +157,7 @@ def _events(value: Any) -> List[Dict[str, Any]]:
         if unknown := sorted(set(fields) - known):
             raise ValueError(f"these fields are not in the list: {', '.join(unknown)}")
         _reject_cloud_endpoint_fields(fields)
+        _reject_contradictions(fields)
         for name, content in fields.items():
             if not all(isinstance(one, (str, int, float)) for one in (content if isinstance(content, list) else [content])):
                 raise ValueError(f"{name} has no usable value")
