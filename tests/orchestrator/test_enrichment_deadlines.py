@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -101,43 +103,31 @@ def test_generate_enrichment_summary_overall_deadline_truncates(
     monkeypatch.setenv("HECATE_ENRICHMENT_TIMEOUT_SEC", "0.5")
     monkeypatch.setenv("HECATE_ENRICHMENT_PROVIDER_TIMEOUT_SEC", "0.2")
 
-    for name in dir(enrichment):
-        if name.startswith("query_"):
-            monkeypatch.setattr(enrichment, name, lambda *_a, **_k: "No record.")
+    # Simulate one stalled IP lookup. Advance only the enrichment clock, by
+    # exactly the time the real deadline logic allows the caller to wait.
+    now = 100.0
 
-    def _hang(_value: str) -> str:
-        time.sleep(10.0)
-        return "should not appear"
+    def stall(*, timeout: float) -> None:
+        nonlocal now
+        now += timeout
+        raise TimeoutError
 
-    # Hang every IP provider so the overall budget expires before CVE lookups.
-    for name in (
-        "query_geoip_ip",
-        "query_rdap_ip",
-        "query_vt_ip",
-        "query_otx_ip",
-        "query_feodotracker_ip",
-        "query_abuseipdb_ip",
-        "query_anonymity_proxy_ip",
-        "query_spur_ip",
-        "query_passive_dns",
-        "query_greynoise_ip",
-        "query_shodan_ip",
-        "query_censys_ip",
-        "query_shadowserver_ip",
-        "query_threatfox",
-        "query_misp_indicator",
-    ):
-        monkeypatch.setattr(enrichment, name, _hang)
-
-    monkeypatch.setattr(enrichment, "query_epss_batch", lambda cves: {})
+    pending = Mock(spec=Future)
+    pending.result.side_effect = stall
+    pool = Mock(spec=ThreadPoolExecutor)
+    pool.submit.return_value = pending
+    epss = Mock(return_value={})
+    monkeypatch.setattr(enrichment, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(enrichment, "_get_outer_pool", lambda: pool)
+    monkeypatch.setattr(enrichment, "query_epss_batch", epss)
     monkeypatch.setattr(enrichment, "expand_ttps", lambda text: "")
 
-    started = time.monotonic()
     summary = generate_enrichment_summary("C2 at 45.9.148.10 exploiting CVE-2026-58115")
-    elapsed = time.monotonic() - started
 
-    assert elapsed < 1.5
+    epss.assert_not_called()
+    pool.submit.assert_called_once()
+    pending.result.assert_called_once_with(timeout=0.5)
+    pending.cancel.assert_called_once()
     assert "Enrichment truncated" in summary
-    assert "CVE-2026-58115" in summary
-    assert "Timed out (enrichment budget exhausted)" in summary
-    assert "should not appear" not in summary
+    assert "IP 45.9.148.10**: Timed out" in summary
+    assert "CVE-2026-58115**: Timed out (enrichment budget exhausted)" in summary
