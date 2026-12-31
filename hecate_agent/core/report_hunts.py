@@ -16,6 +16,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set
 
 from hecate_agent.core import data_rules
 from hecate_agent.core.field_inventory import FieldInventory
+from hecate_agent.core.native_fields import MICROSOFT_LOG_FIELDS as CLOUD_FIELDS
 from hecate_agent.core.native_fields import _native
 from hecate_agent.core.query_validator import _parse_eql
 
@@ -89,20 +90,71 @@ def elastic_fields() -> FrozenSet[str]:
 
 # Where Elastic's ingest pipelines put things. See _ELASTIC_MICROSOFT_CLOUD for the source.
 _CLOUD = """MICROSOFT CLOUD LOGS
-Name one by its event.dataset, and start the query with any where. They record accounts and services, not computers, so do not join on the host.
+Name one by its event.dataset, and start the query with any where. They record accounts and services, not computers, so do not join on the host. Besides the fields that start with its own name, each log fills in only the general fields given for it.
 - o365.audit: Microsoft 365, including SharePoint, OneDrive, Teams and Exchange. event.action is the operation, such as FileDownloaded. event.provider is the service, such as SharePoint. user.id is the sign-in name and source.ip the client. A SharePoint or OneDrive file is in url.original, file.directory, file.name and file.extension. A Teams team is in group.name. A Teams chat with someone outside the organisation is event.action ChatCreated with o365.audit.ParticipantInfo.HasForeignTenantUsers true.
 - azure.signinlogs: Entra ID sign-ins. event.outcome is success or failure, and user.name is the sign-in name.
-- azure.auditlogs: changes in Entra ID. azure.auditlogs.operation_name says which.
+- azure.auditlogs: changes in Entra ID. azure.auditlogs.operation_name says which, and user.id is who made the change. No listed field holds the account that was changed.
 - azure.graphactivitylogs: Microsoft Graph requests. Use http.request.method, url.path and http.response.status_code."""
 
 
 def field_text() -> str:
     """The fields, as a model is given them."""
-    return f"FIELDS\n{' '.join(sorted(elastic_fields()))}\n\n{_CLOUD}"
+    cloud = _CLOUD
+    for name, fields in CLOUD_FIELDS.items():
+        cloud = re.sub(
+            rf"(?m)^- {re.escape(name)}: .*$", lambda line: f"{line[0]} General fields: {' '.join(sorted(fields))}", cloud
+        )
+    return f"FIELDS\n{' '.join(sorted(elastic_fields()))}\n\n{cloud}"
 
 
 def used_fields(query: str) -> Set[str]:
     return set(_FIELD.findall(_LITERAL.sub('""', query)))
+
+
+def _or_branches(text: str) -> List[str]:
+    """The sides of the outermost ``or``. Literals are already blank, so brackets and words are real."""
+    text = text.strip()
+    depth, start, found = 0, 0, []
+    closes_early = False
+    for match in re.finditer(r"[()]|\bor\b", text, re.IGNORECASE):
+        if match[0] == "(":
+            depth += 1
+        elif match[0] == ")":
+            depth -= 1
+            closes_early |= depth == 0 and match.end() < len(text)
+        elif depth == 0:
+            found.append(text[start : match.start()])
+            start = match.end()
+    if found:
+        return [branch for side in (*found, text[start:]) for branch in _or_branches(side)]
+    if text.startswith("(") and text.endswith(")") and not closes_early:
+        return _or_branches(text[1:-1])
+    return [text]
+
+
+def misplaced_fields(query: str) -> List[str]:
+    """Fields that the Microsoft log a condition names never fills in, so that it could never match."""
+    names: List[str] = []
+
+    def blank(literal: Any) -> str:
+        names.append(literal[0].strip('"'))
+        return f'"{len(names) - 1}"'
+
+    text = _LITERAL.sub(blank, query)
+    head, *steps = re.split(r"\[", text)
+    parts = [step.partition("]") for step in steps] if steps else [(head, "", "")]
+    shared = used_fields(head) if steps else set()
+    found = set()
+    for body, _, keys in parts:
+        condition = re.sub(r"^\s*\w+\s+where\b", "", body)
+        for branch in _or_branches(condition):
+            logs = {names[int(n)] for n in re.findall(r'\bevent\.dataset\s*(?:==|:)\s*"(\d+)"', branch)}
+            if len(logs) != 1 or (log := logs.pop()) not in CLOUD_FIELDS:
+                continue
+            for field in used_fields(branch) | used_fields(keys) | shared:
+                if field not in CLOUD_FIELDS[log] and not field.startswith(f"{log}."):
+                    found.add(f"{field} in {log}")
+    return sorted(found)
 
 
 def reserved_addresses(query: str) -> List[str]:
@@ -163,6 +215,8 @@ def problems(hunt: Dict[str, Any]) -> List[str]:
         found.append(f"these fields are not in the list: {', '.join(hunt['unknown_fields'])}")
     if not hunt["quote_in_report"]:
         found.append("the quote is not in the report word for word")
+    if misplaced := misplaced_fields(hunt["query"]):
+        found.append(f"these fields are always empty in the log the query names: {', '.join(misplaced)}")
     if reserved := reserved_addresses(hunt["query"]):
         found.append(f"these addresses are reserved for documentation, so no real system uses them: {', '.join(reserved)}")
     return found

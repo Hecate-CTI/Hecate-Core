@@ -136,6 +136,35 @@ _ELASTIC_MICROSOFT_CLOUD = _fields(
     azure.graphactivitylogs.properties.c_idtyp azure.graphactivitylogs.properties.user_principal_object_id
     """
 )
+# The general fields each Microsoft log fills in, so that a hunt does not wait for one that is always
+# empty. From the pipelines above and the 564 events Elastic tests them with, at 10d7615.
+_EVERY_MICROSOFT_LOG = _fields(
+    """
+    @timestamp client.ip event.action event.dataset event.outcome source.as.organization.name
+    source.geo.country_iso_code source.ip user.id
+    """
+)
+MICROSOFT_LOG_FIELDS = {
+    "o365.audit": _EVERY_MICROSOFT_LOG
+    | _fields(
+        """
+        client.address destination.domain destination.ip event.category event.code event.provider event.type
+        file.directory file.extension file.hash.md5 file.hash.sha1 file.hash.sha256 file.name file.path group.name
+        host.id host.os.type process.name session.id source.domain source.port url.domain url.original user.domain
+        user.email user.name user.target.id user_agent.original
+        """
+    ),
+    "azure.signinlogs": _EVERY_MICROSOFT_LOG
+    | _fields("event.category event.type service.name source.address user.domain user.email user.name user_agent.original"),
+    "azure.auditlogs": _EVERY_MICROSOFT_LOG | _fields("source.address user.name"),
+    "azure.graphactivitylogs": _EVERY_MICROSOFT_LOG
+    | _fields(
+        """
+        cloud.region event.category event.type http.request.method http.response.status_code session.id source.address
+        url.domain url.extension url.original url.path url.query user_agent.original
+        """
+    ),
+}
 # Windows Security events, by the names the events themselves use:
 # https://learn.microsoft.com/windows/security/threat-protection/auditing
 _SECURITY_EVENTS = _WINDOWS_EVENTS | _fields(
