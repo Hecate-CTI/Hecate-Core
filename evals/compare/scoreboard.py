@@ -78,10 +78,17 @@ def sample(run: Path, reports: dict[str, str], marks: dict[str, str]) -> list[di
     return [hunt for hunt in _to_mark(_hunts(run, reports), marks) if hunt["key"] not in marks]
 
 
+def _prompt_hash(result: dict[str, Any]) -> str:
+    """Use the generation record even when scoring on a later revision."""
+    value = result.get("prompt_sha256")
+    return value.lower() if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value) else "unknown"
+
+
 def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[str, Any]:
     results = {path.parent.name: json.loads(path.read_text()) for path in sorted(run.glob("*/result.json"))}
     if not results:
         raise ValueError(f"{run} has no results")
+    prompts = sorted({_prompt_hash(result) for result in results.values()})
     hunts = _hunts(run, reports)
     chosen = _to_mark(hunts, marks)
     marked = [hunt for hunt in chosen if hunt["key"] in marks]
@@ -89,6 +96,8 @@ def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[s
     good = [hunt for hunt in usable if not hunt["unknown_fields"] and hunt["quote_in_report"]]
     return {
         "version": run.name,
+        "prompt_sha256": prompts[0] if len(prompts) == 1 and prompts[0] != "unknown" else None,
+        **({"prompt_hashes": prompts} if len(prompts) > 1 else {}),
         "reports": len(results),
         "reports_digest": _digest("\n".join(sorted(_digest(reports[case]) for case in results))),
         "report_digests": sorted(_digest(reports[case]) for case in results),
@@ -211,16 +220,19 @@ def page(history: list[dict[str, Any]]) -> str:
         "A good hunt passes every automatic check, and a person would run it as is or after minor edits.",
         "Each run is compared with the best earlier run on the same reports.",
         "",
-        "| Date | Version | Reports | Good hunts per report | Share that are good | Hunts | Gaps | Cost | Verdict | Note |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Date | Version | Prompt | Reports | Good hunts per report | Share that are good | Hunts | Gaps | Cost | Verdict | Note |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for index, row in enumerate(history):
+        prompt = _prompt_hash(row)[:12]
+        if row.get("prompt_hashes"):
+            prompt = "mixed (" + ", ".join(value[:12] for value in row["prompt_hashes"]) + ")"
         waiting = bool(row["marks_needed"])
         good = "-" if waiting else f"{per_report(row):.1f}"
         share = "-" if waiting or not row["marked"] else f"{row['good'] / row['marked']:.0%}"
         lines.append(
-            f"| {row['date']} | {row['version']} | {row['reports']} {row['set']} | {good} | {share} | {row['hunts']} | {row['gaps']} "
-            f"| ${row['cost_usd']:.2f} | {verdict(row, history[:index])[0]} | {row['note']} |"
+            f"| {row['date']} | {row['version']} | {prompt} | {row['reports']} {row['set']} | {good} | {share} "
+            f"| {row['hunts']} | {row['gaps']} | ${row['cost_usd']:.2f} | {verdict(row, history[:index])[0]} | {row['note']} |"
         )
     return "\n".join(lines) + "\n"
 
