@@ -1931,7 +1931,8 @@ class SigmaTranspiler:
                 audit_datasets,
                 audit_pipeline,
                 registry_details,
-                uses_windows_event_data,
+                TASK_COMMAND,
+                windows_event_schema,
                 windows_event_pipeline,
                 windows_pipeline,
             )
@@ -2043,10 +2044,14 @@ class SigmaTranspiler:
 
             if source and source.product == "windows" and str(source.category).startswith("registry_"):
                 registry_details(col)
-            winlog = bool(col.rules) and all(uses_windows_event_data(rule) for rule in col.rules)
+            schemas = {windows_event_schema(rule) for rule in col.rules}
+            if len(schemas) > 1:
+                raise ValueError("Split Windows rules with different EventID mappings before Elastic conversion")
+            winlog = next(iter(schemas), None)
             if winlog:
                 es_backend: Any = _get_or_create_backend(
-                    "elastic_windows_event", lambda: _ElasticTypedEqlBackend(processing_pipeline=windows_event_pipeline())
+                    f"elastic_windows_event:{winlog}",
+                    lambda: _ElasticTypedEqlBackend(processing_pipeline=windows_event_pipeline(winlog)),
                 )
             elif col.rules and source_category in {"proxy", "webserver"}:
                 # Proxy/webserver fields do not pass through ecs_windows(). Preserve
@@ -2183,7 +2188,11 @@ class SigmaTranspiler:
                 queries = [scope_eql(q, guard) for q in queries]
             if not queries:
                 raise ValueError("No query returned from Elastic EQL backend")
-            self._check_fields(col, target, sources, self._declared.fields)
+            declared = self._declared.fields
+            if winlog == "windows_task_change":
+                # Integration-specific field, available only for the verified task schema.
+                declared = declared | {TASK_COMMAND}
+            self._check_fields(col, target, sources, declared)
             return "\n\n".join(queries)
 
         raise ValueError(f"Unsupported transpilation target: {target}")

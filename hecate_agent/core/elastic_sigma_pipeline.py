@@ -114,41 +114,96 @@ class _EcsStringValues(ConvertTypeTransformation):
         return super().apply_value(field, val)
 
 
-def uses_windows_event_data(rule: Any) -> bool:
-    """Only use raw Winlog fields for fully specified event schemas."""
+# Elastic integrations 10d7615. Each schema has its own post-ingest field names.
+# https://github.com/elastic/integrations/blob/10d7615/packages/windows/_dev/shared/ingest_pipeline/sysmon_operational.yml#L363-L393
+# https://github.com/elastic/integrations/blob/10d7615/packages/system/data_stream/security/elasticsearch/ingest_pipeline/standard.yml#L4164-L4197
+# https://github.com/elastic/integrations/blob/10d7615/packages/system/data_stream/security/fields/winlog.yml#L1101-L1153
+TASK_COMMAND = "winlog.scheduled_task.actions.command"
+_EVENT_CODES = {
+    "process_access": {"10"},
+    "windows_file_read": {"4663"},
+    "windows_registry_value": {"4657"},
+    "windows_task_change": {"4698", "4702"},
+}
+
+
+def _requires_event(node: Any, codes: set[str]) -> bool:
+    """Every matching branch must require a positive EventID from this schema."""
+    if isinstance(node, ConditionAND):
+        return any(_requires_event(child, codes) for child in node.args)
+    if isinstance(node, ConditionOR):
+        return bool(node.args) and all(_requires_event(child, codes) for child in node.args)
+    return (
+        getattr(node, "field", None) == "EventID"
+        and isinstance(getattr(node, "value", None), (SigmaString, SigmaNumber))
+        and str(node.value) in codes
+    )
+
+
+def windows_event_schema(rule: Any) -> str | None:
+    """Choose a field mapping by event code, even for selectors shared by several events."""
     from hecate_agent.core.sigma_predicates import detection_items
     from hecate_agent.core.sigma_semantics import WINDOWS_EVENT_FIELDS
 
     source = rule.logsource
     if source.product != "windows":
-        return False
-    fields = {item.field for item in detection_items(rule)}
-    if not {"EventID", "Channel", "Provider_Name"} <= fields:
-        return False
-    if source.category == "process_access":
-        return {"SourceImage", "TargetImage"} <= fields <= set(WINDOWS_EVENT_FIELDS["process_access"])
-    if source.service != "security":
-        return False
-    return any(
-        key in fields and fields <= set(WINDOWS_EVENT_FIELDS[category])
-        for key, category in (
-            ("AccessMask", "windows_file_read"),
-            ("NewValue", "windows_registry_value"),
-            ("TaskExecCommand", "windows_task_change"),
-        )
-    )
+        return None
+    items = list(detection_items(rule))
+    fields = {item.field for item in items}
+    sysmon = source.category == "process_access" or source.service == "sysmon"
+    if sysmon or source.service == "security":
+        conditions = rule.detection.parsed_condition
+        for schema, codes in _EVENT_CODES.items():
+            if sysmon != (schema == "process_access") or not fields <= set(WINDOWS_EVENT_FIELDS[schema]):
+                continue
+            if conditions and all(_requires_event(cond.parsed, codes) for cond in conditions):
+                return schema
+        if "ProcessName" in fields and any(
+            item.field == "EventID" and any(str(value) == "4657" for value in item.value) for item in items
+        ):
+            raise ValueError("ProcessName stays in event_data for EventID 4657. Use a separate rule for this event.")
+    if "TaskExecCommand" in fields:
+        raise ValueError("TaskExecCommand requires Windows Security EventID 4698 or 4702 on every branch")
+    return None
 
 
-def windows_event_pipeline() -> ProcessingPipeline:
-    """Keep both process roles and audited object fields in their original record."""
+class _WindowsEventValues(_EcsStringValues):
+    def apply_value(self, field: str | None, val: SigmaType) -> Any:
+        # Security's standard pipeline decodes hexadecimal ProcessId into a long.
+        if field == "process.pid" and isinstance(val, SigmaString):
+            raw = str(val)
+            if re.fullmatch(r"0[xX][0-9a-fA-F]+", raw):
+                return SigmaNumber(int(raw, 16))
+            if not raw.isdecimal():
+                raise ValueError("process.pid requires a numeric process ID")
+            return SigmaNumber(raw)
+        return super().apply_value(field, val)
+
+
+def windows_event_pipeline(schema: str) -> ProcessingPipeline:
+    """Map only fields moved by this event's ingest pipeline. Preserve the target process."""
     from hecate_agent.core.sigma_semantics import WINDOWS_EVENT_FIELDS
 
-    mapping = {key: f"winlog.event_data.{key}" for fields in WINDOWS_EVENT_FIELDS.values() for key in fields}
+    mapping = {key: f"winlog.event_data.{key}" for key in WINDOWS_EVENT_FIELDS[schema]}
     mapping.update(EventID="event.code", Channel="winlog.channel", Provider_Name="winlog.provider_name")
+    channel = "Security"
+    if schema == "process_access":
+        channel = "Microsoft-Windows-Sysmon/Operational"
+        mapping.update(SourceImage="process.executable", SourceProcessId="process.pid", SourceProcessGUID="process.entity_id")
+    elif schema == "windows_file_read":
+        # 4657 is absent from the standard pipeline's process rename list.
+        mapping.update(ProcessName="process.executable", ProcessId="process.pid")
+    elif schema == "windows_task_change":
+        # Exec actions form an array of ordinary objects. The command leaf is a wildcard field.
+        mapping["TaskExecCommand"] = TASK_COMMAND
     return ProcessingPipeline(
         items=[
+            ProcessingItem(
+                rule_conditions=[_RuleMissingChannelCondition(channel)],
+                transformation=AddConditionTransformation({"winlog.channel": channel}),
+            ),
             ProcessingItem(transformation=FieldMappingTransformation(mapping)),
-            ProcessingItem(transformation=_EcsStringValues(target_type="str")),
+            ProcessingItem(transformation=_WindowsEventValues(target_type="str")),
         ]
     )
 

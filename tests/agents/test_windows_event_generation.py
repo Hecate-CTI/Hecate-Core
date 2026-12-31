@@ -101,9 +101,20 @@ def test_native_rule_and_elastic_artifact(tmp_path, brief, technique, category, 
         assert not ev.matches(event | mismatch)
     assert not ev.errors
     (query,) = [f.read_text() for f in files if f.suffix == ".eql"]
-    for key in ["host.os.type", "winlog.provider_name", "winlog.channel", "event.code", *positive]:
-        assert ("winlog.event_data." + key if key in positive else key) in query
-    assert "process.executable" not in query
+    for key in ["host.os.type", "winlog.provider_name", "winlog.channel", "event.code"]:
+        assert key in query
+    moved = {
+        10: {"SourceImage": "process.executable"},
+        4663: {"ProcessName": "process.executable"},
+        4702: {"TaskExecCommand": "winlog.scheduled_task.actions.command"},
+    }.get(code, {})
+    for key in positive:
+        raw = "winlog.event_data." + key
+        assert moved.get(key, raw) in query
+        if key in moved:
+            assert raw not in query
+    if code not in (10, 4663):
+        assert "process.executable" not in query
     assert "TaskContent" not in query
 
 
