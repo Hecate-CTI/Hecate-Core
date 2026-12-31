@@ -160,7 +160,6 @@ def test_d11_validation_returns_every_problem():
     assert "203.0.113.9" in str(problem) and digest in str(problem)
 
 
-@defect("D12", "the hypothesis rubric only checks that fields are filled in")
 def test_d12_a_hypothesis_about_nothing_huntable_is_not_a_go():
     output = HypothesisGenerationOutput(
         hypothesis="Bananas ripen faster in warm kitchens",

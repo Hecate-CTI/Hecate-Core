@@ -123,20 +123,92 @@ def _is_substantive(val: Any) -> bool:
     return True
 
 
-def score_hypothesis_rubric(output: HypothesisGenerationOutput) -> Dict[str, Any]:
+def _model_list(value: object) -> List[Any]:
+    """The dataclass accepts raw JSON without enforcing its list annotations."""
+    return value if isinstance(value, list) else []
+
+
+def _has_citation(output: HypothesisGenerationOutput, report: str) -> bool:
+    """Check the two verbatim excerpts against their respective texts."""
+    for citation in _model_list(output.evidence_citations):
+        if not isinstance(citation, dict):
+            continue
+        quote, claim, name = (citation.get(key) for key in ("quote", "claim", "field"))
+        if not isinstance(quote, str) or not _is_substantive(quote) or quote.strip() not in report:
+            continue
+        if not isinstance(name, str) or name not in ("hypothesis", "behavior", "actor", "location", "evidence", "justification"):
+            continue
+        value = getattr(output, name)
+        if isinstance(value, str) and isinstance(claim, str) and _is_substantive(claim) and claim.strip() in value:
+            return True
+    return False
+
+
+def _has_available_source(sources: List[str], context: HypothesisGenerationInput) -> bool:
+    """Match a declared source or a documented workspace event family, never a model guess."""
+    from hecate_agent.core.telemetry_mapping import _verified_contract_rows, documented_data_sources
+
+    def normal(name: str) -> str:
+        return " ".join(name.casefold().replace("_", " ").split())
+
+    environment = context.environment
+    profile = environment.get("environment_md") or ""
+    rows = _verified_contract_rows(profile)
+    if rows is not None:
+        available = {normal(row[0]) for row in rows}
+    else:
+        declared = environment.get("data_sources", [])
+        if not profile and "data_sources" not in environment and context.research:
+            declared = context.research.data_source_availability
+        if isinstance(declared, dict):
+            declared = [name for name, enabled in declared.items() if enabled is True]
+        available = {normal(name) for name in declared if isinstance(name, str)} if isinstance(declared, list) else set()
+    for family, present in documented_data_sources(profile).items():
+        if present:
+            available.add(normal(family))
+    return any(isinstance(item, str) and _is_substantive(item) and normal(item) in available for item in _model_list(sources))
+
+
+def _concrete_test(criterion: str, profile: str) -> bool:
+    """Require a refuting outcome and a named telemetry field or event."""
+    from hecate_agent.core.ocsf_fields import canonical_paths
+    from hecate_agent.core.report_hunts import elastic_fields
+    from hecate_agent.core.telemetry_mapping import environment_fields
+
+    if not isinstance(criterion, str) or not _is_substantive(criterion):
+        return False
+    if not re.search(
+        r"\b(no|none|never|not|absen(?:ce|t)|zero|only|all|without|missing|fails?|"
+        r"refut\w*|falsif\w*|reject\w*|disprov\w*)\b|==?\s*0\b",
+        criterion, re.I,
+    ):
+        return False
+    if re.search(
+        r"\b(?:event\s*(?:id|code)|sysmon|eid)\s*[:#=]?\s*[1-9]\d{0,4}\b|"
+        r"\b(?:process (?:creation|execution|access|starts?)|file (?:creation|deletion|writes?)|"
+        r"network connections?|dns quer(?:y|ies)|registry (?:modification|change)|image load|"
+        r"logons?|sign-ins?|authentication events?|commandline|parentimage|targetfilename)\b",
+        criterion, re.I,
+    ):
+        return True
+    fields = {name.casefold() for name in elastic_fields()} | canonical_paths()
+    fields.update(name.casefold() for names in environment_fields(profile).values() for name in names)
+    return any(token in fields for token in re.findall(r"@?\w+(?:\.\w+)*", criterion.casefold()))
+
+
+def score_hypothesis_rubric(
+    output: HypothesisGenerationOutput, input_data: Optional[HypothesisGenerationInput] = None
+) -> Dict[str, Any]:
     """Score hypothesis quality according to the 5-dimension rubric.
 
     Dimensions scored 1-3: Specificity, Testability, Falsifiability, Relevance, Pyramid Level.
-    Threshold: >= 10 total with no dimension scoring 1 yields 'GO'.
+    GO also requires source evidence, available telemetry and a concrete falsification test.
     """
     has_behavior = _is_substantive(output.behavior)
     has_evidence = _is_substantive(output.evidence)
     has_observables = _is_substantive(output.expected_observables)
-    has_data_sources = _is_substantive(output.data_sources)
-    has_falsification = _is_substantive(output.falsification_criteria)
-    has_benign = _is_substantive(output.expected_benign)
-    has_malicious = _is_substantive(output.expected_malicious)
-    has_false_positives = _is_substantive(output.known_false_positives)
+    has_data_sources = input_data is not None and _has_available_source(output.data_sources, input_data)
+    has_citation = input_data is not None and _has_citation(output, input_data.threat_intel)
     has_techniques = _is_substantive(output.mitre_techniques)
     has_justification = _is_substantive(output.justification)
 
@@ -151,22 +223,17 @@ def score_hypothesis_rubric(output: HypothesisGenerationOutput) -> Dict[str, Any
     test = 1
     if has_data_sources and (has_observables or has_evidence):
         test = 3
-    elif has_data_sources or has_observables:
+    elif has_data_sources:
         test = 2
 
-    # 3. Falsifiability:
-    fals = 1
-    if has_falsification or (has_benign and has_malicious):
-        fals = 3
-    elif has_false_positives or has_benign:
-        fals = 2
+    # 3. Benign examples alone cannot falsify a hypothesis.
+    profile = input_data.environment.get("environment_md") if input_data else ""
+    fals = 3 if _concrete_test(output.falsification_criteria, profile or "") else 1
 
-    # 4. Relevance:
+    # 4. Without the supplied report a citation cannot be verified.
     rel = 1
-    if output.is_threat_report and (has_techniques or has_justification):
-        rel = 3
-    elif output.is_threat_report:
-        rel = 2
+    if output.is_threat_report and has_citation:
+        rel = 3 if has_techniques or has_justification else 2
 
     # 5. Pyramid Level:
     pyr = 3 if has_techniques else (1 if output.is_indicator_only else 2)
@@ -285,7 +352,7 @@ class HypothesisGeneratorAgent(LLMAgent[HypothesisGenerationInput, HypothesisGen
 
             # Validate technique IDs against the real ATT&CK matrix and extracted evidence
             output, warnings = self._apply_technique_validation(output, input_data)
-            output.rubric_score = score_hypothesis_rubric(output)
+            output.rubric_score = score_hypothesis_rubric(output, input_data)
 
             provider = self._get_provider()
             model_name = getattr(
@@ -657,7 +724,7 @@ class HypothesisGeneratorAgent(LLMAgent[HypothesisGenerationInput, HypothesisGen
             '["<a named benign activity that produces the same artifact in this hunt>"],\n'
             '  "expected_malicious": "string (specific anomalous execution in logs)",\n'
             '  "expected_benign": "string (normal/authorized baseline behavior)",\n'
-            '  "falsification_criteria": "string (what negative finding or absence falsifies this hypothesis)",\n'
+            '  "falsification_criteria": "string (name a field or event and the negative finding that would falsify the hypothesis)",\n'
             '  "time_range_suggestion": "7 days (justification)",\n'
             '  "actor": "string (threat actor, malware cluster, or \'Unattributed\')",\n'
             '  "behavior": "string",\n'
@@ -814,7 +881,7 @@ class HypothesisGeneratorAgent(LLMAgent[HypothesisGenerationInput, HypothesisGen
             expected_benign="Standard system administration scripts and approved deployment tools",
             falsification_criteria="Absence of target behavior in telemetry over the 7-day lookback window",
         )
-        output.rubric_score = score_hypothesis_rubric(output)
+        output.rubric_score = score_hypothesis_rubric(output, input_data)
 
         warnings = ["LLM disabled - using template generation"]
         if error:
