@@ -1923,6 +1923,10 @@ class SigmaTranspiler:
                     return f"{self.escape_and_quote_field(cond.field)}=={value}"
 
                 def convert_condition_field_eq_val_str(self, cond: Any, state: Any) -> str:
+                    # Sigma rules often write Initiated as text. "true" is not a direction in Elastic.
+                    direction = {"true": "egress", "false": "ingress"}.get(str(cond.value).lower())
+                    if cond.field == "network.direction" and direction:
+                        return f'{self.escape_and_quote_field(cond.field)}=="{direction}"'
                     if cond.field in {"source.ip", "destination.ip"}:
                         try:
                             address = ipaddress.ip_address(cond.value.convert())
@@ -1936,6 +1940,7 @@ class SigmaTranspiler:
                     if cond.args and (
                         getattr(cond.args[0], "field", "")
                         in {
+                            "network.direction",
                             "source.ip",
                             "destination.ip",
                             "source.port",

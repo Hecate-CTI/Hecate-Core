@@ -708,7 +708,7 @@ detection:
 
 
 @pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="pySigma not installed")
-@pytest.mark.parametrize(("initiated", "direction"), [(True, "egress"), (False, "ingress")])
+@pytest.mark.parametrize(("initiated", "direction"), [(True, "egress"), (False, "ingress"), ("true", "egress"), ("False", "ingress")])
 def test_elastic_network_fields_preserve_ecs_types(initiated, direction):
     import yaml
 
@@ -1097,3 +1097,17 @@ def test_sigma_re_to_fullmatch_preserves_substring_and_branch_semantics(raw: str
     from hecate_agent.core.sigma_transpiler import _sigma_re_to_fullmatch
 
     assert _sigma_re_to_fullmatch(raw) == expected
+
+
+@pytest.mark.skipif(not PYSIGMA_AVAILABLE, reason="pySigma not installed")
+def test_elastic_quoted_direction_values_in_a_list_are_translated_too():
+    import yaml
+
+    rule = yaml.safe_dump({
+        "title": "Either direction",
+        "logsource": {"product": "windows", "category": "network_connection"},
+        "detection": {"selection": {"Initiated": ["true", "false"]}, "condition": "selection"},
+    })
+    result = SigmaTranspiler().transpile(rule, [SigmaTranspiler.TARGET_ELASTIC])[SigmaTranspiler.TARGET_ELASTIC]
+    assert result.success, result.error_message
+    assert 'network.direction=="egress" or network.direction=="ingress"' in result.query
