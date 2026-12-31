@@ -63,8 +63,14 @@ def _hunts(run: Path, reports: dict[str, str]) -> list[dict[str, Any]]:
             key = hunt_key(case, hunt["query"])
             checked = {"key": key, "case": case, "query": hunt["query"], "lab": False, **checks.check(hunt, reports[case])}
             quotes = hunt.get("quotes") or [hunt.get("quote") or ""]
-            quote = " ".join(" ".join(quotes).split())
-            checked.update(quote=quote, support_key=_support_key(case, hunt["query"], quote))
+            evidence = [*quotes, *(hunt.get("value_lines") or [])]
+            quote = " ".join(" ".join(evidence).split())
+            checked.update(
+                quote=quote,
+                support_key=_support_key(case, hunt["query"], quote),
+                added=" ".join((hunt.get("added") or "").split()),
+                not_in_report=", ".join(" ".join(value.split()) for value in hunt.get("not_in_report") or []),
+            )
             if hunt["query"] in lab:  # Elasticsearch decides, not the parser
                 checked |= {"lab": True, "parses": not lab[hunt["query"]]}
             found.setdefault(key, checked)
@@ -104,7 +110,8 @@ def _label_counts(
     if not isinstance(labels, dict) or labels.keys() != results.keys():
         raise ValueError("labels must include exactly the reports in the run")
     cases_with_hunts = {hunt["case"] for hunt in hunts}
-    counts = {"behaviors": 0, "covered": 0, "missed": 0, "nothing_reports": 0, "abstained": 0}
+    counts = {"behaviors": 0, "covered": 0, "missed": 0, "cannot_hunt": 0, "nothing_reports": 0, "abstained": 0}
+    complete = True
     seen: set[str] = set()
     for case, label in labels.items():
         result = results[case]
@@ -118,18 +125,26 @@ def _label_counts(
             counts["abstained"] += int(succeeded and case not in cases_with_hunts)
             continue
         behaviors = label.get("behaviors") if isinstance(label, dict) else None
-        if not isinstance(behaviors, dict) or not behaviors or set(label) != {"behaviors"}:
+        if not isinstance(behaviors, dict) or not behaviors or set(label) - {"behaviors", "cannot_hunt"}:
             raise ValueError(f"{case} needs labelled behaviors or an explicit nothing_to_hunt decision")
-        for name, decision in behaviors.items():
-            if not name.strip() or decision not in ("covered", "gap", "missed"):
-                raise ValueError(f"{case} needs a decision of covered, gap or missed for each behavior")
-            if decision == "covered" and (not succeeded or case not in cases_with_hunts):
-                raise ValueError(f"{case} has no successful hunt output to support coverage")
-            if decision == "gap" and not result["not_covered"]:
-                raise ValueError(f"{case} has no listed gaps")
-            counts["behaviors"] += 1
-            counts["covered"] += int(decision == "covered")
-            counts["missed"] += int(decision == "missed")
+        if "cannot_hunt" not in label:
+            complete = False
+        cannot_hunt = label.get("cannot_hunt", {})
+        if not isinstance(cannot_hunt, dict):
+            raise ValueError(f"{case} needs a cannot_hunt object")
+        for group, decisions in (("behaviors", behaviors), ("cannot_hunt", cannot_hunt)):
+            allowed = ("covered", "gap", "missed") if group == "behaviors" else ("gap", "missed")
+            for name, decision in decisions.items():
+                if not name.strip() or decision not in allowed:
+                    raise ValueError(f"{case} needs a name and one of {', '.join(allowed)} for each entry in {group}")
+                if decision == "covered" and (not succeeded or case not in cases_with_hunts):
+                    raise ValueError(f"{case} has no successful hunt output to support coverage")
+                if decision == "gap" and not result["not_covered"]:
+                    raise ValueError(f"{case} has no listed gaps")
+                counts[group] += 1
+                counts["covered"] += int(decision == "covered")
+                counts["missed"] += int(decision == "missed")
+    counts["cannot_hunt_complete"] = complete
     return counts
 
 
@@ -253,7 +268,8 @@ def bars(row: dict[str, Any] | None) -> list[tuple[str, str, str, str]]:
                 quote = (f"{found} found, support marked for {reviewed} of {sample_size}", "not measured")
         if row.get("behaviors"):
             coverage = share(row["covered"], row["behaviors"], 0.6)
-            missing = (str(row["missed"]), "missed" if row["missed"] else "met")
+            if row.get("cannot_hunt_complete"):
+                missing = (str(row["missed"]), "missed" if row["missed"] else "met")
         controls = row.get("nothing_reports", 0)
         if controls:
             count, state = share(row["abstained"], controls, 1.0)
@@ -264,7 +280,7 @@ def bars(row: dict[str, Any] | None) -> list[tuple[str, str, str, str]]:
         ("Quote is in the report and supports the hunt", "at least 95%", *quote),
         ("Would run as is or after minor edits", "at least 80%", *usable),
         ("Labelled behaviors covered", "at least 60%", *coverage),
-        ("Labelled behaviors neither covered nor listed", "0", *missing),
+        ("Behaviors neither covered nor listed, including those that cannot be hunted", "0", *missing),
         ("Reports with nothing to hunt that get no hunts", "3 of 3", *abstentions),
     ]
 
@@ -321,6 +337,16 @@ def _marks() -> dict[str, str]:
 def _commit() -> str:
     done = subprocess.run(["git", "rev-parse", "--short=7", "HEAD"], cwd=HERE, capture_output=True, text=True, check=False)
     return done.stdout.strip()
+
+
+def _sheet_evidence(hunt: dict[str, Any]) -> str:
+    """Only the report text on the first line is used for the support decision."""
+    lines = [f"Report says: {hunt['quote']}"]
+    if hunt["added"]:
+        lines.append(f"Model reasoning (not from the report): {hunt['added']}")
+    if hunt["not_in_report"]:
+        lines.append(f"Values not in the report: {hunt['not_in_report']}")
+    return "\n\n".join(lines)
 
 
 def _save_marks(sheet: str) -> int:
@@ -387,7 +413,7 @@ def main() -> int:
                 + "\nAfter 'Quote supports it:', write yes or no. Does 'Report says' describe what the query looks for?\n"
             )
             body = "".join(
-                f"\n## H-{n:02d}\n\nReport: {hunt['case']}\n\nReport says: {hunt['quote']}\n\n"
+                f"\n## H-{n:02d}\n\nReport: {hunt['case']}\n\n{_sheet_evidence(hunt)}\n\n"
                 f"```\n{review.lay_out(hunt['query'])}\n```\n\nMark: {hunt['mark']}\nQuote supports it: {hunt['support']}\n"
                 for n, hunt in enumerate(hunts, 1)
             )

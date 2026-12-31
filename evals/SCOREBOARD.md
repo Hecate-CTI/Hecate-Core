@@ -15,7 +15,7 @@ Written by `evals/compare/scoreboard.py`; do not edit by hand.
 | Quote is in the report and supports the hunt | at least 95% | 72 of 72 (100%) found, 16 of 25 (64%) found and supported in sample | missed |
 | Would run as is or after minor edits | at least 80% | 24 of 25 (96%) | met |
 | Labelled behaviors covered | at least 60% |  | not measured |
-| Labelled behaviors neither covered nor listed | 0 |  | not measured |
+| Behaviors neither covered nor listed, including those that cannot be hunted | 0 |  | not measured |
 | Reports with nothing to hunt that get no hunts | 3 of 3 | 2 of 2 (100%) | not measured |
 
 ## Every run

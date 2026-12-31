@@ -204,7 +204,7 @@ def _case(run, name, hunts, *, outcome="ok"):
 def test_score_all_seven_bars_from_private_inputs(tmp_path, monkeypatch):
     run, reports = tmp_path / "run", tmp_path / "reports"
     reports.mkdir()
-    labels = {"one": {"behaviors": {"a": "covered", "b": "covered", "c": "gap"}}}
+    labels = {"one": {"behaviors": {"a": "covered", "b": "covered", "c": "gap"}, "cannot_hunt": {}}}
     _case(run, "one", [{"query": 'process where process.name == "loader"', "quotes": ["The loader ran", "every 15 minutes."]}])
     (reports / "one.txt").write_text(REPORT)
     for n in range(3):
@@ -308,7 +308,7 @@ def test_failed_run_or_returned_hunt_cannot_count_as_abstention(tmp_path):
     _case(tmp_path, "three", [])
     _case(tmp_path, "four", [{"query": "any where true", "quote": "four"}])
     labels = {name: {"nothing_to_hunt": True} for name in reports}
-    labels["one"] = {"behaviors": {"a": "covered", "b": "gap", "c": "missed"}}
+    labels["one"] = {"behaviors": {"a": "covered", "b": "gap", "c": "missed"}, "cannot_hunt": {}}
     score = scoreboard.measure(tmp_path, reports, {}, labels=labels)
     assert [bar[3] for bar in scoreboard.bars(score)[4:]] == ["missed"] * 3
     assert "1 of 3" in scoreboard.bars(score)[6][2]
@@ -322,6 +322,7 @@ def test_thresholds_and_incomplete_evidence():
         support_marked=19,
         supported=19,
         behaviors=5,
+        cannot_hunt_complete=True,
         covered=3,
         missed=0,
         nothing_reports=2,
@@ -338,5 +339,87 @@ def test_thresholds_and_incomplete_evidence():
     [{}, {"other": {"nothing_to_hunt": True}}, {"case-a": {"behaviors": {}}}, {"case-a": {"behaviors": {"a": "typo"}}}],
 )
 def test_invalid_labels_are_not_silently_scored(saved, labels):
+    with pytest.raises(ValueError):
+        scoreboard.measure(saved / "short", {"case-a": REPORT}, {}, labels=labels)
+
+
+def test_sheet_round_trips_all_evidence_and_separates_model_reasoning(tmp_path, monkeypatch):
+    for name in ("HISTORY", "MARKS"):
+        monkeypatch.setattr(scoreboard, name, tmp_path / name)
+    run, reports, sheet = tmp_path / "run", tmp_path / "reports", tmp_path / "review.md"
+    reports.mkdir()
+    report = REPORT + " The file was loader.exe. It was on a workstation."
+    (reports / "one.txt").write_text(report)
+    query = 'process where process.name == "loader.exe"'
+    hunt = {
+        "query": query,
+        "quotes": ["The loader ran", "every 15 minutes."],
+        "value_lines": ["The file was loader.exe.", "It was on a workstation."],
+        "added": "Assume\nprocess logging.",
+        "not_in_report": ["missing.exe", "other.exe"],
+    }
+    _case(run, "one", [hunt])
+    monkeypatch.setattr(sys, "argv", ["scoreboard.py", "sheet", str(run), str(reports), str(sheet)])
+    assert scoreboard.main() == 0
+    blank = sheet.read_text()
+    lines = blank.splitlines()
+    assert "Report says: The loader ran every 15 minutes. The file was loader.exe. It was on a workstation." in lines
+    assert "Model reasoning (not from the report): Assume process logging." in lines
+    assert "Values not in the report: missing.exe, other.exe" in lines
+    marked = blank.replace("Mark: \n", "Mark: run as is\n").replace("Quote supports it: \n", "Quote supports it: yes\n")
+    assert scoreboard._save_marks(marked) == 1
+    marks = scoreboard._marks()
+    assert not scoreboard.sample(run, {"one": report}, marks)
+    assert scoreboard.measure(run, {"one": report}, marks)["supported"] == 1
+    for change in ({"value_lines": hunt["value_lines"][:1]}, {"quotes": ["The loader ran"]}):
+        _case(run, "one", [hunt | change])
+        (changed,) = scoreboard.sample(run, {"one": report}, marks)
+        assert changed["mark"] == "run as is" and changed["support"] == ""
+    _case(run, "one", [hunt | {"added": "new assumption", "not_in_report": []}])
+    assert not scoreboard.sample(run, {"one": report}, marks)
+
+
+@pytest.mark.parametrize("extra", [{}, {"value_lines": []}])
+def test_no_value_lines_reuses_existing_citation_decisions(tmp_path, extra):
+    query = "any where true"
+    _case(tmp_path, "one", [{"query": query, "quotes": ["The loader", "ran"]} | extra])
+    key = scoreboard.hunt_key("one", query)
+    old = "support:" + scoreboard._digest(key + "\nThe loader ran")
+    assert not scoreboard.sample(tmp_path, {"one": REPORT}, {key: "run as is", old: "yes"})
+
+
+def test_non_huntable_behaviors_count_only_towards_omissions(tmp_path):
+    _case(tmp_path, "one", [{"query": "any where true", "quote": "The loader"}])
+    labels = {"one": {"behaviors": {"a": "covered", "b": "missed"}, "cannot_hunt": {"c": "gap", "d": "missed"}}}
+    score = scoreboard.measure(tmp_path, {"one": REPORT}, {}, labels=labels)
+    assert (score["covered"], score["behaviors"], score["missed"]) == (1, 2, 2)
+    assert scoreboard.bars(score)[4][2:] == ("1 of 2 (50%)", "missed")
+    assert scoreboard.bars(score)[5][2:] == ("2", "missed")
+    labels["one"]["behaviors"]["b"] = "covered"
+    bars = scoreboard.bars(scoreboard.measure(tmp_path, {"one": REPORT}, {}, labels=labels))
+    assert bars[4][2:] == ("2 of 2 (100%)", "met")
+    assert bars[5][2:] == ("1", "missed")
+
+
+def test_omissions_need_a_decision_for_every_behavior_report(tmp_path):
+    reports = {"one": REPORT, "two": "another", "quiet": "background"}
+    for case in reports:
+        _case(tmp_path, case, [])
+    labels = {"one": {"behaviors": {"a": "gap"}}, "two": {"behaviors": {"b": "gap"}}, "quiet": {"nothing_to_hunt": True}}
+
+    def omission():
+        return scoreboard.bars(scoreboard.measure(tmp_path, reports, {}, labels=labels))[5][3]
+
+    assert omission() == "not measured"
+    labels["one"]["cannot_hunt"] = {"x": "gap"}
+    assert omission() == "not measured"
+    labels["two"]["cannot_hunt"] = {}
+    assert omission() == "met"
+    assert scoreboard.bars(row(1, 1, quote_found=1, behaviors=1, covered=1, missed=0))[5][3] == "not measured"
+
+
+@pytest.mark.parametrize("invalid", [{"c": "covered"}, {"c": "typo"}, {"": "gap"}, [], None])
+def test_invalid_cannot_hunt_labels_are_rejected(saved, invalid):
+    labels = {"case-a": {"behaviors": {"b": "covered"}, "cannot_hunt": invalid}}
     with pytest.raises(ValueError):
         scoreboard.measure(saved / "short", {"case-a": REPORT}, {}, labels=labels)
