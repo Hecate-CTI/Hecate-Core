@@ -66,3 +66,31 @@ def test_only_the_caller_can_declare_a_field():
     assert convert("process_creation", source, "splunk_spl").unmapped_fields == ["asset.class"]
     assert convert("process_creation", source, "splunk_spl", declared=["asset.class"]).success
     assert not convert("process_creation", source, "splunk_spl").success  # the cache keeps them apart
+
+
+def test_verified_microsoft_cloud_fields_are_included_for_cloud_audit_only():
+    from hecate_agent.core.native_fields import _native
+
+    cloud = _native("elastic_eql", "cloud_audit", "windows")
+    proc = _native("elastic_eql", "process_creation", "windows")
+    assert cloud is not None and proc is not None
+    expected = {
+        "o365.audit.Operation",
+        "o365.audit.ClientIP",
+        "o365.audit.UserId",
+        "o365.audit.SourceFileName",
+        "o365.audit.TeamName",
+        "azure.signinlogs.caller_ip_address",
+        "azure.signinlogs.properties.status.error_code",
+        "azure.auditlogs.properties.initiated_by.user.ipAddress",
+        "azure.auditlogs.properties.target_resources.modified_properties.new_value",
+        "azure.graphactivitylogs.result_signature",
+        "azure.graphactivitylogs.properties.request_uri",
+        "client.ip",
+    }
+    assert expected <= cloud
+    assert "o365.audit.Operation" not in proc
+    # Bare m365.* and unverified raw MS names must stay excluded.
+    assert not any(name.startswith("m365.") for name in cloud)
+    assert "azure.signinlogs.properties.ip_address" not in cloud
+    assert "azure.graphactivitylogs.properties.response_status_code" not in cloud

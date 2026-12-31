@@ -142,3 +142,38 @@ def test_a_path_that_names_something_else_is_left_alone():
         GOOD | {"events": [start], "near_misses": [{"event": 1, "field": "file.name", "value": "b.txt", "why": "x"}]}
     )
     assert found["near_misses"][0]["events"][0]["fields"] == {"file.name": "b.txt", "file.path": "/tmp/other"}
+
+
+@pytest.mark.parametrize(
+    ("dataset", "bad_field", "bad_value"),
+    [
+        ("o365.audit", "host.id", "win-01"),
+        ("o365.audit", "host.os.type", "windows"),
+        ("azure.signinlogs", "process.name", "powershell.exe"),
+        ("azure.auditlogs", "registry.path", "HKLM\\Software\\Run"),
+    ],
+)
+def test_cloud_events_cannot_include_endpoint_only_fields(dataset, bad_field, bad_value):
+    bad = {"after_seconds": 0, "fields": {"event.dataset": dataset, "event.category": "iam", bad_field: bad_value}}
+    (found,), _ = write(GOOD | {"events": [bad]})
+    assert found["problems"] and bad_field in found["problems"][0]
+
+    ok = {
+        "after_seconds": 0,
+        "fields": {
+            "event.dataset": "o365.audit",
+            "event.category": "file",
+            "o365.audit.Operation": "FileDownloaded",
+            "o365.audit.ClientIP": "198.51.100.10",
+            "file.name": "archive.zip",
+        },
+    }
+    (good_found,), _ = write(
+        GOOD
+        | {
+            "events": [ok],
+            "near_misses": [{"event": 1, "field": "o365.audit.Operation", "value": "FilePreviewed", "why": "preview"}],
+            "lookalike": {"what": "normal download", "events": [ok]},
+        }
+    )
+    assert good_found["problems"] == []

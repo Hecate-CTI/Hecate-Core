@@ -21,9 +21,9 @@ PROMPT = """You write test events for threat hunts in Elastic. Below are a threa
 
 For each behaviour, write three things.
 
-1. events: what the victim's own systems would record if the behaviour happened as the report describes it, in order, with the seconds since the first event. Write each event as an Elastic integration such as Elastic Defend, Sysmon, Windows Security, auditd or a web server would record it: fill in every listed field that source records, not only those the behaviour is about. Always include event.category, event.type, host.id and host.os.type, and process.entity_id where there is a process. Use the report's values where it gives them and realistic ones where it does not. One action often leaves one event; write several only if the behaviour is several actions. If the same event happens many times, write it once and add repeat, how many times it happens, and every_seconds, the time between two of them, at the rate the report gives.
+1. events: what the victim's own systems would record if the behaviour happened as the report describes it, in order, with the seconds since the first event. Write each event as an Elastic integration such as Elastic Defend, Sysmon, Windows Security, auditd, Microsoft 365 (`o365.audit`), Entra ID (`azure.signinlogs`, `azure.auditlogs`, `azure.graphactivitylogs`), or a web server would record it: fill in every listed field that source records, not only those the behaviour is about. Include event.category, event.type, and process.entity_id where there is a process. Include host.id and host.os.type only for endpoint/host events, never on cloud datasets (`o365.*`, `azure.*`). Use the report's values where it gives them and realistic concrete ones (never placeholders such as `...` or base64-encoded `...`) where it does not. One action often leaves one event; write several only if the behaviour is several actions. If the same event happens many times, write it once and add repeat, how many times it happens, and every_seconds, the time between two of them, at the rate the report gives.
 
-2. near_misses: two changes that each turn this into something else. Each changes one field of one event so that it is no longer the behaviour. Use null to remove the field. Do not change a detail the attacker could vary freely.
+2. near_misses: two changes that each turn this into something genuinely harmless and different from the reported behaviour. Each changes one field of one event so that it is no longer the behaviour (keeping coupled fields consistent such as event.type/event.action/event.code, process.pid/process.entity_id, and network.direction/IPs). Use null to remove the field. Do not change a detail the attacker could vary freely, and do not leave an active compromise/cleanup command inside a near miss.
 
 3. lookalike: something harmless that a normal organisation does and that resembles the behaviour, as events in the same form.
 
@@ -64,6 +64,19 @@ def _number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+_CLOUD_DATASET_PREFIXES = ("o365.", "azure.")
+_ENDPOINT_ONLY_FIELDS = frozenset({"host.id", "host.os.type"})
+
+
+def _reject_cloud_endpoint_fields(fields: Dict[str, Any]) -> None:
+    dataset = fields.get("event.dataset")
+    if not isinstance(dataset, str) or not dataset.startswith(_CLOUD_DATASET_PREFIXES):
+        return
+    bad = sorted(name for name in fields if name in _ENDPOINT_ONLY_FIELDS or name.startswith(("process.", "registry.")))
+    if bad:
+        raise ValueError(f"cloud dataset {dataset!r} cannot include endpoint-only fields: {', '.join(bad)}")
+
+
 def _events(value: Any) -> List[Dict[str, Any]]:
     """The events, or ValueError if any of them could not be a real document."""
     if not isinstance(value, list) or not 1 <= len(value) <= 50:
@@ -87,6 +100,7 @@ def _events(value: Any) -> List[Dict[str, Any]]:
             raise ValueError("an event has no usable repeat")
         if unknown := sorted(set(fields) - known):
             raise ValueError(f"these fields are not in the list: {', '.join(unknown)}")
+        _reject_cloud_endpoint_fields(fields)
         for name, content in fields.items():
             if not all(isinstance(one, (str, int, float)) for one in (content if isinstance(content, list) else [content])):
                 raise ValueError(f"{name} has no usable value")

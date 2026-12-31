@@ -52,6 +52,70 @@ _ECS = _fields(
 _ELASTIC_SYSMON = _fields("file.code_signature.signed")
 # Elastic AWS integration, cloudtrail data stream, fields/fields.yml.
 _ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
+# Verified Microsoft cloud fields from Elastic official docs (o365.audit,
+# azure.signinlogs, azure.auditlogs, azure.graphactivitylogs). Note: bare
+# m365.* is NOT an official Elastic integration namespace.
+_ELASTIC_MICROSOFT_CLOUD = _fields(
+    """
+    client.address client.ip
+    o365.audit.Actor.ID o365.audit.Actor.Type o365.audit.ActorIpAddress o365.audit.ActorUserId
+    o365.audit.AppAccessContext.AADSessionId o365.audit.AppAccessContext.ClientAppId
+    o365.audit.AppAccessContext.ClientAppName o365.audit.AppAccessContext.UniqueTokenId
+    o365.audit.ApplicationDisplayName o365.audit.ApplicationId
+    o365.audit.ChannelGuid o365.audit.ChannelName o365.audit.ChatThreadId
+    o365.audit.ClientAppId o365.audit.ClientIP o365.audit.ErrorNumber o365.audit.ItemType
+    o365.audit.LogonError o365.audit.ObjectId o365.audit.Operation o365.audit.RecordType
+    o365.audit.ResultStatus o365.audit.Site o365.audit.SiteUrl
+    o365.audit.SourceFileExtension o365.audit.SourceFileName o365.audit.SourceRelativeUrl
+    o365.audit.Target.ID o365.audit.Target.Type o365.audit.TargetContextId
+    o365.audit.TargetUserOrGroupName o365.audit.TeamGuid o365.audit.TeamName
+    o365.audit.UserAgent o365.audit.UserId o365.audit.UserKey o365.audit.UserType
+    o365.audit.WebId o365.audit.Workload
+    azure.signinlogs.caller_ip_address azure.signinlogs.category azure.signinlogs.identity
+    azure.signinlogs.operation_name azure.signinlogs.properties.app_display_name
+    azure.signinlogs.properties.app_id azure.signinlogs.properties.client_app_used
+    azure.signinlogs.properties.conditional_access_status
+    azure.signinlogs.properties.device_detail.browser
+    azure.signinlogs.properties.device_detail.operating_system
+    azure.signinlogs.properties.is_interactive azure.signinlogs.properties.resource_display_name
+    azure.signinlogs.properties.resource_id azure.signinlogs.properties.status.additional_details
+    azure.signinlogs.properties.status.error_code azure.signinlogs.properties.status.failure_reason
+    azure.signinlogs.properties.user_display_name azure.signinlogs.properties.user_id
+    azure.signinlogs.properties.user_principal_name azure.signinlogs.properties.user_type
+    azure.signinlogs.result_description azure.signinlogs.result_type
+    azure.auditlogs.category azure.auditlogs.operation_name
+    azure.auditlogs.properties.activity_display_name
+    azure.auditlogs.properties.additional_details.key
+    azure.auditlogs.properties.additional_details.user_agent
+    azure.auditlogs.properties.additional_details.value
+    azure.auditlogs.properties.initiated_by.app.appId
+    azure.auditlogs.properties.initiated_by.app.displayName
+    azure.auditlogs.properties.initiated_by.app.servicePrincipalId
+    azure.auditlogs.properties.initiated_by.app.servicePrincipalName
+    azure.auditlogs.properties.initiated_by.user.displayName
+    azure.auditlogs.properties.initiated_by.user.id
+    azure.auditlogs.properties.initiated_by.user.ipAddress
+    azure.auditlogs.properties.initiated_by.user.userPrincipalName
+    azure.auditlogs.properties.target_resources.display_name
+    azure.auditlogs.properties.target_resources.id
+    azure.auditlogs.properties.target_resources.modified_properties.display_name
+    azure.auditlogs.properties.target_resources.modified_properties.new_value
+    azure.auditlogs.properties.target_resources.modified_properties.old_value
+    azure.auditlogs.properties.target_resources.type
+    azure.auditlogs.result azure.auditlogs.result_reason
+    azure.graphactivitylogs.category azure.graphactivitylogs.operation_name
+    azure.graphactivitylogs.properties.app_id azure.graphactivitylogs.properties.c_idtyp
+    azure.graphactivitylogs.properties.client_auth_method
+    azure.graphactivitylogs.properties.identity_provider
+    azure.graphactivitylogs.properties.request_uri azure.graphactivitylogs.properties.roles
+    azure.graphactivitylogs.properties.scopes azure.graphactivitylogs.properties.service_principal_id
+    azure.graphactivitylogs.properties.sign_in_activity_id
+    azure.graphactivitylogs.properties.source_asn azure.graphactivitylogs.properties.token_issued_at
+    azure.graphactivitylogs.properties.user_agent
+    azure.graphactivitylogs.properties.user_principal_object_id
+    azure.graphactivitylogs.result_signature
+    """
+)
 # Windows Security events, by the names the events themselves use:
 # https://learn.microsoft.com/windows/security/threat-protection/auditing
 _SECURITY_EVENTS = _WINDOWS_EVENTS | _fields(
@@ -84,8 +148,7 @@ _CROWDSTRIKE: Dict[str, FrozenSet[str]] = {
         "CommandLine ComputerName ImageFileName IntegrityLevel OriginalFilename ParentBaseFileName "
         "RawProcessId SHA256HashData UserName"
     ),
-    "network_connection": _CS_EVENT
-    | _fields("ContextBaseFileName LocalAddressIP4 LocalPort RemoteAddressIP4 RemotePort"),
+    "network_connection": _CS_EVENT | _fields("ContextBaseFileName LocalAddressIP4 LocalPort RemoteAddressIP4 RemotePort"),
     "dns_query": _CS_EVENT | _fields("ContextBaseFileName DomainName IP4Records IP6Records RemoteAddressIP4 RequestType"),
     "image_load": _CS_EVENT | _fields("ImageFileName MD5HashData SHA256HashData TargetImageFileName"),
     **{name: _CS_EVENT | _fields("TargetFileName") for name in _FILE},
@@ -121,9 +184,13 @@ _RAPID7: Dict[str, FrozenSet[str]] = {
 # https://learn.microsoft.com/sysinternals/downloads/sysmon, extracted by the Splunk
 # Add-on for Sysmon and the one for Sysmon for Linux. There is no Sysmon for macOS.
 _SYSMON_CATEGORIES = {
-    "process_creation": "process_creation", "network_connection": "network_connection", "dns_query": "dns_query",
-    "image_load": "image_load", "process_access": "process_access",
-    **{name: "registry_event" for name in _REGISTRY}, **{name: "file_event" for name in _FILE},
+    "process_creation": "process_creation",
+    "network_connection": "network_connection",
+    "dns_query": "dns_query",
+    "image_load": "image_load",
+    "process_access": "process_access",
+    **{name: "registry_event" for name in _REGISTRY},
+    **{name: "file_event" for name in _FILE},
 }
 _SPLUNK_EVENT = _fields("source sourcetype EventCode EventID")
 
@@ -135,7 +202,7 @@ def _native(target: str, category: str, product: str) -> Optional[FrozenSet[str]
         fields = _ECS
         if windows:
             fields = fields | _ELASTIC_SYSMON | _ELASTIC_EVENT_DATA
-        return fields | _ELASTIC_CLOUDTRAIL if category == "cloud_audit" else fields
+        return fields | _ELASTIC_CLOUDTRAIL | _ELASTIC_MICROSOFT_CLOUD if category == "cloud_audit" else fields
     if target == "crowdstrike_cql":
         return _CROWDSTRIKE.get(category, frozenset())
     if target == "rapid7_leql":
