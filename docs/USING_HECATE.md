@@ -56,7 +56,7 @@ for supported fields; retain IDs and metadata needed by validation and metrics.
 For catalog sweeps, CTI intake, Slack, publishing and BAS, follow
 [Runner onboarding](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md).
 Each live integration needs its own credentials, destinations and approval boundary.
-Keep mock execution while verifying setup.
+Use `hecate-runner demo` for isolated practice. Ordinary queries default to Splunk.
 
 Export reviewed hunt content with `hecate-agent hunt promote`; use Core's
 `transpile_sigma_rule` API for native Sigma conversion. Exports do not deploy or

@@ -3,6 +3,12 @@
 Start with [onboarding](ONBOARDING.md) for installation or
 [Getting Started](getting-started.md) for your first workspace and hunt.
 
+## From intelligence to a reviewed hunt
+
+1. [Run the offline exercise](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/first-hunt/README.md) to see why a missing field can prevent a hunt.
+2. Use [local extraction and composition](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/COMPILE-HUNTS.md) for private reports or [public report drafts](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/REPORT-HUNTS.md) for the opt-in cloud workflow.
+3. Check the source, field coverage and benign alternatives. Keep test results separate from approval and deployment decisions.
+
 ## Choose a Guide
 
 | Need | Guide |
