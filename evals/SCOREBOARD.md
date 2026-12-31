@@ -10,10 +10,10 @@ Written by `evals/compare/scoreboard.py`; do not edit by hand.
 
 | Measure | Bar | Result | State |
 |---|---|---|---|
-| Parse and run in the lab | 100% | 58 of 61 (95%) | missed |
-| Hunts using unknown fields | 0 | 0 | met |
-| Quote is in the report and supports the hunt | at least 95% | 61 of 61 (100%) found; support not marked | not measured |
-| Would run as is or after minor edits | at least 80% | 13 of 14 (93%) | met |
+| Parse and run in the lab | 100% | 40 of 40 (100%) | met |
+| Hunts using unknown fields | 0 | 3 | missed |
+| Quote is in the report and supports the hunt | at least 95% | 40 of 40 (100%) found; support not marked | not measured |
+| Would run as is or after minor edits | at least 80% | 19 of 20 (95%) | met |
 | Labelled behaviors covered | at least 60% |  | not measured |
 | Labelled behaviors neither covered nor listed | 0 |  | not measured |
 | Reports with nothing to hunt that get no hunts | 3 of 3 |  | not measured |
@@ -31,4 +31,5 @@ Each run is compared with the best earlier run on the same reports.
 | 2026-12-30 | report-hunts | unknown | 3 development | 10.9 | 93% | 35 | 26 | $0.35 | NO CLEAR CHANGE | Phase 2: report-hunts generator with checks and one repair |
 | 2026-12-30 | report-hunts | unknown | 3 development | 13.3 | 100% | 40 | 22 | $0.35 | FORWARD | Precise events, exact names, quotes that fit; event.category added |
 | 2026-12-30 | report-hunts | unknown | 3 unseen | 18.9 | 93% | 61 | 32 | $0.44 | FIRST RUN | First unseen reports: Linux, Windows and Microsoft 365 |
-| 2026-12-31 | report-hunts | 0c22d1c0e6ce | 1 development | 6.0 | 86% | 7 | 8 | $0.08 | FIRST RUN | Teams report again, with Microsoft cloud fields. Same report before: 4.0 good hunts, 100% good; no clear change |
+| 2026-12-31 | report-hunts | 0c22d1c0 | 1 development | 6.0 | 86% | 7 | 8 | $0.08 | FIRST RUN | Teams report again, with Microsoft cloud fields. Same report before: 4.0 good hunts, 100% good; no clear change |
+| 2026-12-31 | report-hunts | c9aeebe2 | 5 unseen | 7.2 | 90% | 40 | 42 | $0.41 | FIRST RUN | Five new reports, after rewrites; tests and rewrites cost another $1.04. 3 hunts use process.code_signature.signed, which Elastic does not have |
