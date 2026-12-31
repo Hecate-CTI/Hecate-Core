@@ -93,8 +93,10 @@ def test_a_private_report_is_refused_before_any_call():
     assert provider.asked == []
 
 
-def test_process_signature_fields_are_known():
-    assert {f"process.code_signature.{name}" for name in ("signed", "status", "subject_name")} <= elastic_fields()
+def test_only_the_process_signature_fields_elastic_has_are_known():
+    # This used to lock in process.code_signature.signed, which Elastic does not have.
+    known = {name.rsplit(".", 1)[1] for name in elastic_fields() if name.startswith("process.code_signature.")}
+    assert known == {"exists", "trusted", "status", "subject_name"}
 
 
 def test_an_event_can_happen_many_times_and_a_near_miss_keeps_that():
