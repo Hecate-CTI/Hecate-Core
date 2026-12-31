@@ -188,3 +188,28 @@ def test_a_private_report_is_not_repaired_in_the_cloud():
     with pytest.raises(data_rules.DataRuleError), data_rules.job():
         report_hunts.repair_hunts(REPORT, [GOOD | {"problems": ["x"]}], provider)
     assert provider.asked == []
+
+
+def test_microsoft_cloud_fields_are_the_ones_left_after_elastic_reads_the_log():
+    known = report_hunts.elastic_fields()
+    assert {
+        "o365.audit.TargetUserOrGroupName",
+        "azure.signinlogs.properties.app_display_name",
+        "azure.auditlogs.properties.initiated_by.user.userPrincipalName",
+        "azure.graphactivitylogs.properties.app_id",
+        "user.email",
+        "file.extension",
+        "group.name",
+    } <= known
+    # Elastic defines these, then its ingest pipeline moves them to event.action, source.ip,
+    # user_agent.original, event.provider and file.name. A query on them would never match.
+    moved = {f"o365.audit.{name}" for name in ("Operation", "ClientIP", "UserAgent", "Workload", "SourceFileName")}
+    assert not moved & known
+    query = 'any where event.dataset == "azure.signinlogs" and azure.signinlogs.properties.status.error_code == 50126'
+    assert report_hunts.used_fields(query) <= known
+
+
+def test_the_model_is_told_where_the_cloud_logs_keep_things():
+    text = report_hunts.field_text()
+    assert all(name in text for name in ("o365.audit", "azure.signinlogs", "azure.auditlogs", "azure.graphactivitylogs"))
+    assert "any where" in text and "azure.signinlogs.properties.app_id" in text

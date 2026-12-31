@@ -545,9 +545,17 @@ ENDPOINT_CATEGORIES = frozenset(
 #: Fields that only Windows records.
 _WINDOWS_FIELDS = frozenset(
     {
-        "OriginalFileName", "IntegrityLevel", "LogonId", "LogonGuid",
+        "OriginalFileName",
+        "IntegrityLevel",
+        "LogonId",
+        "LogonGuid",
         # Security event 4624 and its relatives
-        "TargetUserName", "SubjectUserName", "LogonType", "AuthenticationPackageName", "WorkstationName", "SubStatus",
+        "TargetUserName",
+        "SubjectUserName",
+        "LogonType",
+        "AuthenticationPackageName",
+        "WorkstationName",
+        "SubStatus",
     }
 )
 # Variables are named because percent-encoded text (%20a%20) looks like one.
@@ -1439,6 +1447,15 @@ class SigmaTranspiler:
                 def convert_value_re(self, r: Any, state: ConversionState) -> str:
                     return _escape_control_chars(cast(str, super().convert_value_re(r, state)))
 
+                def convert_condition_field_eq_val_str(self, cond: Any, state: Any) -> str:
+                    from sigma.types import SigmaCasedString
+
+                    rendered = cast(str, super().convert_condition_field_eq_val_str(cond, state))
+                    # KQL `matches regex` is case-sensitive; preserve Sigma's default case folding.
+                    if not isinstance(cond.value, SigmaCasedString) and ' matches regex "' in rendered:
+                        return re.sub(r' matches regex "(?!\(\?i\))', ' matches regex "(?i)', rendered)
+                    return rendered
+
             path_predicate = False
             for rule in col.rules:
                 pending = list(rule.detection.detections.values())
@@ -1491,10 +1508,14 @@ class SigmaTranspiler:
             # already joined path. Compare Unix paths consistently in both tables.
             category = col.rules[0].logsource.category if col.rules else None
             unix_paths = "\n---" not in rule_yaml and implied_os("", yaml.safe_load(rule_yaml).get("detection")) == "unix"
-            if path_predicate and category in {"file_event", "process_creation"} and all(
-                r.logsource.category == category
-                and (r.logsource.product in {"linux", "macos", "osx"} or (unix_paths and not r.logsource.product))
-                for r in col.rules
+            if (
+                path_predicate
+                and category in {"file_event", "process_creation"}
+                and all(
+                    r.logsource.category == category
+                    and (r.logsource.product in {"linux", "macos", "osx"} or (unix_paths and not r.logsource.product))
+                    for r in col.rules
+                )
             ):
                 is_file = category == "file_event"
                 expected_table = "DeviceFileEvents" if is_file else "DeviceProcessEvents"
@@ -1680,6 +1701,10 @@ class SigmaTranspiler:
                     def convert_value_re(self, value: Any, state: Any) -> str:
                         return _escape_cql_regex(str(value.regexp))
 
+                    def finalize_query_default(self, rule: Any, query: str, index: int, state: Any) -> str:
+                        rendered = cast(str, getattr(super(), "finalize_query_default")(rule, query, index, state))
+                        return re.sub(r"(?<![#\w])event_simpleName=", "#event_simpleName=", rendered)
+
                 if neutral_dns:
                     # Already reduced to proven basenames. The FDR Windows
                     # pipeline assumes every input here is still a full path.
@@ -1687,7 +1712,7 @@ class SigmaTranspiler:
                         processing_pipeline=ProcessingPipeline(
                             items=[
                                 ProcessingItem(transformation=FieldMappingTransformation({"QueryName": "DomainName"})),
-                                ProcessingItem(transformation=AddConditionTransformation({"event_simpleName": "DnsRequest"})),
+                                ProcessingItem(transformation=AddConditionTransformation({"#event_simpleName": "DnsRequest"})),
                             ]
                         )
                     )
@@ -1706,11 +1731,20 @@ class SigmaTranspiler:
         if target == self.TARGET_RAPID7:
             from sigma.types import SigmaBool, SigmaString
 
+            def _rapid7_direction(value: Any) -> Any:
+                if isinstance(value, SigmaBool):
+                    return SigmaString("OUTBOUND" if value.boolean else "INBOUND")
+                if isinstance(value, SigmaString):
+                    low = str(value).strip().lower()
+                    if low == "true":
+                        return SigmaString("OUTBOUND")
+                    if low == "false":
+                        return SigmaString("INBOUND")
+                return value
+
             for item in (i for rule in col.rules for i in detection_items(rule) if i.field == "Initiated"):
-                # Rapid7's `direction` holds a word where Sigma has true or false.
-                item.value = [
-                    SigmaString("OUTBOUND" if v.boolean else "INBOUND") if isinstance(v, SigmaBool) else v for v in item.value
-                ]
+                # Rapid7's `direction` holds a word where Sigma may carry a bool or quoted bool.
+                item.value = [_rapid7_direction(v) for v in item.value]
             idr_backend: Any = _get_or_create_backend(
                 "rapid7_leql",
                 lambda: InsightIDRBackend(),
@@ -1742,16 +1776,27 @@ class SigmaTranspiler:
                         return _escape_control_chars(cast(str, super().convert_value_re(r, state)))
 
                     def convert_condition_field_eq_val_str(self, cond: Any, state: Any) -> str:
+                        import json
+
+                        from sigma.types import SigmaCasedString
+
+                        field_expr = self.escape_and_quote_field(cond.field)
                         if (
                             cond.field in {"SrcProcImagePath", "TgtProcImagePath", "TgtFilePath"}
                             and not cond.value.contains_special()
                         ):
-                            import json
-
                             exact = "(?i)^" + str(cond.value.to_regex().regexp) + "$"
                             encoded = _escape_control_chars(json.dumps(exact, ensure_ascii=False))
-                            return f"{self.escape_and_quote_field(cond.field)} RegExp {encoded}"
-                        return cast(str, super().convert_condition_field_eq_val_str(cond, state))
+                            return f"{field_expr} RegExp {encoded}"
+                        rendered = cast(str, super().convert_condition_field_eq_val_str(cond, state))
+                        # pySigma falls back to exact `=` for interior wildcards (e.g. `*a *b*`);
+                        # emit RegExp so wildcard and case-folding semantics survive.
+                        if cond.value.contains_special() and f'{field_expr} = "' in rendered:
+                            prefix = "" if isinstance(cond.value, SigmaCasedString) else "(?i)"
+                            pattern = f"{prefix}^" + str(cond.value.to_regex().regexp) + "$"
+                            encoded = _escape_control_chars(json.dumps(pattern, ensure_ascii=False))
+                            return f"{field_expr} RegExp {encoded}"
+                        return rendered
 
                     def decide_convert_condition_as_in_expression(self, cond: Any, state: Any) -> bool:
                         # The backend renders lists as substring searches.
@@ -2021,9 +2066,7 @@ class SigmaTranspiler:
                         elif item.field not in _ELASTIC_LINUX_MAPPING and not (
                             supports_hashes and item.field in {"Hashes", "Hash"}
                         ):
-                            raise UnmappedFields(
-                                [item.field], f"Linux ECS mapping does not support field {item.field!r}"
-                            )
+                            raise UnmappedFields([item.field], f"Linux ECS mapping does not support field {item.field!r}")
                 es_backend = _get_or_create_backend(
                     "elastic_linux",
                     lambda: _ElasticTypedEqlBackend(
@@ -2078,7 +2121,7 @@ class SigmaTranspiler:
                 )
             )
             queries = es_backend.convert(col)
-            if source and (add_dns_guard or write_scope):
+            if source and (add_dns_guard or source_category == "file_event"):
                 guard = (
                     'event.type in ("creation", "change")' if source_category == "file_event" else "dns.question.name != null"
                 )

@@ -1616,3 +1616,25 @@ def test_a_model_rule_duplicating_a_hunting_lead_is_dropped():
     )
     kept, dropped = _drop_model_rules_covered_by_guidance([lead, copy])
     assert kept == [lead] and len(dropped) == 1
+
+
+def test_validation_collects_independent_shape_errors_before_semantic_checks():
+    bad = _rule(title="", detection={"first": 0, "second": 2, "condition": "missing or other or missing"})
+    rule, reason = _agent()._build_rule(bad, _input())
+    assert rule is None and reason
+    assert all(name in reason for name in ("title is empty", "'first'", "'second'", "'missing'", "'other'"))
+    assert reason.count("'missing'") == 1
+
+
+def test_validation_rejects_non_object_detection_without_running_field_checks():
+    rule, reason = _agent()._build_rule(_rule(title="", detection="wrong"), _input())
+    assert rule is None and reason
+    assert "title is empty" in reason and "detection must be an object" in reason
+
+
+def test_rejection_lists_each_invented_ip_and_tagged_hash_once_per_check():
+    digests = ["ab" * 32, "de" * 32]
+    selection = {"DestinationIp": ["8.8.4.4", "1.1.1.1"], "Hashes|contains": [f"SHA256={d}" for d in digests]}
+    rule, reason = _agent()._build_rule(_rule(detection={"sel": selection, "condition": "sel"}), _input())
+    assert rule is None and reason
+    assert all(value in reason for value in [*selection["DestinationIp"], *digests])
