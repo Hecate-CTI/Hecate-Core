@@ -273,3 +273,17 @@ def test_the_model_is_told_which_general_fields_each_microsoft_log_fills_in():
     for name, fields in report_hunts.CLOUD_FIELDS.items():
         assert fields <= report_hunts.elastic_fields()
         assert " ".join(sorted(fields)) in lines[f"- {name}"]
+
+
+def test_a_signature_field_elastic_does_not_have_is_sent_back():
+    query = 'process where event.type == "start" and process.code_signature.signed == false'
+    checked = report_hunts.check_hunt(GOOD | {"query": query}, REPORT) | {"query": query}
+    assert any("process.code_signature.signed" in problem for problem in report_hunts.problems(checked))
+
+
+def test_the_model_is_told_which_file_events_each_system_records():
+    lines = {line.split(":")[0]: line for line in report_hunts.field_text().splitlines() if line.startswith("- ")}
+    assert "creation" in lines["- windows"] and "overwrite" in lines["- windows"]
+    assert "creation" in lines["- linux"] and "overwrite" not in lines["- linux"]
+    assert "modification" in lines["- macos"] and "launch_daemon" not in lines["- macos"]
+    assert "creation" not in lines["- macos"] and "overwrite" not in lines["- macos"]
