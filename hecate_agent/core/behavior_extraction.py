@@ -314,6 +314,7 @@ _ABBREVIATIONS = frozenset(
     }
 )
 _SENTENCE_END_RE = re.compile(r"(?<=[!?])\s+|(?<=\.)\s+")
+_LIST_ITEM_RE = re.compile(r"(?:[-*+•]|[0-9]+[.)])\s+")
 _BOLD_HEADING_RE = re.compile(r"^\*\*([^*]{1,80}?):?\*\*:?$")
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```\s*$", re.I)
 _KEYS = {"id", "subject", "action", "object", "platform", "family"}
@@ -405,7 +406,7 @@ def _passages(text: str) -> list[Passage]:
 def report_passages(text: str) -> list[tuple[Passage, str]]:
     """Share statement boundaries and heading exclusions across both readers."""
     passages = _passages(text)
-    excluded = _exclusions(passages)
+    excluded = _exclusions(passages, text)
     return [(p, excluded.get(p.id, "")) for p in passages]
 
 
@@ -742,46 +743,60 @@ def _classify_heading(title: str, report_actor: str | None, *, explicit_only: bo
     return _hold(clean, primary_actor=report_actor) if len(clean.split()) >= 3 else ""
 
 
-def _exclusions(passages: list[Passage]) -> dict[int, str]:
+def _exclusions(passages: list[Passage], text: str) -> dict[int, str]:
     gaps: dict[int, str] = {}
     heading_stack: list[tuple[int, str]] = []
-    colon_heading = ""
+    section_reason = ""
+    list_reason = ""
     report_actor = _report_primary_actor(passages)
 
     def _active_heading() -> str:
-        if colon_heading:
-            return colon_heading
+        if list_reason:
+            return list_reason
+        if section_reason:
+            return section_reason
         for _, reason in reversed(heading_stack):
             if reason:
                 return reason
         return ""
 
+    previous_end = 0
     for p in passages:
+        # Passage offsets preserve blank lines, including whitespace-only lines.
+        # A plain colon introduces a paragraph or a list, not a new section.
+        if list_reason and text[previous_end : p.start].count("\n") >= 2:
+            # The tokenizer can split a numbered marker ("1.") from the item.
+            if not _LIST_ITEM_RE.match(text, p.start):
+                list_reason = ""
+        previous_end = p.end
         md_match = re.match(r"^(#+)(?:\s+(.*)|$)$", p.text)
         bold_match = _BOLD_HEADING_RE.fullmatch(p.text)
         if md_match:
+            list_reason = ""
             level = len(md_match.group(1))
             title = md_match.group(2).strip()
             own_reason = _classify_heading(title, report_actor)
-            colon_heading = ""
+            section_reason = ""
             while heading_stack and heading_stack[-1][0] >= level:
                 heading_stack.pop()
             heading_stack.append((level, own_reason))
             gaps[p.id] = _active_heading() or "context"
             continue
         if bold_match:
+            list_reason = ""
             title = bold_match.group(1).strip()
-            colon_heading = _classify_heading(title, report_actor)
+            section_reason = _classify_heading(title, report_actor)
             gaps[p.id] = _active_heading() or "context"
             continue
         if _APPENDIX_HEADING_RE.search(p.text) and len(p.text.split()) <= 8:
-            colon_heading = "context"
+            list_reason = ""
+            section_reason = "context"
             gaps[p.id] = "context"
             continue
         if p.text.endswith(":") and len(p.text.split()) <= 8:
             explicit = _classify_heading(p.text, report_actor, explicit_only=True)
             if explicit:
-                colon_heading = explicit
+                list_reason = explicit
                 gaps[p.id] = explicit
                 continue
             # Ordinary short colon lines (e.g. "Follow these steps:" or
@@ -800,7 +815,7 @@ def _exclusions(passages: list[Passage]) -> dict[int, str]:
 def verified_events(text: str, record: dict[str, Any]) -> list[dict[str, Any]]:
     """Recheck extracted spans and exclusions, including when replaying saved extractions."""
     passages = _passages(text)
-    excluded = _exclusions(passages)
+    excluded = _exclusions(passages, text)
     allowed = {p.id: p for p in passages if p.id not in excluded}
     if (
         record.get("incomplete") is not False
@@ -859,7 +874,7 @@ def extract_behaviors(
         deferred_by_pid: dict[int, list[tuple[int, str]]] = {}
         from hecate_agent.agents.llm.sigma.enterprise import process_pair
 
-        gaps = _exclusions(passages)
+        gaps = _exclusions(passages, text)
         for p in passages:
             if p.id in gaps:
                 continue

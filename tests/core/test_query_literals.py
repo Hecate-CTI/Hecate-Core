@@ -247,3 +247,17 @@ def test_a_bare_file_name_takes_its_full_path_from_the_evidence() -> None:
 def test_the_malwares_own_file_is_written_but_a_file_it_checks_for_is_not(artifact: Dict[str, Any], written: bool) -> None:
     (lit,) = literals_from_artifacts([{**artifact, "kind": "file_path", "status": "active"}])
     assert lit.written is written
+
+
+@pytest.mark.parametrize("name", ["w3wp.exe", "java.exe", "node.exe", "redis-server"])
+def test_server_basename_exception_is_only_for_the_parent_image(name: str) -> None:
+    literals = [{"sigma": "verified.bin", "match": "exact"}]
+    suffix = ("/" if name == "redis-server" else "\\") + name
+    for key, value in [("ParentImage", name), ("ParentImage|endswith", suffix), ("ParentImage", name.upper())]:
+        assert ungrounded_value({"sel": {key: value}}, literals) == ""
+    for field in ("Image", "TargetFilename", "OriginalFileName", "ImageLoaded", "CommandLine", "ParentCommandLine"):
+        assert ungrounded_value({"sel": {field: name}}, literals) == name
+    for invalid in ("newpayload.exe", "fake-" + name, "/invented/" + name, name + ".bak", name + "*"):
+        assert ungrounded_value({"sel": {"ParentImage|endswith": [suffix, invalid]}}, literals) == invalid
+    mixed = {"sel": {"ParentImage|endswith": suffix, "Image|endswith": r"\newpayload.exe"}}
+    assert ungrounded_value(mixed, literals) == r"\newpayload.exe"

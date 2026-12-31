@@ -90,7 +90,7 @@ def elastic_fields() -> FrozenSet[str]:
 # Where Elastic's ingest pipelines put things. See _ELASTIC_MICROSOFT_CLOUD for the source.
 _CLOUD = """MICROSOFT CLOUD LOGS
 Name one by its event.dataset, and start the query with any where. They record accounts and services, not computers, so do not join on the host.
-- o365.audit: Microsoft 365, including SharePoint, OneDrive, Teams and Exchange. event.action is the operation, such as FileDownloaded. event.provider is the service, such as SharePoint. user.id is the sign-in name and source.ip the client. A SharePoint or OneDrive file is in url.original, file.directory, file.name and file.extension. A Teams team is in group.name.
+- o365.audit: Microsoft 365, including SharePoint, OneDrive, Teams and Exchange. event.action is the operation, such as FileDownloaded. event.provider is the service, such as SharePoint. user.id is the sign-in name and source.ip the client. A SharePoint or OneDrive file is in url.original, file.directory, file.name and file.extension. A Teams team is in group.name. A Teams chat with someone outside the organisation is event.action ChatCreated with o365.audit.ParticipantInfo.HasForeignTenantUsers true.
 - azure.signinlogs: Entra ID sign-ins. event.outcome is success or failure, and user.name is the sign-in name.
 - azure.auditlogs: changes in Entra ID. azure.auditlogs.operation_name says which.
 - azure.graphactivitylogs: Microsoft Graph requests. Use http.request.method, url.path and http.response.status_code."""
