@@ -105,11 +105,15 @@ def _single_text(value: Any) -> str:
     return value.strip().lower() if isinstance(value, str) else ""
 
 
+class _Contradiction(ValueError):
+    """A conflict between linked fields in an otherwise usable event."""
+
+
 def _reject_contradictions(fields: Dict[str, Any]) -> None:
     kind = _single_text(fields.get("event.type"))
     action = _single_text(fields.get("event.action"))
     if action in _OPPOSITE_ACTIONS.get(kind, set()):
-        raise ValueError(f"event.type {kind!r} contradicts event.action {action!r}")
+        raise _Contradiction(f"event.type {kind!r} contradicts event.action {action!r}")
 
     direction = _single_text(fields.get("network.direction"))
     if direction not in {"inbound", "ingress", "outbound", "egress"}:
@@ -130,7 +134,7 @@ def _reject_contradictions(fields: Dict[str, Any]) -> None:
         and not local.is_multicast
         and not local.is_reserved
     ):
-        raise ValueError(f"network.direction {direction!r} contradicts source.ip and destination.ip")
+        raise _Contradiction(f"network.direction {direction!r} contradicts source.ip and destination.ip")
 
 
 def _events(value: Any) -> List[Dict[str, Any]]:
@@ -200,9 +204,18 @@ def _scenario(raw: Any) -> Dict[str, Any]:
         other = raw.get("lookalike")
         if not isinstance(other, dict):
             raise ValueError("there is no harmless lookalike")
+        # Runner skips behavioral testing for any entry in problems. Keep
+        # contradictions introduced by a single edit local to that near miss.
+        kept, dropped = [], []
+        for number, change in enumerate(near, 1):
+            try:
+                kept.append(_near_miss(events, change))
+            except _Contradiction as exc:
+                dropped.append({"number": number, "change": change, "reason": str(exc)})
         return {
             "match": events,
-            "near_misses": [_near_miss(events, change) for change in near],
+            "near_misses": kept,
+            **({"dropped_near_misses": dropped} if dropped else {}),
             "lookalike": {"what": str(other.get("what") or ""), "events": _events(other.get("events"))},
             "problems": [],
         }
