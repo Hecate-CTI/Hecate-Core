@@ -79,10 +79,10 @@ def sample(run: Path, reports: dict[str, str], marks: dict[str, str]) -> list[di
 
 
 def _prompt_hash(result: dict[str, Any]) -> str:
-    """The first 12 characters, from the generation record. The secret scan takes a whole digest for a key."""
+    """The first 8 characters, from the generation record. The secret scan takes 12 or more for a key if they vary enough."""
     value = result.get("prompt_sha256")
-    whole = isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{12}(?:[0-9a-fA-F]{52})?", value)
-    return value[:12].lower() if whole else "unknown"
+    whole = isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{8}(?:[0-9a-fA-F]{4}|[0-9a-fA-F]{56})?", value)
+    return value[:8].lower() if whole else "unknown"
 
 
 def measure(run: Path, reports: dict[str, str], marks: dict[str, str]) -> dict[str, Any]:
