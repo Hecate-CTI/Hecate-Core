@@ -144,3 +144,50 @@ def test_a_run_only_partly_checked_in_the_lab_does_not_meet_that_bar():
     assert states["Parse and run in the lab"] == "not measured"
     states = {name: state for name, _, _, state in scoreboard.bars(row(8, 8, quote_found=8, lab_checked=8))}
     assert states["Parse and run in the lab"] == "met"
+
+
+def test_add_records_the_generation_prompt_and_shows_a_short_hash(saved, tmp_path, monkeypatch):
+    run = saved / "short"
+    result = run / "case-a/result.json"
+    digest = "1a2b3c4d" * 8
+    result.write_text(json.dumps(json.loads(result.read_text()) | {"prompt_sha256": digest}))
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "case-a.txt").write_text(REPORT)
+    monkeypatch.setattr(scoreboard, "HISTORY", tmp_path / "runs.jsonl")
+    monkeypatch.setattr(scoreboard, "PAGE", tmp_path / "page.md")
+    monkeypatch.setattr(scoreboard, "MARKS", tmp_path / "marks.json")
+    monkeypatch.setattr(sys, "argv", ["scoreboard.py", "add", str(run), str(reports)])
+    for revision in ("aaaaaaa", "bbbbbbb"):
+        monkeypatch.setattr(scoreboard, "_commit", lambda rev=revision: rev)
+        assert scoreboard.main() == 0
+        (record,) = scoreboard._load()
+        assert record["prompt_sha256"] == digest
+        page = scoreboard.PAGE.read_text()
+        assert "| Prompt |" in page and f"| {digest[:12]} |" in page
+
+
+@pytest.mark.parametrize(
+    ("other", "expected"), [("b" * 64, "b" * 64), (None, "unknown"), ("not a hash | injected text", "unknown")]
+)
+def test_a_run_with_different_or_missing_prompts_is_not_attributed_to_one_prompt(saved, other, expected):
+    run = saved / "short"
+    first = run / "case-a/result.json"
+    second = run / "case-b/result.json"
+    second.parent.mkdir()
+    raw = json.loads(first.read_text())
+    first.write_text(json.dumps(raw | {"prompt_sha256": "a" * 64}))
+    second.write_text(json.dumps(raw | {"prompt_sha256": other}))
+    score = scoreboard.measure(run, {"case-a": REPORT, "case-b": REPORT}, {})
+    assert score["prompt_sha256"] is None
+    assert score["prompt_hashes"] == ["a" * 64, expected]
+    page = scoreboard.page([score | {"date": "2026-12-30", "set": "development", "note": ""}])
+    assert "mixed" in page and "injected text" not in page
+
+
+def test_old_results_and_history_have_no_inferred_prompt(saved):
+    score = scoreboard.measure(saved / "short", {"case-a": REPORT}, {})
+    assert score["prompt_sha256"] is None
+    del score["prompt_sha256"]
+    page = scoreboard.page([score | {"date": "2026-12-30", "set": "development", "note": ""}])
+    assert "| unknown |" in page
