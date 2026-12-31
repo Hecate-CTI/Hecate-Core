@@ -56,9 +56,9 @@ _ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
 # (github.com/elastic/integrations at 10d7615, packages o365 and azure). Many defined fields are moved
 # during ingest, such as o365.audit.Operation to event.action, so only those that remain are here.
 # Names with a number in them, such as target_resources.0.type, are left out: EQL cannot read them as is.
-ELASTIC_MICROSOFT = _fields(
+_ELASTIC_MICROSOFT_CLOUD = _fields(
     """
-    destination.address file.directory file.extension group.name session.id source.as.organization.name
+    client.address client.ip file.directory file.extension group.name session.id source.as.organization.name
     source.geo.country_iso_code user.email user.target.id
     o365.audit.ApplicationDisplayName o365.audit.ApplicationId o365.audit.ChannelName o365.audit.ClientAppId
     o365.audit.ExternalAccess o365.audit.ItemType o365.audit.LogonError o365.audit.ObjectId
@@ -115,8 +115,7 @@ _CROWDSTRIKE: Dict[str, FrozenSet[str]] = {
         "CommandLine ComputerName ImageFileName IntegrityLevel OriginalFilename ParentBaseFileName "
         "RawProcessId SHA256HashData UserName"
     ),
-    "network_connection": _CS_EVENT
-    | _fields("ContextBaseFileName LocalAddressIP4 LocalPort RemoteAddressIP4 RemotePort"),
+    "network_connection": _CS_EVENT | _fields("ContextBaseFileName LocalAddressIP4 LocalPort RemoteAddressIP4 RemotePort"),
     "dns_query": _CS_EVENT | _fields("ContextBaseFileName DomainName IP4Records IP6Records RemoteAddressIP4 RequestType"),
     "image_load": _CS_EVENT | _fields("ImageFileName MD5HashData SHA256HashData TargetImageFileName"),
     **{name: _CS_EVENT | _fields("TargetFileName") for name in _FILE},
@@ -152,9 +151,13 @@ _RAPID7: Dict[str, FrozenSet[str]] = {
 # https://learn.microsoft.com/sysinternals/downloads/sysmon, extracted by the Splunk
 # Add-on for Sysmon and the one for Sysmon for Linux. There is no Sysmon for macOS.
 _SYSMON_CATEGORIES = {
-    "process_creation": "process_creation", "network_connection": "network_connection", "dns_query": "dns_query",
-    "image_load": "image_load", "process_access": "process_access",
-    **{name: "registry_event" for name in _REGISTRY}, **{name: "file_event" for name in _FILE},
+    "process_creation": "process_creation",
+    "network_connection": "network_connection",
+    "dns_query": "dns_query",
+    "image_load": "image_load",
+    "process_access": "process_access",
+    **{name: "registry_event" for name in _REGISTRY},
+    **{name: "file_event" for name in _FILE},
 }
 _SPLUNK_EVENT = _fields("source sourcetype EventCode EventID")
 
@@ -166,7 +169,7 @@ def _native(target: str, category: str, product: str) -> Optional[FrozenSet[str]
         fields = _ECS
         if windows:
             fields = fields | _ELASTIC_SYSMON | _ELASTIC_EVENT_DATA
-        return fields | _ELASTIC_CLOUDTRAIL if category == "cloud_audit" else fields
+        return fields | _ELASTIC_CLOUDTRAIL | _ELASTIC_MICROSOFT_CLOUD if category == "cloud_audit" else fields
     if target == "crowdstrike_cql":
         return _CROWDSTRIKE.get(category, frozenset())
     if target == "rapid7_leql":

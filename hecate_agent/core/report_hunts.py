@@ -16,7 +16,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set
 
 from hecate_agent.core import data_rules
 from hecate_agent.core.field_inventory import FieldInventory
-from hecate_agent.core.native_fields import ELASTIC_MICROSOFT, _native
+from hecate_agent.core.native_fields import _native
 from hecate_agent.core.query_validator import _parse_eql
 
 MAX_TOKENS = 16_000
@@ -84,12 +84,12 @@ def elastic_fields() -> FrozenSet[str]:
     # EQL reads the first two itself: "file where" means event.category is "file". The rest are the
     # process side of file.code_signature: https://www.elastic.co/docs/reference/ecs/ecs-code_signature
     signature = {f"process.code_signature.{name}" for name in ("signed", "status", "subject_name")}
-    return fields | ELASTIC_MICROSOFT | {"@timestamp", "event.category"} | signature
+    return fields | {"@timestamp", "event.category", "destination.address"} | signature
 
 
-# Where Elastic's ingest pipelines put things. See ELASTIC_MICROSOFT for the source.
+# Where Elastic's ingest pipelines put things. See _ELASTIC_MICROSOFT_CLOUD for the source.
 _CLOUD = """MICROSOFT CLOUD LOGS
-Name one by its event.dataset, and start the query with any where. They record accounts and services, not computers: do not use process fields, and do not join on the host. In o365.audit, host.id is the Microsoft 365 tenant.
+Name one by its event.dataset, and start the query with any where. They record accounts and services, not computers: do not use host or process fields.
 - o365.audit: Microsoft 365, including SharePoint, OneDrive, Teams and Exchange. event.action is the operation, such as FileDownloaded. event.provider is the service, such as SharePoint. user.id is the sign-in name and source.ip the client. A SharePoint or OneDrive file is in url.original, file.directory, file.name and file.extension. A Teams team is in group.name.
 - azure.signinlogs: Entra ID sign-ins. event.outcome is success or failure, and user.name is the sign-in name.
 - azure.auditlogs: changes in Entra ID. azure.auditlogs.operation_name says which.
