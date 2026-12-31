@@ -52,25 +52,31 @@ _ECS = _fields(
 _ELASTIC_SYSMON = _fields("file.code_signature.signed")
 # Elastic AWS integration, cloudtrail data stream, fields/fields.yml.
 _ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
-# Verified Microsoft cloud fields from Elastic official docs (o365.audit,
-# azure.signinlogs, azure.auditlogs, azure.graphactivitylogs). Note: bare
-# m365.* is NOT an official Elastic integration namespace.
+# Verified post-ingest Microsoft cloud fields from Elastic official docs and
+# elastic/integrations ingest pipelines (o365.audit, azure.signinlogs,
+# azure.auditlogs, azure.graphactivitylogs). Pre-ingest fields renamed or
+# removed during ingest (e.g. o365.audit.Operation -> event.action,
+# o365.audit.ClientIP -> client.ip/source.ip, o365.audit.UserAgent ->
+# user_agent.original, o365.audit.Workload -> event.provider, SharePoint
+# SourceFile*/SourceRelativeUrl -> file.*, TeamName -> group.name,
+# azure.signinlogs status.failure_reason/status.additional_details, and
+# azure.graphactivitylogs request_uri/user_agent) are excluded so queries match
+# indexed documents. Bare m365.* is NOT an official Elastic namespace.
 _ELASTIC_MICROSOFT_CLOUD = _fields(
     """
     client.address client.ip
-    o365.audit.Actor.ID o365.audit.Actor.Type o365.audit.ActorIpAddress o365.audit.ActorUserId
+    o365.audit.Actor.ID o365.audit.Actor.Type o365.audit.ActorUserId
     o365.audit.AppAccessContext.AADSessionId o365.audit.AppAccessContext.ClientAppId
     o365.audit.AppAccessContext.ClientAppName o365.audit.AppAccessContext.UniqueTokenId
     o365.audit.ApplicationDisplayName o365.audit.ApplicationId
     o365.audit.ChannelGuid o365.audit.ChannelName o365.audit.ChatThreadId
-    o365.audit.ClientAppId o365.audit.ClientIP o365.audit.ErrorNumber o365.audit.ItemType
-    o365.audit.LogonError o365.audit.ObjectId o365.audit.Operation o365.audit.RecordType
+    o365.audit.ClientAppId o365.audit.ErrorNumber o365.audit.ItemType
+    o365.audit.LogonError o365.audit.ObjectId o365.audit.RecordType
     o365.audit.ResultStatus o365.audit.Site o365.audit.SiteUrl
-    o365.audit.SourceFileExtension o365.audit.SourceFileName o365.audit.SourceRelativeUrl
     o365.audit.Target.ID o365.audit.Target.Type o365.audit.TargetContextId
-    o365.audit.TargetUserOrGroupName o365.audit.TeamGuid o365.audit.TeamName
-    o365.audit.UserAgent o365.audit.UserId o365.audit.UserKey o365.audit.UserType
-    o365.audit.WebId o365.audit.Workload
+    o365.audit.TargetUserOrGroupName o365.audit.TeamGuid
+    o365.audit.UserId o365.audit.UserKey o365.audit.UserType
+    o365.audit.WebId
     azure.signinlogs.caller_ip_address azure.signinlogs.category azure.signinlogs.identity
     azure.signinlogs.operation_name azure.signinlogs.properties.app_display_name
     azure.signinlogs.properties.app_id azure.signinlogs.properties.client_app_used
@@ -78,8 +84,8 @@ _ELASTIC_MICROSOFT_CLOUD = _fields(
     azure.signinlogs.properties.device_detail.browser
     azure.signinlogs.properties.device_detail.operating_system
     azure.signinlogs.properties.is_interactive azure.signinlogs.properties.resource_display_name
-    azure.signinlogs.properties.resource_id azure.signinlogs.properties.status.additional_details
-    azure.signinlogs.properties.status.error_code azure.signinlogs.properties.status.failure_reason
+    azure.signinlogs.properties.resource_id
+    azure.signinlogs.properties.status.error_code
     azure.signinlogs.properties.user_display_name azure.signinlogs.properties.user_id
     azure.signinlogs.properties.user_principal_name azure.signinlogs.properties.user_type
     azure.signinlogs.result_description azure.signinlogs.result_type
@@ -107,11 +113,10 @@ _ELASTIC_MICROSOFT_CLOUD = _fields(
     azure.graphactivitylogs.properties.app_id azure.graphactivitylogs.properties.c_idtyp
     azure.graphactivitylogs.properties.client_auth_method
     azure.graphactivitylogs.properties.identity_provider
-    azure.graphactivitylogs.properties.request_uri azure.graphactivitylogs.properties.roles
+    azure.graphactivitylogs.properties.roles
     azure.graphactivitylogs.properties.scopes azure.graphactivitylogs.properties.service_principal_id
     azure.graphactivitylogs.properties.sign_in_activity_id
     azure.graphactivitylogs.properties.source_asn azure.graphactivitylogs.properties.token_issued_at
-    azure.graphactivitylogs.properties.user_agent
     azure.graphactivitylogs.properties.user_principal_object_id
     azure.graphactivitylogs.result_signature
     """
