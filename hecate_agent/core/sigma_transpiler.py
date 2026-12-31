@@ -474,6 +474,8 @@ MAX_QUERY_CACHE_ENTRIES = 256
 MAX_CACHED_QUERY_BYTES = 262144
 
 _ELASTIC_PROXY_MAPPING: Dict[str, str] = {
+    # Custom ingestion only. _check_fields requires the caller to declare the destination.
+    "cs-cookie": "http.request.headers.cookie",
     "c-useragent": "user_agent.original",
     "cs-user-agent": "user_agent.original",
     "cs-referrer": "http.request.referrer",
