@@ -212,4 +212,4 @@ def test_microsoft_cloud_fields_are_the_ones_left_after_elastic_reads_the_log():
 def test_the_model_is_told_where_the_cloud_logs_keep_things():
     text = report_hunts.field_text()
     assert all(name in text for name in ("o365.audit", "azure.signinlogs", "azure.auditlogs", "azure.graphactivitylogs"))
-    assert "any where" in text and "azure.signinlogs.properties.app_id" in text
+    assert "HasForeignTenantUsers" in text and "any where" in text and "azure.signinlogs.properties.app_id" in text
