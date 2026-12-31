@@ -47,10 +47,11 @@ _ECS = _fields(
     user.domain user.id user.name user_agent.original
     """
 )
-# Not ECS. Elastic's Sysmon ingest pipeline sets it (github.com/elastic/beats
-# x-pack/winlogbeat/module/sysmon/ingest/sysmon.yml).
+# Not ECS. Only legacy Winlogbeat's Sysmon ingest pipeline sets it (github.com/elastic/beats
+# x-pack/winlogbeat/module/sysmon/ingest/sysmon.yml); absent from ECS, integrations, and endpoint-package.
 _ELASTIC_SYSMON = _fields("file.code_signature.signed")
-# Elastic AWS integration, cloudtrail data stream, fields/fields.yml.
+# Elastic AWS integration, cloudtrail data stream, fields/fields.yml (JSON string keyword, not an object;
+# removed when _conf.retain is 'flattened' or 'none'; default 'all' keeps it).
 _ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
 # Verified post-ingest Microsoft cloud fields from Elastic official docs and
 # elastic/integrations ingest pipelines (o365.audit, azure.signinlogs,
@@ -101,7 +102,6 @@ _ELASTIC_MICROSOFT_CLOUD = _fields(
     azure.auditlogs.category azure.auditlogs.operation_name
     azure.auditlogs.properties.activity_display_name
     azure.auditlogs.properties.additional_details.key
-    azure.auditlogs.properties.additional_details.user_agent
     azure.auditlogs.properties.additional_details.value
     azure.auditlogs.properties.initiated_by.app.appId
     azure.auditlogs.properties.initiated_by.app.displayName
@@ -177,6 +177,10 @@ _SECURITY_EVENTS = _WINDOWS_EVENTS | _fields(
 # Elastic System (security) and Windows (sysmon_operational) integrations,
 # fields/winlog.yml. The Sysmon pipeline removes QueryResults, Hashes, Details,
 # TargetObject and Initiated from event_data, so they are not listed.
+# Note: system.security/standard.yml and windows.forwarded/security_standard.yml
+# remove ProcessId, ProcessName, IpAddress and WorkstationName across 80+ event IDs
+# (moved to process.pid, process.executable, source.ip, source.domain); they remain
+# here for untransformed Winlogbeat/AD schemas and Sigma conversion callers.
 _ELASTIC_EVENT_DATA = frozenset(
     f"winlog.event_data.{name}"
     for name in _fields(
