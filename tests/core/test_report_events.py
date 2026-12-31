@@ -192,38 +192,76 @@ def change_one(fields, name, value):
 
 
 @pytest.mark.parametrize(
-    ("event_type", "action", "field", "value"),
+    ("event_type", "action", "field", "value", "expected_type", "expected_action"),
     [
-        ("creation", "creation", "event.type", "deletion"),
-        ("deletion", "deleted", "event.action", "create"),
-        (["creation"], "file_creation", "event.type", ["deletion"]),
-        ("start", "start", "event.type", "end"),
-        ("end", "end", "event.action", "start"),
+        ("creation", "creation", "event.type", "deletion", "deletion", "deletion"),
+        ("deletion", "deleted", "event.action", "create", "creation", "create"),
+        (["creation"], "file_creation", "event.type", ["deletion"], ["deletion"], "file_deletion"),
+        (["deletion"], "file_deleted", "event.action", "file_created", ["creation"], "file_created"),
+        ("start", "start", "event.type", "end", "end", "end"),
+        ("end", "end", "event.action", "start", "start", "start"),
+        ("end", ["process_terminated"], "event.type", "start", "start", ["process_started"]),
     ],
 )
-def test_contradictory_action_and_type_in_near_miss(event_type, action, field, value):
-    result = change_one({"event.type": event_type, "event.action": action}, field, value)
-    assert not result["problems"] and not result["near_misses"]
-    (drop,) = result["dropped_near_misses"]
-    assert all(name in drop["reason"] for name in ("event.type", "event.action"))
+def test_repair_keeps_the_requested_edit_and_fixes_its_partner(
+    event_type, action, field, value, expected_type, expected_action
+):
+    original = {"event.type": event_type, "event.action": action}
+    result = change_one(original, field, value)
+    assert not result["problems"] and not result.get("dropped_near_misses")
+    assert result["match"][0]["fields"] == original
+    (near,) = result["near_misses"]
+    assert near["events"][0]["fields"] == {"event.type": expected_type, "event.action": expected_action}
+    assert near["repair"]["change"]["field"] == field
+    assert "event.action" in near["repair"]["reason"]
 
 
 @pytest.mark.parametrize(
-    ("direction", "source", "destination", "field", "value"),
+    ("direction", "source", "destination", "field", "value", "expected"),
     [
-        ("outbound", "10.0.0.3", "8.8.8.8", "network.direction", "inbound"),
-        ("ingress", "1.1.1.1", "192.168.1.3", "network.direction", "egress"),
-        ("inbound", "1.1.1.1", "8.8.8.8", "source.ip", "172.16.0.1"),
-        ("outbound", "8.8.8.8", "1.1.1.1", "destination.ip", "192.168.1.3"),
-        ("egress", "fd00::1", "2606:4700:4700::1111", "network.direction", "ingress"),
+        ("outbound", "10.0.0.3", "8.8.8.8", "network.direction", "inbound", ("inbound", "8.8.8.8", "10.0.0.3")),
+        ("ingress", "1.1.1.1", "192.168.1.3", "network.direction", "egress", ("egress", "192.168.1.3", "1.1.1.1")),
+        ("inbound", "1.1.1.1", "8.8.8.8", "source.ip", "172.16.0.1", ("outbound", "172.16.0.1", "8.8.8.8")),
+        ("egress", "8.8.8.8", "1.1.1.1", "destination.ip", "192.168.1.3", ("ingress", "8.8.8.8", "192.168.1.3")),
+        (
+            "egress",
+            "fd00::1",
+            "2606:4700:4700::1111",
+            "network.direction",
+            "ingress",
+            ("ingress", "2606:4700:4700::1111", "fd00::1"),
+        ),
     ],
 )
-def test_near_miss_conflicts_with_address_direction(direction, source, destination, field, value):
+def test_repair_respects_which_network_field_changed(direction, source, destination, field, value, expected):
     fields = {"network.direction": direction, "source.ip": source, "destination.ip": destination}
     result = change_one(fields, field, value)
-    assert not result["problems"] and not result["near_misses"]
-    (drop,) = result["dropped_near_misses"]
-    assert all(name in drop["reason"] for name in fields)
+    assert not result["problems"] and result["match"][0]["fields"] == fields
+    (near,) = result["near_misses"]
+    assert near["events"][0]["fields"] == dict(zip(fields, expected))
+    assert near["repair"]["change"]["value"] == value
+
+
+def test_reversing_a_flow_moves_the_endpoints_together():
+    fields = {
+        "network.direction": "outbound",
+        "source.ip": "10.0.0.3",
+        "destination.ip": "8.8.8.8",
+        "source.port": 53000,
+        "destination.port": 53,
+        "destination.address": "8.8.8.8",
+        "network.transport": "udp",
+    }
+    result = change_one(fields, "network.direction", "inbound")
+    assert result["near_misses"][0]["events"][0]["fields"] == {
+        "network.direction": "inbound",
+        "destination.ip": "10.0.0.3",
+        "source.ip": "8.8.8.8",
+        "destination.port": 53000,
+        "source.port": 53,
+        "source.address": "8.8.8.8",
+        "network.transport": "udp",
+    }
 
 
 @pytest.mark.parametrize(
@@ -242,7 +280,8 @@ def test_near_miss_conflicts_with_address_direction(direction, source, destinati
 )
 def test_uncertain_ip_pairs_do_not_imply_direction(source, destination):
     fields = {"source.ip": source, "destination.ip": destination}
-    assert change_one(fields, "network.direction", "inbound")["near_misses"]
+    (near,) = change_one(fields, "network.direction", "inbound")["near_misses"]
+    assert "repair" not in near and near["events"][0]["fields"] == fields | {"network.direction": "inbound"}
 
 
 @pytest.mark.parametrize(
@@ -257,7 +296,8 @@ def test_uncertain_ip_pairs_do_not_imply_direction(source, destination):
     ],
 )
 def test_compatible_or_uncertain_actions_are_accepted(event_type, action):
-    assert change_one({"event.type": event_type}, "event.action", action)["near_misses"]
+    (near,) = change_one({"event.type": event_type}, "event.action", action)["near_misses"]
+    assert "repair" not in near and near["events"][0]["fields"] == {"event.type": event_type, "event.action": action}
 
 
 def test_problem_is_local_to_one_scenario_in_a_batch():
@@ -282,10 +322,12 @@ def test_one_contradictory_near_miss_keeps_the_hunt_testable(position):
     assert scenario["match"] == [created, OPEN]
     assert scenario["lookalike"] == GOOD["lookalike"]
     renamed = created | {"fields": created["fields"] | {"file.name": "a.txt"}}
-    assert scenario["near_misses"] == [{"what": "not a document", "events": [renamed, OPEN]}]
-    (drop,) = scenario["dropped_near_misses"]
-    assert drop["number"] == position and drop["change"] == bad
-    assert "event.type" in drop["reason"] and "event.action" in drop["reason"]
+    assert len(scenario["near_misses"]) == 2
+    repaired, other = scenario["near_misses"] if position == 1 else reversed(scenario["near_misses"])
+    assert other == {"what": "not a document", "events": [renamed, OPEN]}
+    assert repaired["what"] == "file removed" and repaired["repair"]["change"] == bad
+    assert repaired["events"][0]["fields"] == WRITE["fields"] | {"event.type": "deletion", "event.action": "deletion"}
+    assert repaired["events"][1] == OPEN
 
 
 def test_contradictory_match_is_still_a_blocking_problem():
@@ -295,10 +337,35 @@ def test_contradictory_match_is_still_a_blocking_problem():
     assert not scenario["match"] and not scenario["near_misses"] and scenario["lookalike"] is None
 
 
-def test_dropping_all_contradictory_near_misses_keeps_the_match_and_lookalike():
-    created = WRITE | {"fields": WRITE["fields"] | {"event.type": "creation", "event.action": "creation"}}
-    changes = [{"event": 1, "field": field, "value": "deletion"} for field in ("event.type", "event.action")]
-    (scenario,), _ = write(GOOD | {"events": [created], "near_misses": changes})
-    assert not scenario["problems"] and not scenario["near_misses"]
-    assert scenario["match"] == [created] and scenario["lookalike"] == GOOD["lookalike"]
-    assert [drop["change"] for drop in scenario["dropped_near_misses"]] == changes
+def test_contradictory_flow_in_the_lookalike_is_still_a_blocking_problem():
+    fields = {"network.direction": "inbound", "source.ip": "10.0.0.3", "destination.ip": "8.8.8.8"}
+    (scenario,), _ = write(GOOD | {"lookalike": {"events": [{"after_seconds": 0, "fields": fields}]}})
+    assert "network.direction" in scenario["problems"][0] and not scenario["match"]
+
+
+def test_an_ip_edit_updates_a_matching_address_alias_when_repairing_direction():
+    fields = {"network.direction": "inbound", "source.ip": "1.1.1.1", "source.address": "1.1.1.1", "destination.ip": "8.8.8.8"}
+    result = change_one(fields, "source.ip", "10.0.0.4")
+    assert result["near_misses"][0]["events"][0]["fields"] == fields | {
+        "network.direction": "outbound",
+        "source.ip": "10.0.0.4",
+        "source.address": "10.0.0.4",
+    }
+
+
+def test_a_flow_that_cannot_be_reversed_with_known_fields_drops_only_that_near_miss(monkeypatch):
+    known = elastic_fields() - {"destination.geo.country_iso_code"}
+    monkeypatch.setattr(report_events, "elastic_fields", lambda: known)
+    fields = {
+        "network.direction": "outbound",
+        "source.ip": "10.0.0.3",
+        "destination.ip": "8.8.8.8",
+        "source.geo.country_iso_code": "GB",
+    }
+    reverse = {"event": 1, "field": "network.direction", "value": "inbound"}
+    (scenario,), _ = write(
+        GOOD | {"events": [WRITE | {"fields": WRITE["fields"] | fields}], "near_misses": [reverse, *GOOD["near_misses"]]}
+    )
+    assert not scenario["problems"] and len(scenario["near_misses"]) == 1
+    (drop,) = scenario["dropped_near_misses"]
+    assert drop["change"] == reverse and "destination.geo.country_iso_code" in drop["reason"]
