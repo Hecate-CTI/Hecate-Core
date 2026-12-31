@@ -149,12 +149,14 @@ def test_hash_and_repair_use_the_exact_field_text_sent(monkeypatch: pytest.Monke
         if rewrite:
             result = report_hunts.rewrite_hunt(REPORT, HAS, "Shorter.", provider)
             prompt = report_hunts.REWRITE
-            old = json.dumps(HAS, indent=1, ensure_ascii=False)
+            shown = {"title": HAS["title"], "query": HAS["query"], "quotes": [QUOTE], "added": ""}
+            old = json.dumps(shown, indent=1, ensure_ascii=False)
             parts = [f"HUNT\n{old}", "REVIEWER'S NOTE\nShorter."]
         else:
             result = report_hunts.write_hunts(REPORT, provider)
             prompt, parts = report_hunts.PROMPT, []
     first, repair = provider.asked
-    assert first == "\n\n".join([prompt, fields, *parts, f"REPORT\n{REPORT}"])
+    shown = REPORT if rewrite else f"--- PART 1 ---\n{REPORT}"
+    assert first == "\n\n".join([prompt, fields, *parts, f"REPORT\n{shown}"])
     assert repair.startswith(f"{report_hunts.REPAIR}\n\n{fields}\n\nHUNTS\n")
     assert result["prompt_sha256"] == report_hunts._sha256(prompt + report_hunts.REPAIR + fields)

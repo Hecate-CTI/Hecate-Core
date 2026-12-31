@@ -207,7 +207,7 @@ def test_the_prompt_asks_for_the_victim_side_and_names_no_report():
 
 @pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
 @pytest.mark.parametrize(
-    "rule", ("event.type", "network.direction", "exact name", "the quote must describe what the query looks for")
+    "rule", ("event.type", "network.direction", "exact name", "together the quotes must describe what the query looks for")
 )
 def test_every_prompt_asks_for_the_event_the_exact_name_and_a_quote_that_fits(prompt, rule):
     assert rule in " ".join(prompt.split()).lower()
@@ -348,3 +348,130 @@ def test_the_model_is_told_which_file_events_each_system_records():
     assert "creation" in lines["- linux"] and "overwrite" not in lines["- linux"]
     assert "modification" in lines["- macos"] and "launch_daemon" not in lines["- macos"]
     assert "creation" not in lines["- macos"] and "overwrite" not in lines["- macos"]
+
+
+KIT = """The kit copies itself into two files, /root/.kit and /usr/local/bin/.kit. It then adds both to a start script.
+Most victims were routers. It calls home over HTTP.
+
+Indicators
+hxxp://files.example[.]com/drop/one.bin
+8.8.4[.]4
+hxxps://files.example[.]com/One%20Two(1).exe
+"""
+
+
+def written(query, *quotes, report=KIT, **extra):
+    found, provider = write(reply({"title": "Kit", "query": query, "quotes": list(quotes)} | extra), report=report)
+    assert len(provider.asked) == 1 and not found["rejected"]
+    return found["hunts"][0]
+
+
+def test_a_line_that_names_a_value_in_the_query_is_quoted_too():
+    # The hunt that found this: its quote said the kit starts at boot, and the paths were one sentence earlier.
+    boot = "It then adds both to a start script."
+    hunt = written('process where process.executable in ("/root/.kit", "/usr/local/bin/.kit")', boot)
+    assert hunt["quotes"] == [boot] and hunt["quote"] == boot
+    assert hunt["value_lines"] == ["The kit copies itself into two files, /root/.kit and /usr/local/bin/.kit."]
+    assert hunt["quote_in_report"] is True and hunt["not_in_report"] == []
+
+
+def test_defanged_addresses_and_links_are_found_and_quoted_as_the_report_has_them():
+    query = 'network where url.domain == "files.example.com" and url.path : "/drop/*.bin" or destination.ip == "8.8.4.4"'
+    hunt = written(query, "It calls home over HTTP.")
+    assert hunt["value_lines"] == ["hxxp://files.example[.]com/drop/one.bin", "8.8.4[.]4"]
+    assert hunt["not_in_report"] == []
+
+
+def test_a_value_the_quotes_already_give_adds_nothing():
+    quote = "The kit copies itself into two files, /root/.kit and /usr/local/bin/.kit."
+    assert written('file where file.path == "/root/.kit"', quote)["value_lines"] == []
+
+
+@pytest.mark.parametrize(
+    ("condition", "missing"),
+    [
+        ('process.executable : ("/root/.kit", "/dev/shm/*")', ["/dev/shm/*"]),
+        ('process.name : "it.sh"', ["it.sh"]),
+        ("destination.port == 4444", ["4444"]),
+        ('file.path : "?:\\\\Kit\\\\other.dll"', ["?:\\Kit\\other.dll"]),
+        ('process.command_line regex ".*(start|launch-agent)[ ]+x.*"', ["launch-agent"]),
+        # How Elastic records an event is not a claim about the report, and neither is a range left out.
+        ('event.action == "exec" and host.os.type == "linux" and network.direction == "egress"', []),
+        ('not cidrMatch(destination.ip, "10.0.0.0/8", "9.9.9.0/24")', []),
+        ('process.name : "*"', []),
+        ('process.executable : ("*/.kit", "?:\\\\root\\\\*", "/usr/local/bin/*") and destination.ip == "8.8.4.4/32"', []),
+        ("destination.port == 4", ["4"]),
+        ('file.name : "One Two(1).exe"', []),
+        ('process.name != "sshd" and destination.port != 53', []),
+    ],
+)
+def test_a_value_the_report_does_not_have_is_named(condition, missing):
+    assert written(f"any where {condition}", "It calls home over HTTP.")["not_in_report"] == missing
+
+
+def test_what_the_model_added_is_kept_apart_from_the_quotes():
+    hunt = written('process where process.name : "routers"', "Most victims were routers.", added="It runs as a program.")
+    assert hunt["added"] == "It runs as a program."
+    entry = report_hunts.record(hunt, "q")
+    assert (entry["quotes"], entry["added"]) == (["Most victims were routers."], hunt["added"])
+    assert entry["value_lines"] == entry["not_in_report"] == []
+
+
+def test_one_made_up_quote_among_real_ones_sends_the_hunt_back():
+    bad = {"title": "Kit", "query": GOOD["query"], "quotes": [QUOTE, "the loader slept"]}
+    found, provider = write(reply(bad), {"hunts": [GOOD | {"number": 1}]})
+    assert "word for word" in provider.asked[1] and "the loader slept" in provider.asked[1]
+    assert len(found["hunts"]) == 1
+
+
+@pytest.mark.parametrize("quotes", ([1], "text", None, {"a": 1}))
+def test_quotes_of_the_wrong_kind_are_an_unusable_answer(quotes):
+    with pytest.raises(ValueError, match="usable list"):
+        write(reply({"title": "t", "query": GOOD["query"], "quotes": quotes}))
+
+
+LONG = "\n\n".join(
+    [
+        "The loader ran schtasks /create /tn Updater every 15 minutes. " + "It waited between tries. " * 16,
+        "It decoded its settings in memory. " + "The settings hold a server name. " * 13,
+        "How the first account was taken is not known. " + "The logs were gone. " * 20,
+        "About us. " + "We sell security products. " * 16,
+    ]
+)
+TASK = GOOD | {"quote": "The loader ran schtasks /create /tn Updater every 15 minutes."}
+
+
+def test_the_model_reads_the_report_in_numbered_parts_and_must_account_for_each():
+    memory = {"behaviour": "Decodes its settings", "reason": "Only in memory.", "parts": [2]}
+    unknown = {"behaviour": "First access", "reason": "The report does not know.", "parts": [3]}
+    found, provider = write(reply(TASK, not_covered=[memory, unknown], nothing_to_hunt=[4]), report=LONG)
+    assert [f"--- PART {n} ---" in provider.asked[0] for n in range(1, 6)] == [True] * 4 + [False]
+    assert found["not_covered"] == [memory, unknown]
+    assert found["nothing_to_hunt"] == [LONG.split("\n\n")[3][:160]]
+
+
+def test_a_part_the_model_says_nothing_about_is_listed_as_a_gap():
+    found, provider = write(reply(TASK, nothing_to_hunt=[4]), report=LONG)
+    assert len(provider.asked) == 1, "finding out costs nothing"
+    (gap,) = found["not_covered"]
+    assert gap["parts"] == [2, 3] and "It decoded its settings in memory." in gap["behaviour"]
+    assert "did not say" in gap["reason"]
+
+
+@pytest.mark.parametrize("claimed", ("all", [99, 0, -1, "2", None, True, 2.0], None, {"2": 3}))
+def test_a_claim_that_names_no_real_part_accounts_for_nothing(claimed):
+    found, _ = write(
+        reply(TASK, nothing_to_hunt=claimed, not_covered=["odd", {"behaviour": "b", "parts": claimed}]), report=LONG
+    )
+    assert found["not_covered"][-1]["parts"] == [2, 3, 4] and found["nothing_to_hunt"] == []
+
+
+def test_a_rejected_hunt_still_accounts_for_the_part_it_quotes():
+    bad = TASK | {"query": 'any where acme.thing == "x"'}
+    found, _ = write(reply(bad, nothing_to_hunt=[2, 3, 4]), {"hunts": [bad | {"number": 1}]}, report=LONG)
+    assert len(found["rejected"]) == 1 and found["not_covered"] == []
+
+
+def test_the_prompt_asks_for_everything_that_was_left_out():
+    text = " ".join(report_hunts.PROMPT.split()).lower()
+    assert "account for every part" in text and "only in memory" in text and "does not know or explain" in text

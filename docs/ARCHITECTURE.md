@@ -7,7 +7,7 @@ packages in the same runtime environment.
 | Layer | Implementation |
 | --- | --- |
 | Source evidence and telemetry composition | `behavior_extraction.py` verifies passages, `behavior_composition.py` maps supported behaviors to queries and records gaps |
-| Public report hunts | `report_hunts.py` checks queries and quotes, `report_events.py` prepares controls, Runner records review and lab outcomes |
+| Public report hunts | `report_hunts.py` checks queries and quotes and looks up the report lines behind each name, path and address, `report_events.py` prepares controls, Runner records review and lab outcomes |
 | CLI and workflows | `hecate_agent/commands/`, `hecate_agent/cli.py` |
 | Public in-process API | `hecate_agent/api.py` |
 | Models, prompts and agents | `hecate_agent/agents/`, `hecate_agent/data/prompts/` |
