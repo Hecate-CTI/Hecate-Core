@@ -716,7 +716,10 @@ class TestHypothesisQualityRubric:
             expected_benign="Standard IT remote diagnostics without LSASS targeting",
             falsification_criteria="No process access events to lsass.exe across the fleet in 7 days",
         )
-        scores = score_hypothesis_rubric(output)
+        context = _make_input("A memory dump via rundll32.exe was observed.")
+        context.environment = {"data_sources": ["Process creation"]}
+        output.evidence_citations = [{"field": "behavior", "claim": "memory dump", "quote": "memory dump via rundll32.exe"}]
+        scores = score_hypothesis_rubric(output, context)
         assert scores["specificity"] == 3
         assert scores["testability"] == 3
         assert scores["falsifiability"] == 3
@@ -794,3 +797,65 @@ class TestHypothesisQualityRubric:
         assert scores["testability"] == 1
         assert scores["falsifiability"] == 1
         assert scores["verdict"] in ("CONDITIONAL", "NO-GO")
+
+
+@pytest.mark.parametrize(
+    "quote,source,criterion,go",
+    [
+        ("Credential dumping via LSASS", "EDR", "No process.name matches in covered hosts", True),
+        ("Credential dumping via LSASS", "EDR", "No Sysmon Event ID 10 in the window", True),
+        ("Different report", "EDR", "No process.name matches in covered hosts", False),
+        ("Credential dumping via LSASS", "fruit bowl", "No process.name matches in covered hosts", False),
+        ("Credential dumping via LSASS", "EDR", "The evidence is inconclusive", False),
+        ("Credential dumping via LSASS", "EDR", "No banana.peel event was seen", False),
+        ("Credential dumping via LSASS", "EDR", "process.name", False),
+    ],
+)
+def test_go_requires_report_quote_available_source_and_concrete_test(quote, source, criterion, go):
+    response = json.loads(VALID_HYPOTHESIS_JSON)
+    response.update(
+        evidence_citations=[{"field": "hypothesis", "claim": "credential dumping", "quote": quote}],
+        data_sources=[source],
+        falsification_criteria=criterion,
+        expected_malicious="Control absent",
+        expected_benign="Control present",
+    )
+    result = HypothesisGeneratorAgent(provider=MockProvider(json.dumps(response)), llm_enabled=True).execute(_make_input())
+    assert result.success and result.data
+    assert (result.data.rubric_score["verdict"] == "GO") is go
+
+
+@pytest.mark.parametrize("status,go", [("Verified", True), ("Unknown", False), ("Unavailable", False)])
+def test_rubric_observes_workspace_contract(status, go):
+    context = _make_input()
+    context.environment = {
+        "environment_md": (
+            "## Telemetry availability contract\n"
+            f"| Process creation | {status} | Sysmon | process.name | endpoints | 7 days | SOC |"
+        )
+    }
+    output = HypothesisGenerationOutput(
+        **(json.loads(VALID_HYPOTHESIS_JSON) | {"data_sources": ["Process creation"]}),
+        evidence_citations=[{"field": "behavior", "claim": "LSASS", "quote": context.threat_intel}],
+        falsification_criteria="No process creation events across covered systems in seven days",
+    )
+    assert (score_hypothesis_rubric(output, context)["verdict"] == "GO") is go
+
+
+def test_criterion_can_use_a_workspace_field_and_claim_must_match():
+    context = _make_input()
+    context.environment = {
+        "environment_md": (
+            "## Telemetry availability contract\n"
+            "| Endpoint | Verified | EDR | `sensor.image_path` | fleet | 7 days | SOC |"
+        )
+    }
+    output = HypothesisGenerationOutput(
+        **(json.loads(VALID_HYPOTHESIS_JSON) | {"data_sources": ["Endpoint"]}),
+        evidence_citations=[{"field": "behavior", "claim": "LSASS", "quote": context.threat_intel}],
+        falsification_criteria="No matching sensor.image_path value in the covered period",
+    )
+    assert score_hypothesis_rubric(output, context)["verdict"] == "GO"
+    assert score_hypothesis_rubric(output)["verdict"] != "GO"
+    output.evidence_citations[0]["claim"] = "an invented claim"
+    assert score_hypothesis_rubric(output, context)["verdict"] != "GO"
