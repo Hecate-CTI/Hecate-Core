@@ -222,3 +222,54 @@ def test_the_model_is_told_where_the_cloud_logs_keep_things():
     text = report_hunts.field_text()
     assert all(name in text for name in ("o365.audit", "azure.signinlogs", "azure.auditlogs", "azure.graphactivitylogs"))
     assert "HasForeignTenantUsers" in text and "any where" in text and "azure.signinlogs.properties.app_id" in text
+
+
+AUDIT = 'any where event.dataset == "azure.auditlogs" and azure.auditlogs.operation_name : "Update user"'
+MISPLACED = [
+    # The hunt that found this: Elastic does not fill user.target.id in for Entra audit logs.
+    (f"sequence with maxspan=1h [{AUDIT}] by user.id [{AUDIT}] by user.target.id", ["user.target.id in azure.auditlogs"]),
+    (f"sequence by user.target.id with maxspan=1h [{AUDIT}] [{AUDIT}]", ["user.target.id in azure.auditlogs"]),
+    (f'{AUDIT} and event.category == "iam"', ["event.category in azure.auditlogs"]),
+    ('any where event.dataset == "azure.signinlogs" and url.path == "/x"', ["url.path in azure.signinlogs"]),
+    ('any where event.dataset : "azure.graphactivitylogs" and user.name : "a"', ["user.name in azure.graphactivitylogs"]),
+    (
+        'any where event.dataset == "o365.audit" and azure.auditlogs.category == "x"',
+        ["azure.auditlogs.category in o365.audit"],
+    ),
+    (
+        'any where (event.dataset == "o365.audit" and user.target.id : "a") or (event.dataset == "azure.auditlogs" and user.target.id : "a")',
+        ["user.target.id in azure.auditlogs"],
+    ),
+]
+WELL_PLACED = [
+    'any where event.dataset == "o365.audit" and user.target.id : "a" and file.name : "b" and event.provider == "SharePoint"',
+    f"sequence by user.id with maxspan=1h [{AUDIT}] [{AUDIT}]",
+    'any where event.dataset == "azure.graphactivitylogs" and url.path : "/v1.0/*" and user_agent.original : "x" and source.ip == "8.8.8.8"',
+    'any where event.dataset == "o365.audit" and file.name : "event.dataset == \\"azure.auditlogs\\""',
+    # Nothing is known about other logs, or about a branch that does not name its log.
+    'process where event.dataset == "endpoint.events.process" and process.name : "a"',
+    'any where event.dataset in ("o365.audit", "azure.auditlogs") and user.target.id : "a"',
+    'any where (event.dataset == "azure.auditlogs" and user.id : "a") or (event.category == "process" and process.name : "a")',
+    'sequence by user.name [any where event.dataset == "azure.signinlogs" and event.outcome == "success"] [process where process.name : "a"]',
+]
+
+
+@pytest.mark.parametrize(("query", "wrong"), MISPLACED)
+def test_a_field_its_log_does_not_fill_in_is_sent_back(query, wrong):
+    assert report_hunts.misplaced_fields(query) == wrong
+    checked = report_hunts.check_hunt(GOOD | {"query": query}, REPORT) | {"query": query}
+    assert any(wrong[0] in problem for problem in report_hunts.problems(checked))
+
+
+@pytest.mark.parametrize("query", WELL_PLACED)
+def test_fields_in_the_right_log_are_left_alone(query):
+    assert report_hunts.misplaced_fields(query) == []
+
+
+def test_the_model_is_told_which_general_fields_each_microsoft_log_fills_in():
+    lines = {line.split(":")[0]: line for line in report_hunts.field_text().splitlines() if line.startswith("- ")}
+    assert "user.target.id" in lines["- o365.audit"]
+    assert "user.target.id" not in lines["- azure.auditlogs"]
+    for name, fields in report_hunts.CLOUD_FIELDS.items():
+        assert fields <= report_hunts.elastic_fields()
+        assert " ".join(sorted(fields)) in lines[f"- {name}"]
