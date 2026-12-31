@@ -50,11 +50,13 @@ command sequence and [architecture](ARCHITECTURE.md) for component boundaries.
 ### Minimum viable (no AI, no web search)
 
 ```bash
-pip install -e .        # from your Hecate-Core clone; no registry release is required
+# With Core installed and its environment active
+export HECATE_WORKSPACE="$HOME/hecate-workspace"
+mkdir -p "$HECATE_WORKSPACE"
 hecate-agent hunt new --technique T1003.001 --title "LSASS Dumping" --non-interactive
 ```
 
-Install commands in this guide are run from your clone.
+Start with [installation](INSTALL.md). For optional pip examples use a pip-enabled virtual environment in your clone.
 
 No API keys required. Hunt creation and management work fully offline.
 

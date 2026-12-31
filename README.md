@@ -1,10 +1,27 @@
 # Hecate-Core
 
-Hecate-Core (`hecate_agent`, installed as `hecate-agent`) supplies hunt management,
-LLM agents, research, grounding checks, Sigma tooling, ATT&CK lookup and the
-terminal monitor. Models propose candidates; deterministic checks grade their
-structure, source support and query compatibility. These checks do not establish
-that a production detection fired.
+Hecate helps threat hunters turn a report into a testable question and
+keep the evidence, queries and decisions together. Core provides the
+`hecate-agent` CLI and the `hecate_agent` Python library.
+
+| If you want to… | Start here |
+| --- | --- |
+| Inspect a hunt locally without credentials | [Install Core](#install-from-source) and open the sample below |
+| Create and validate your first record | [Getting started](docs/getting-started.md) |
+| Turn a report into draft detection logic | [Install Runner with Core](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md) and [try the offline tutorial](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/first-hunt/README.md) |
+| Browse manually curated examples | [Hecate-Public reference library](https://github.com/Hecate-CTI/Hecate-Public/tree/main/reference-manual) |
+| Integrate or contribute | [Python API](#python-api), [architecture](docs/ARCHITECTURE.md) and [development setup](docs/INSTALL.md) |
+
+## How a hunt works
+
+1. **Learn** what the source reports. Keep the relevant passage and identify the logs needed to test it.
+2. **Observe** the behavior you expect to see and plausible benign explanations.
+3. **Check** the query against the available fields and review test results. Get approval before any operational search.
+4. **Keep** the outcome, caveats and unanswered questions for the next analyst.
+
+This is the [LOCK pattern](docs/lock-pattern.md). You can document a hunt
+entirely offline. Models and integrations are optional. An accepted query
+still needs real field mappings and independent testing.
 
 ## Where things belong
 
@@ -12,7 +29,7 @@ that a production detection fired.
 | --- | --- |
 | Hecate-Core | Functional engine, CLI, Python API and bundled reference material |
 | [Hecate-Runner](https://github.com/Hecate-CTI/Hecate-Runner) | Scheduling, feeds, execution approvals, BAS, Slack and publication |
-| [Hecate-Public](https://github.com/Hecate-CTI/Hecate-Public) | Shared content catalog and starter workspace |
+| [Hecate-Public](https://github.com/Hecate-CTI/Hecate-Public) | Curated examples under `reference-manual/` and starter knowledge |
 | Your private workspace | Enterprise knowledge, ignored credentials, operational results and state |
 
 `HECATE_WORKSPACE` selects the workspace. Its `knowledge/environment.md` describes
@@ -23,39 +40,43 @@ workspace `.env`, or secret store; repositories do not supply working keys.
 
 ## Install from source
 
-Use Python 3.11.5+ and uv. For Core alone:
+For Core alone, use Git, [uv](https://docs.astral.sh/uv/getting-started/installation/)
+and Bash on Linux, macOS or WSL. The minimum Python version is 3.11.5.
+This example requests Python 3.13. Installation downloads dependencies.
+If you installed Runner with Core already, use that environment and skip
+to the example.
 
 ```bash
 git clone https://github.com/Hecate-CTI/Hecate-Core.git
 cd Hecate-Core
-uv sync --locked --extra all --extra dev
+uv sync --locked --no-dev --python 3.13
 source .venv/bin/activate
 hecate-agent --version
 ```
 
-For Core and Runner together, follow the shared environment instructions in
-[onboarding](docs/ONBOARDING.md). No API keys are needed for hunt management,
-reading the catalog or the offline demos. Model generation and external services
-require their respective configuration. See [installation](docs/INSTALL.md) and [dependency security notes](docs/DEPENDENCY_SECURITY.md).
+See [installation](docs/INSTALL.md) for PowerShell, optional extras and
+[dependency maintenance](docs/DEPENDENCY_SECURITY.md).
 
 ## Explore a workspace
 
+Create a disposable example outside the checkout. No keys or running
+services are required. Use a new path to avoid mixing examples with your work.
+
 ```bash
-export HECATE_WORKSPACE=/absolute/path/to/Hecate-Public
+example="$(mktemp -d)/sample"
+hecate-agent demo init --path "$example"
+export HECATE_WORKSPACE="$example"
 hecate-agent hunt list
-hecate-agent hunt search "credential access"
 hecate-agent context --hunt H-0001 --format json
-hecate-agent attack status
-hecate-agent monitor
 ```
 
-Replace `H-0001` with an ID in your workspace. `context --hunt` provides hunt
-details; there is no `hunt show` command. ATT&CK metadata can be downloaded with
-`hecate-agent attack update` and inspected with `attack lookup T1003.001`.
+Expect one sample hunt, `H-0001`, and a JSON document with a `hunts` entry.
+The demo writes example files. It does not run the queries. The separate
+`hecate-runner demo` uses temporary fixtures and leaves no draft behind.
 
-For an isolated Core example, use `hecate-agent demo init --path /path/to/new-demo`.
-That command creates example files; do not initialize over operational content.
-The separate `hecate-runner demo` uses an ephemeral fixture workspace.
+Before creating records, switch to [a private workspace](docs/ONBOARDING.md).
+In an empty workspace `No hunts found` is normal. Use the IDs returned by
+`hunt list` in subsequent commands.
 
 ## Generate or promote content
 
@@ -116,7 +137,10 @@ the entire XML can mistake a task description for a command.
 
 ## Tests and documentation
 
+From the Core checkout, activate the development dependencies first.
+
 ```bash
+uv sync --locked --extra all --extra dev
 python -m pytest tests/ -q
 python scripts/sync_docs.py --check
 ```

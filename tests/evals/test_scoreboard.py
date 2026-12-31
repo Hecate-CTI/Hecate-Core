@@ -162,13 +162,13 @@ def test_add_records_the_generation_prompt_and_shows_a_short_hash(saved, tmp_pat
         monkeypatch.setattr(scoreboard, "_commit", lambda rev=revision: rev)
         assert scoreboard.main() == 0
         (record,) = scoreboard._load()
-        assert record["prompt_sha256"] == digest[:12]  # the secret scan takes a whole one for a key
+        assert record["prompt_sha256"] == digest[:8]  # the secret scan takes a whole one for a key
         page = scoreboard.PAGE.read_text()
-        assert "| Prompt |" in page and f"| {digest[:12]} |" in page
+        assert "| Prompt |" in page and f"| {digest[:8]} |" in page
 
 
 @pytest.mark.parametrize(
-    ("other", "expected"), [("b" * 64, "b" * 12), (None, "unknown"), ("not a hash | injected text", "unknown")]
+    ("other", "expected"), [("b" * 64, "b" * 8), (None, "unknown"), ("not a hash | injected text", "unknown")]
 )
 def test_a_run_with_different_or_missing_prompts_is_not_attributed_to_one_prompt(saved, other, expected):
     run = saved / "short"
@@ -180,7 +180,7 @@ def test_a_run_with_different_or_missing_prompts_is_not_attributed_to_one_prompt
     second.write_text(json.dumps(raw | {"prompt_sha256": other}))
     score = scoreboard.measure(run, {"case-a": REPORT, "case-b": REPORT}, {})
     assert score["prompt_sha256"] is None
-    assert score["prompt_hashes"] == ["a" * 12, expected]
+    assert score["prompt_hashes"] == ["a" * 8, expected]
     page = scoreboard.page([score | {"date": "2026-12-30", "set": "development", "note": ""}])
     assert "mixed" in page and "injected text" not in page
 

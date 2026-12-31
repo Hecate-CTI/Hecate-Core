@@ -83,10 +83,21 @@ def elastic_fields() -> FrozenSet[str]:
     fields = _native("elastic_eql", "cloud_audit", "windows")
     assert fields
     # EQL reads the first two itself: "file where" means event.category is "file". The rest are the
-    # process side of file.code_signature: https://www.elastic.co/docs/reference/ecs/ecs-code_signature
-    signature = {f"process.code_signature.{name}" for name in ("signed", "status", "subject_name")}
+    # process side of code_signature: https://www.elastic.co/docs/reference/ecs/ecs-code_signature
+    # There is no "signed" there. Only Elastic's Sysmon pipeline has one, for files.
+    signature = {f"process.code_signature.{name}" for name in ("exists", "trusted", "status", "subject_name")}
     return fields | {"@timestamp", "event.category", "destination.address"} | signature
 
+
+# github.com/elastic/endpoint-package custom_documentation/src/endpoint/data_stream/file, at b89b6f7.
+# The macOS launch_daemon event is left out: it has no file fields, and its own are not in the list.
+_ENDPOINT = """ELASTIC DEFEND
+event.action for files, by host.os.type:
+- windows: creation, modification, overwrite, rename, deletion, open.
+- linux: creation, modification, rename, deletion.
+- macos: modification, rename, deletion, open. None is only for new files, so use modification for a file that is written.
+After a rename, file.path, file.name and file.extension hold the new name.
+A program is unsigned when process.code_signature.exists is false, and its signature is not trusted when process.code_signature.trusted is false."""
 
 # Where Elastic's ingest pipelines put things. See _ELASTIC_MICROSOFT_CLOUD for the source.
 _CLOUD = """MICROSOFT CLOUD LOGS
@@ -104,7 +115,7 @@ def field_text() -> str:
         cloud = re.sub(
             rf"(?m)^- {re.escape(name)}: .*$", lambda line: f"{line[0]} General fields: {' '.join(sorted(fields))}", cloud
         )
-    return f"FIELDS\n{' '.join(sorted(elastic_fields()))}\n\n{cloud}"
+    return f"FIELDS\n{' '.join(sorted(elastic_fields()))}\n\n{_ENDPOINT}\n\n{cloud}"
 
 
 def used_fields(query: str) -> Set[str]:

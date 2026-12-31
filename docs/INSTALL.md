@@ -2,26 +2,51 @@
 
 ## Source installation
 
-Requirements: Python 3.11.5+, Git and uv. For Core alone:
+Choose one setup. For model-assisted report workflows and the offline
+pack tutorial, follow [Runner onboarding](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md).
+Runner expects a sibling `Hecate-Core` checkout and installs both commands
+into its own environment. There is no need to install Core twice.
+
+For just the Core CLI and Python API, install Git and
+[uv](https://docs.astral.sh/uv/getting-started/installation/).
+The minimum Python version is 3.11.5. We use 3.13 in the examples.
+Allow network access for the initial download.
+
+### Linux, macOS or WSL with Bash
 
 ```bash
 git clone https://github.com/Hecate-CTI/Hecate-Core.git
 cd Hecate-Core
-uv sync --locked --extra all --extra dev
+uv sync --locked --no-dev --python 3.13
 source .venv/bin/activate
 hecate-agent --version
 ```
 
-On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`. For Core and
-Runner together, use the single shared interpreter in [onboarding](ONBOARDING.md).
-Do not mix environments: Runner imports Core in-process.
+### Windows PowerShell
+
+```powershell
+git clone https://github.com/Hecate-CTI/Hecate-Core.git
+Set-Location Hecate-Core
+uv sync --locked --no-dev --python 3.13
+.\.venv\Scripts\Activate.ps1
+hecate-agent --version
+$env:HECATE_WORKSPACE = Join-Path $HOME "hecate-workspace"
+New-Item -ItemType Directory -Path $env:HECATE_WORKSPACE -Force | Out-Null
+hecate-agent hunt list
+```
+
+If activation is restricted, call `.\.venv\Scripts\hecate-agent.exe` directly.
+Choose a new workspace for first use. An empty list is expected. For the
+Bash equivalent and a sample hunt, see [onboarding](ONBOARDING.md).
+
+### pip alternative
 
 Standard Python/venv is an alternative from a Core checkout:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[all,dev]'
+python -m pip install -e .
 ```
 
 The uv path uses the reviewed lock; the pip example resolves dependencies from
@@ -61,9 +86,11 @@ require installation. Use `hecate-agent hunt new` for framework-managed creation
 
 ## Development & Customization
 
-Install `dev` and the extras exercised by your change, then run from Core:
+From the Core checkout with its environment active, include development
+tools and the integrations exercised by the suite.
 
 ```bash
+uv sync --locked --extra all --extra dev
 python -m pytest tests/ -q
 ruff check .
 mypy hecate_agent --ignore-missing-imports
@@ -138,10 +165,11 @@ For a Core-only locked setup, preserve local changes and review the update befor
 
 ```bash
 git pull --ff-only
-uv sync --locked --extra all --extra dev
+uv sync --locked --no-dev
 hecate-agent --version
 ```
 
+Use the same extras and dependency groups as your original install if different.
 Editable source changes apply to new processes; dependency changes require
 resolving/installing again. Restart long-running applications after reviewed
 updates. Protected installed service runtimes are separate from source checkouts;

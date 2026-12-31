@@ -16,13 +16,18 @@ frontmatter. Browsing hunts and the offline demo need no model or API keys.
 
 ## Step 2: Explore the Structure
 
-With the installed CLI available, select your workspace before running commands:
+If you already selected a private workspace, keep that setting. Otherwise
+choose a new private directory. These examples use Bash.
 
 ```bash
-export HECATE_WORKSPACE=/absolute/path/to/your/workspace
+export HECATE_WORKSPACE="$HOME/hecate-workspace"
+mkdir -p "$HECATE_WORKSPACE"
 hecate-agent hunt list
-hecate-agent env check
 ```
+
+An empty list is normal before creating your first record. To inspect a
+pre-filled example instead, follow the [offline sample](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/ONBOARDING.md#inspect-the-sample-offline).
+Public keeps its curated examples under `reference-manual/`.
 
 Core contains the application code; the workspace contains your content:
 
@@ -51,6 +56,10 @@ hecate-agent hunt new \
   --non-interactive
 hecate-agent hunt validate
 ```
+
+In a fresh workspace the CLI assigns `H-0001`. Check `hecate-agent hunt list`
+and inspect the record with `hecate-agent context --hunt H-0001 --format json`.
+The validation checks structure. No SSH activity was queried.
 
 Complete the [LOCK sections](lock-pattern.md):
 
@@ -96,13 +105,13 @@ research cannot run, report the limitation rather than silently skipping it.
 
 ## Step 5: Connect Tools (Level 3 - Optional)
 
-Start with one integration from the [integration guides](../integrations/README.md).
+Start with one integration from the [integration guides](https://github.com/Hecate-CTI/Hecate-Core/blob/main/integrations/README.md).
 Verify access and field mappings with a bounded, read-only query. Use count-first
 checks, time bounds and result limits; obtain approval before live execution.
 
 For existing catalog hunts, Runner's [sweep workflow](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md#existing-hunt-execution)
-is separate from CTI intake and new-hunt generation. Keep its query provider
-`mock` while practicing.
+is separate from CTI intake and new-hunt generation. For credential-free practice, use `hecate-runner demo`.
+The operational query provider defaults to Splunk.
 
 ## Step 6: Deploy Agents (Level 4 - Optional)
 

@@ -1,33 +1,47 @@
 # Core onboarding
 
-Core is the engine and CLI. Runner adds orchestration; Public is a shared catalog
-and starter workspace. A private enterprise workspace holds your real environment
-profile, credentials and findings. The organization `.github` repository is
-optional and is not an application dependency.
+Core manages hunt records, research and query tools. Runner adds
+orchestration and pack generation. Public offers reference material. Your
+own workspace contains your records and private data.
 
-## Source setup
+## Choose your installation
 
-For the full developer setup, use one environment and sibling repositories:
+- [Core only](INSTALL.md) for managing hunts, the CLI and Python API.
+- [Core plus Runner](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md) for reports, review packs and integrations. Use Runner's environment for both commands.
+- [Reference library](https://github.com/Hecate-CTI/Hecate-Public/tree/main/reference-manual) for browsing curated examples on GitHub without installing anything.
+
+## Inspect the sample offline
+
+Activate your chosen environment. In Bash, create an isolated sample
+and select it only for the next two commands.
 
 ```bash
-mkdir hecate-dev
-cd hecate-dev
-git clone https://github.com/Hecate-CTI/Hecate-Core.git
-git clone https://github.com/Hecate-CTI/Hecate-Runner.git
-git clone https://github.com/Hecate-CTI/Hecate-Public.git
-uv venv .venv
-source .venv/bin/activate
-uv pip install -e './Hecate-Core[all,dev]' -e './Hecate-Runner[dev]'
-export HECATE_WORKSPACE="$PWD/Hecate-Public"
-export HECATE_BIN="$PWD/.venv/bin/hecate-agent"
-cd Hecate-Public
-hecate-runner demo
+example="$(mktemp -d)/sample"
+hecate-agent demo init --path "$example"
+HECATE_WORKSPACE="$example" hecate-agent hunt list
+HECATE_WORKSPACE="$example" hecate-agent context --hunt H-0001 --format json
+```
+
+Expect one example hunt and its supporting files. These are illustrations.
+The [Runner tutorial](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/first-hunt/README.md)
+shows how fields affect generated queries using saved evidence.
+
+## Start a private workspace
+
+If you already selected a private workspace during Runner setup, keep it.
+Otherwise choose a new directory outside your clones.
+
+```bash
+export HECATE_WORKSPACE="$HOME/hecate-workspace"
+mkdir -p "$HECATE_WORKSPACE"
 hecate-agent hunt list
 ```
 
-For Core-only installation and optional extras, see [INSTALL.md](INSTALL.md).
-The complete shared-shell setup and existing-hunt/generation paths are documented
-in [Runner onboarding](https://github.com/Hecate-CTI/Hecate-Runner/blob/main/docs/ONBOARDING.md).
+An empty directory displays `No hunts found`. Follow
+[Create your first hunt](getting-started.md#step-3-document-your-first-hunt-level-1)
+to create a record and check its structure. In each new shell activate the
+same environment and export the same workspace path. Confirm both with
+`command -v hecate-agent` and `echo "$HECATE_WORKSPACE"`.
 
 ## What Core reads and writes
 
@@ -43,19 +57,12 @@ Both applications consume user-provided credentials. Use the ignored workspace
 a cwd `.env` is a developer override. A symlink is optional and never created
 by installation. Restart long-running applications after configuration updates.
 
-## Start without models
+## Find existing work
 
-```bash
-hecate-agent hunt list
-hecate-agent hunt search "credential access"
-hecate-agent context --hunt H-0001 --format json
-hecate-agent attack status
-hecate-agent monitor
-```
-
-Use IDs from your workspace. A separate Core demo can be initialized with
-`hecate-agent demo init --path /path/to/new-demo`; it creates example files.
-The Runner demo above instead uses a temporary workspace.
+Once you have records, use `hecate-agent hunt search "credential access"`,
+`hecate-agent hunt stats` and `hecate-agent context --hunt H-0001 --format json`.
+Replace the ID with one from your own list. Public stores manually reviewed
+examples in `reference-manual/`. Its top-level hunt directory is intentionally empty.
 
 ## Add models only when needed
 

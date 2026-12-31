@@ -2905,7 +2905,7 @@ hecate-agent attack gap --generate --limit 10
 ## hecate-agent data-rules
 
 Show or change where this workspace's private data may go. See
-[Data rules](CONFIGURATION.md#data-rules).
+[Data rules](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/CONFIGURATION.md#data-rules).
 
 ```bash
 hecate-agent data-rules status
