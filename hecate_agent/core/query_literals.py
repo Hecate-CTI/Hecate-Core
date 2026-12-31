@@ -23,6 +23,9 @@ GROUNDED_FIELDS = frozenset(
     {"targetfilename", "image", "parentimage", "imageloaded", "originalfilename", "commandline", "parentcommandline",
      "targetobject"}
 )  # fmt: skip
+#: Service basenames for process lineage only. Never license these as payloads or paths.
+_PARENT_IMAGES = frozenset({"w3wp.exe", "java.exe", "node.exe", "redis-server"})
+
 #: System binaries a behavioural rule may name without the source spelling them out.
 SYSTEM_IMAGES = frozenset(
     {"cmd.exe", "powershell.exe", "pwsh.exe", "winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "explorer.exe",
@@ -216,15 +219,22 @@ def ungrounded_value(detection: Dict[str, Any], literals: List[Dict[str, Any]]) 
     supplied = [piece for lit in literals for piece in _pieces(str(lit.get("sigma", "")))]
     for block in _blocks(detection):
         for key, raw in block.items():
-            if str(key).split("|")[0].strip().lower() not in GROUNDED_FIELDS:
+            field, *modifiers = str(key).lower().split("|")
+            field = field.strip()
+            if field not in GROUNDED_FIELDS:
                 continue
             for value in raw if isinstance(raw, list) else [raw]:
                 text = str(value)
+                # Check the complete value before splitting wildcards. One path separator
+                # is the basename boundary used by Sigma's endswith convention.
+                if field == "parentimage" and (not modifiers or modifiers == ["endswith"]):
+                    name = text[1:] if text.startswith(("/", "\\")) else text
+                    if name.lower() in _PARENT_IMAGES:
+                        continue
                 for piece in _pieces(text):
                     # A path-boundary suffix does not invent a directory: the
                     # source's bare pypa.py may match TargetFilename|endswith
                     # "\\pypa.py", but not an invented full path or basename.
-                    field, *modifiers = str(key).lower().split("|")
                     if (field == "targetfilename" and "endswith" in modifiers
                             and re.fullmatch(r"[\\/][^\\/]+", piece)
                             and piece[1:] in supplied):

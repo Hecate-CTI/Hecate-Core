@@ -119,7 +119,6 @@ def test_d8_a_colon_sentence_does_not_exclude_later_paragraphs():
     assert reasons["The actor deleted the event logs."] == ""
 
 
-@defect("D9", "ordinary parent processes are rejected once any artifact is verified")
 def test_d9_a_server_process_the_evidence_supports_is_grounded():
     cases = {
         "/redis-server": "Redis wrote the cron file.",
