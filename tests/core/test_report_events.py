@@ -147,8 +147,9 @@ def test_a_path_that_names_something_else_is_left_alone():
 @pytest.mark.parametrize(
     ("dataset", "bad_field", "bad_value"),
     [
-        ("o365.audit", "host.id", "win-01"),
         ("o365.audit", "host.os.type", "windows"),
+        ("o365.audit", "process.pid", 1234),
+        ("azure.signinlogs", "host.id", "win-01"),
         ("azure.signinlogs", "process.name", "powershell.exe"),
         ("azure.auditlogs", "registry.path", "HKLM\\Software\\Run"),
     ],
@@ -158,6 +159,8 @@ def test_cloud_events_cannot_include_endpoint_only_fields(dataset, bad_field, ba
     (found,), _ = write(GOOD | {"events": [bad]})
     assert found["problems"] and bad_field in found["problems"][0]
 
+    # Elastic's o365.audit ingest pipeline writes host.id (tenant) and process.name (app/client process),
+    # and moves Operation/ClientIP into ECS event.action/source.ip.
     ok = {
         "after_seconds": 0,
         "fields": {
@@ -165,6 +168,8 @@ def test_cloud_events_cannot_include_endpoint_only_fields(dataset, bad_field, ba
             "event.category": "file",
             "event.action": "FileDownloaded",
             "source.ip": "198.51.100.10",
+            "host.id": "tenant-id-01",
+            "process.name": "SharePoint",
             "file.name": "archive.zip",
         },
     }

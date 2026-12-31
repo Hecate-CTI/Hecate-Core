@@ -52,35 +52,74 @@ _ECS = _fields(
 _ELASTIC_SYSMON = _fields("file.code_signature.signed")
 # Elastic AWS integration, cloudtrail data stream, fields/fields.yml.
 _ELASTIC_CLOUDTRAIL = _fields("aws.cloudtrail.request_parameters")
-# Microsoft cloud logs in Elastic, from each data stream's fields/*.yml and ingest pipeline
-# (github.com/elastic/integrations at 10d7615, packages o365 and azure). Many defined fields are moved
-# during ingest, such as o365.audit.Operation to event.action, so only those that remain are here.
-# Names with a number in them, such as target_resources.0.type, are left out: EQL cannot read them as is.
+# Verified post-ingest Microsoft cloud fields from Elastic official docs and
+# elastic/integrations ingest pipelines (o365.audit, azure.signinlogs,
+# azure.auditlogs, azure.graphactivitylogs). Pre-ingest fields renamed or
+# removed during ingest (e.g. o365.audit.Operation -> event.action,
+# o365.audit.ClientIP -> client.ip/source.ip, o365.audit.UserAgent ->
+# user_agent.original, o365.audit.Workload -> event.provider, SharePoint
+# SourceFile*/SourceRelativeUrl -> file.*, TeamName -> group.name,
+# azure.signinlogs status.failure_reason/status.additional_details, and
+# azure.graphactivitylogs request_uri/user_agent) are excluded so queries match
+# indexed documents. Checked against elastic/integrations at 10d7615. Names with a number
+# in them, such as target_resources.0.type, are left out: EQL cannot read them as is.
+# Bare m365.* is NOT an official Elastic namespace.
 _ELASTIC_MICROSOFT_CLOUD = _fields(
     """
-    client.address client.ip file.directory file.extension group.name session.id source.as.organization.name
-    source.geo.country_iso_code user.email user.target.id
-    o365.audit.ApplicationDisplayName o365.audit.ApplicationId o365.audit.ChannelName o365.audit.ClientAppId
-    o365.audit.ExternalAccess o365.audit.ItemType o365.audit.LogonError o365.audit.ObjectId
-    o365.audit.Parameters.AccessRights o365.audit.Parameters.ForwardAsAttachmentTo o365.audit.Parameters.ForwardTo
-    o365.audit.Parameters.RedirectTo o365.audit.RecordType o365.audit.ResultStatus o365.audit.SiteUrl
-    o365.audit.TargetUserOrGroupName o365.audit.TargetUserOrGroupType o365.audit.UserType
-    azure.signinlogs.category azure.signinlogs.properties.app_display_name azure.signinlogs.properties.app_id
+    client.address client.ip file.directory file.extension group.name session.id
+    source.as.organization.name source.geo.country_iso_code user.email user.target.id
+    o365.audit.Actor.ID o365.audit.Actor.Type o365.audit.ActorUserId
+    o365.audit.AppAccessContext.AADSessionId o365.audit.AppAccessContext.ClientAppId
+    o365.audit.AppAccessContext.ClientAppName o365.audit.AppAccessContext.UniqueTokenId
+    o365.audit.ApplicationDisplayName o365.audit.ApplicationId
+    o365.audit.ChannelName
+    o365.audit.ClientAppId o365.audit.ErrorNumber o365.audit.ItemType
+    o365.audit.LogonError o365.audit.ObjectId o365.audit.RecordType
+    o365.audit.ResultStatus o365.audit.Site o365.audit.SiteUrl
+    o365.audit.Target.ID o365.audit.Target.Type o365.audit.TargetContextId
+    o365.audit.TargetUserOrGroupName o365.audit.TeamGuid
+    o365.audit.UserId o365.audit.UserKey o365.audit.UserType
+    o365.audit.WebId
+    azure.signinlogs.caller_ip_address azure.signinlogs.category azure.signinlogs.identity
+    azure.signinlogs.operation_name azure.signinlogs.properties.app_display_name
+    azure.signinlogs.properties.app_id azure.signinlogs.properties.client_app_used
+    azure.signinlogs.properties.conditional_access_status
+    azure.signinlogs.properties.device_detail.browser
+    azure.signinlogs.properties.device_detail.operating_system
+    azure.signinlogs.properties.is_interactive azure.signinlogs.properties.resource_display_name
+    azure.signinlogs.properties.resource_id
+    azure.signinlogs.properties.status.error_code
+    azure.signinlogs.properties.user_display_name azure.signinlogs.properties.user_id
+    azure.signinlogs.properties.user_principal_name azure.signinlogs.properties.user_type
+    azure.signinlogs.result_description azure.signinlogs.result_type
     azure.signinlogs.properties.authentication_protocol azure.signinlogs.properties.authentication_requirement
-    azure.signinlogs.properties.client_app_used azure.signinlogs.properties.conditional_access_status
-    azure.signinlogs.properties.device_detail.browser azure.signinlogs.properties.device_detail.device_id
-    azure.signinlogs.properties.device_detail.is_managed azure.signinlogs.properties.device_detail.operating_system
-    azure.signinlogs.properties.incoming_token_type azure.signinlogs.properties.is_interactive
-    azure.signinlogs.properties.resource_display_name azure.signinlogs.properties.risk_level_during_signin
-    azure.signinlogs.properties.risk_state azure.signinlogs.properties.status.error_code
-    azure.signinlogs.properties.user_type
-    azure.auditlogs.operation_name azure.auditlogs.properties.additional_details.user_agent
-    azure.auditlogs.properties.category azure.auditlogs.properties.initiated_by.app.appId
+    azure.signinlogs.properties.device_detail.device_id azure.signinlogs.properties.device_detail.is_managed
+    azure.signinlogs.properties.incoming_token_type azure.signinlogs.properties.risk_level_during_signin
+    azure.signinlogs.properties.risk_state o365.audit.ExternalAccess o365.audit.Parameters.AccessRights
+    o365.audit.Parameters.ForwardAsAttachmentTo o365.audit.Parameters.ForwardTo o365.audit.Parameters.RedirectTo
+    azure.auditlogs.properties.category azure.auditlogs.properties.result_reason
+    azure.auditlogs.category azure.auditlogs.operation_name
+    azure.auditlogs.properties.activity_display_name
+    azure.auditlogs.properties.additional_details.key
+    azure.auditlogs.properties.additional_details.user_agent
+    azure.auditlogs.properties.additional_details.value
+    azure.auditlogs.properties.initiated_by.app.appId
     azure.auditlogs.properties.initiated_by.app.displayName
-    azure.auditlogs.properties.initiated_by.user.userPrincipalName azure.auditlogs.properties.result_reason
-    azure.graphactivitylogs.properties.app_id azure.graphactivitylogs.properties.roles
+    azure.auditlogs.properties.initiated_by.app.servicePrincipalId
+    azure.auditlogs.properties.initiated_by.app.servicePrincipalName
+    azure.auditlogs.properties.initiated_by.user.displayName
+    azure.auditlogs.properties.initiated_by.user.id
+    azure.auditlogs.properties.initiated_by.user.ipAddress
+    azure.auditlogs.properties.initiated_by.user.userPrincipalName
+    azure.graphactivitylogs.category azure.graphactivitylogs.operation_name
+    azure.graphactivitylogs.properties.app_id
+    azure.graphactivitylogs.properties.client_auth_method
+    azure.graphactivitylogs.properties.identity_provider
+    azure.graphactivitylogs.properties.roles
     azure.graphactivitylogs.properties.scopes azure.graphactivitylogs.properties.service_principal_id
     azure.graphactivitylogs.properties.sign_in_activity_id
+    azure.graphactivitylogs.properties.token_issued_at
+    azure.graphactivitylogs.result_signature
     """
 )
 # Windows Security events, by the names the events themselves use:
