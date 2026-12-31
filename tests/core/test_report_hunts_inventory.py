@@ -116,3 +116,45 @@ def test_the_inventory_is_recorded_and_an_empty_one_is_refused() -> None:
         with pytest.raises(ValueError, match="no queryable fields"):
             report_hunts.write_hunts(REPORT, provider, inventory=empty)
         assert provider.asked == []
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_prompt_hash_tracks_only_the_public_setup(monkeypatch: pytest.MonkeyPatch, rewrite: bool) -> None:
+    def run(report: str = REPORT, note: str = "Shorter.", inventory: FieldInventory | None = None) -> str:
+        provider = _Replies({"hunts": []})
+        with data_rules.job("public"):
+            if rewrite:
+                result = report_hunts.rewrite_hunt(report, HAS, note, provider, inventory=inventory)
+            else:
+                result = report_hunts.write_hunts(report, provider, inventory=inventory)
+        return result["prompt_sha256"]
+
+    original = run()
+    assert original == run()
+    assert original == run(report="An unrelated report.")
+    assert original == run(note="Check the name.")
+    assert original == run(inventory=_inventory("process.name", "private.field"))
+    updated = report_hunts.field_text() + " extra.field"
+    monkeypatch.setattr(report_hunts, "field_text", lambda: updated)
+    assert original != run()
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_hash_and_repair_use_the_exact_field_text_sent(monkeypatch: pytest.MonkeyPatch, rewrite: bool) -> None:
+    fields = "FIELDS\nprocess.name\n\nPublic field guidance.  \n"
+    versions = iter([fields, "FIELDS\na.different.list"])
+    monkeypatch.setattr(report_hunts, "field_text", lambda: next(versions))
+    provider = _Replies({"hunts": [FAULTY]}, {"hunts": [{"number": 1, **HAS}]})
+    with data_rules.job("public"):
+        if rewrite:
+            result = report_hunts.rewrite_hunt(REPORT, HAS, "Shorter.", provider)
+            prompt = report_hunts.REWRITE
+            old = json.dumps(HAS, indent=1, ensure_ascii=False)
+            parts = [f"HUNT\n{old}", "REVIEWER'S NOTE\nShorter."]
+        else:
+            result = report_hunts.write_hunts(REPORT, provider)
+            prompt, parts = report_hunts.PROMPT, []
+    first, repair = provider.asked
+    assert first == "\n\n".join([prompt, fields, *parts, f"REPORT\n{REPORT}"])
+    assert repair.startswith(f"{report_hunts.REPAIR}\n\n{fields}\n\nHUNTS\n")
+    assert result["prompt_sha256"] == report_hunts._sha256(prompt + report_hunts.REPAIR + fields)
