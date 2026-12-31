@@ -294,8 +294,8 @@ MISPLACED = [
     ('any where event.dataset == "azure.signinlogs" and url.path == "/x"', ["url.path in azure.signinlogs"]),
     ('any where event.dataset : "azure.graphactivitylogs" and user.name : "a"', ["user.name in azure.graphactivitylogs"]),
     (
-        'any where event.dataset == "o365.audit" and azure.auditlogs.category == "x"',
-        ["azure.auditlogs.category in o365.audit"],
+        'any where event.dataset == "o365.audit" and azure.auditlogs.properties.category == "x"',
+        ["azure.auditlogs.properties.category in o365.audit"],
     ),
     (
         'any where (event.dataset == "o365.audit" and user.target.id : "a") or (event.dataset == "azure.auditlogs" and user.target.id : "a")',
@@ -475,3 +475,34 @@ def test_a_rejected_hunt_still_accounts_for_the_part_it_quotes():
 def test_the_prompt_asks_for_everything_that_was_left_out():
     text = " ".join(report_hunts.PROMPT.split()).lower()
     assert "account for every part" in text and "only in memory" in text and "does not know or explain" in text
+
+
+@pytest.mark.parametrize(
+    "gone",
+    [
+        "winlog.event_data.IpAddress",
+        "winlog.event_data.ProcessId",
+        "winlog.event_data.ProcessName",
+        "winlog.event_data.WorkstationName",
+        "winlog.event_data.SourceImage",
+        "winlog.event_data.SourceProcessId",
+        "winlog.event_data.SourceProcessGUID",
+        "winlog.event_data.TaskExecCommand",
+        "azure.auditlogs.category",
+        "azure.auditlogs.properties.additional_details.user_agent",
+    ],
+)
+def test_a_field_elastic_moves_or_never_fills_in_is_sent_back(gone):
+    bad = GOOD | {"query": f'any where {gone} : "x"'}
+    found, provider = write(reply(bad), {"hunts": [GOOD | {"number": 1}]})
+    assert f"not in the list: {gone}" in provider.asked[1]
+    assert gone not in report_hunts.elastic_fields()
+
+
+def test_the_model_is_told_where_windows_event_logs_keep_what_elastic_moves():
+    known = report_hunts.elastic_fields()
+    text = report_hunts.field_text().split("WINDOWS EVENT LOGS")[1]
+    for field in ("process.executable", "process.pid", "process.entity_id", "source.ip", "source.domain"):
+        assert field in text and field in known
+    assert "winlog.event_data.TargetImage" in text and "winlog.event_data.TargetImage" in known
+    assert "azure.auditlogs.properties.category" in known

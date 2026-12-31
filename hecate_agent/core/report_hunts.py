@@ -85,6 +85,24 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
+# Elastic's ingest pipelines move these to general fields, so a query on them finds nothing:
+# packages/system security standard.yml and packages/windows sysmon_operational.yml in
+# elastic/integrations at 10d7615. ProcessName stays only in event 4657. TaskExecCommand is in no event.
+_MOVED = frozenset(
+    f"winlog.event_data.{name}"
+    for name in (
+        "IpAddress",
+        "ProcessId",
+        "ProcessName",
+        "SourceImage",
+        "SourceProcessGUID",
+        "SourceProcessId",
+        "TaskExecCommand",
+        "WorkstationName",
+    )
+)
+
+
 def elastic_fields() -> FrozenSet[str]:
     """The Elastic fields Hecate knows, for every log source."""
     fields = _native("elastic_eql", "cloud_audit", "windows")
@@ -93,7 +111,7 @@ def elastic_fields() -> FrozenSet[str]:
     # process side of code_signature: https://www.elastic.co/docs/reference/ecs/ecs-code_signature
     # There is no "signed" there. Only Elastic's Sysmon pipeline has one, for files.
     signature = {f"process.code_signature.{name}" for name in ("exists", "trusted", "status", "subject_name")}
-    return fields | {"@timestamp", "event.category", "destination.address"} | signature
+    return (fields - _MOVED) | {"@timestamp", "event.category", "destination.address"} | signature
 
 
 # github.com/elastic/endpoint-package custom_documentation/src/endpoint/data_stream/file, at b89b6f7.
@@ -105,6 +123,12 @@ event.action for files, by host.os.type:
 - macos: modification, rename, deletion, open. None is only for new files, so use modification for a file that is written.
 After a rename, file.path, file.name and file.extension hold the new name.
 A program is unsigned when process.code_signature.exists is false, and its signature is not trusted when process.code_signature.trusted is false."""
+
+_WINDOWS = """WINDOWS EVENT LOGS
+Elastic moves some values out of winlog.event_data.
+- Sysmon events, such as 8 and 10: the process that acts is in process.executable, process.pid and process.entity_id. The process it acts on is in winlog.event_data.TargetImage.
+- Security sign-in events, such as 4624 and 4625: the client is in source.ip and its computer name in source.domain.
+- Security object access events, such as 4663: the process is in process.executable and process.pid."""
 
 # Where Elastic's ingest pipelines put things. See _ELASTIC_MICROSOFT_CLOUD for the source.
 _CLOUD = """MICROSOFT CLOUD LOGS
@@ -122,7 +146,7 @@ def field_text() -> str:
         cloud = re.sub(
             rf"(?m)^- {re.escape(name)}: .*$", lambda line: f"{line[0]} General fields: {' '.join(sorted(fields))}", cloud
         )
-    return f"FIELDS\n{' '.join(sorted(elastic_fields()))}\n\n{_ENDPOINT}\n\n{cloud}"
+    return f"FIELDS\n{' '.join(sorted(elastic_fields()))}\n\n{_ENDPOINT}\n\n{_WINDOWS}\n\n{cloud}"
 
 
 def used_fields(query: str) -> Set[str]:
