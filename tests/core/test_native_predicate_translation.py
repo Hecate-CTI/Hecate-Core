@@ -53,7 +53,7 @@ def test_windows_typed_ecs_regex_ports_and_cidrs():
 
 @pytest.mark.parametrize("product", ["windows", "linux"])
 @pytest.mark.parametrize("scope", [None, "write"])
-def test_file_activity_is_opt_in(product, scope):
+def test_file_activity_is_opt_in_only_for_sentinel(product, scope):
     extra = {"x_hecate_file_activity": scope} if scope else {}
     out = convert(
         "file_event",
@@ -63,7 +63,7 @@ def test_file_activity_is_opt_in(product, scope):
         **extra,
     )
     eql, kql = query(out["elastic_eql"]), query(out["sentinel_kql"])
-    assert ('event.type in ("creation", "change")' in eql) == bool(scope)
+    assert eql.count('event.type in ("creation", "change")') == 1
     assert ('ActionType in~ ("FileCreated", "FileModified")' in kql) == bool(scope)
     if product == "windows":
         # Mixed list includes forward-slash "/client", which T23 intentionally
@@ -198,3 +198,16 @@ def test_dns_guard_only_when_a_match_can_lack_the_name(condition, guard):
     assert ("dns.question.name != null" in eql) == guard
     if condition == "exact or suffix":
         assert eql == 'network where host.os.type:"macos" and (dns.question.name like~ ("sample.test", "*.sample.test"))'
+
+
+@pytest.mark.parametrize("product", [None, "windows", "linux", "macos"])
+def test_elastic_file_event_scopes_both_alternatives_to_writes(product):
+    detection = {
+        "one": {"TargetFilename|endswith": ".txt"},
+        "two": {"TargetFilename|endswith": ".log"},
+        "condition": "one or two",
+    }
+    eql = query(convert("file_event", detection, ["elastic_eql"], product)["elastic_eql"])
+    assert eql.startswith("file where ")
+    assert 'event.type in ("creation", "change") and ' in eql
+    assert ".txt" in eql and ".log" in eql

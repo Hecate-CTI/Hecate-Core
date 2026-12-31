@@ -2121,7 +2121,7 @@ class SigmaTranspiler:
                 )
             )
             queries = es_backend.convert(col)
-            if source and (add_dns_guard or write_scope):
+            if source and (add_dns_guard or source_category == "file_event"):
                 guard = (
                     'event.type in ("creation", "change")' if source_category == "file_event" else "dns.question.name != null"
                 )
