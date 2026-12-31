@@ -197,8 +197,8 @@ def _listed(answer: Dict[str, Any], key: str) -> List[Any]:
     return value if isinstance(value, list) else []
 
 
-def _ask(provider: Any, instructions: str, report: str, *parts: str) -> Any:
-    text = "\n\n".join((instructions, field_text(), *parts, f"REPORT\n{report}"))
+def _ask(provider: Any, instructions: str, fields: str, report: str, *parts: str) -> Any:
+    text = "\n\n".join((instructions, fields, *parts, f"REPORT\n{report}"))
     return provider.complete([{"role": "user", "content": text}], max_tokens=MAX_TOKENS)
 
 
@@ -208,7 +208,7 @@ def _checked(hunt: Dict[str, Any], report: str) -> Dict[str, Any]:
     return checked | {"problems": problems(checked)}
 
 
-def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]], fields: str) -> List[Dict[str, Any]]:
     """One more call for the hunts that failed. Whatever goes wrong, each hunt comes back once."""
     listed = [
         {"number": n, **{key: hunt[key] for key in ("title", "query", "quote", "problems")}}
@@ -218,6 +218,7 @@ def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]]) -> List[Di
         reply = _ask(
             provider,
             REPAIR,
+            fields,
             report,
             f"HUNTS\n{json.dumps(listed, indent=1, ensure_ascii=False)}",
         )
@@ -232,14 +233,17 @@ def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]]) -> List[Di
 def _finish(
     provider: Any,
     report: str,
-    reply: Any,
     prompt: str,
     inventory: Optional[FieldInventory],
+    *parts: str,
 ) -> Dict[str, Any]:
+    # Share one public field list across the first call, any repair and the setup hash.
+    fields = field_text()
+    reply = _ask(provider, prompt, fields, report, *parts)
     answer = _answer(reply.text)
     first = [_checked(hunt, report) for hunt in answer["hunts"]]
     faulty = [hunt for hunt in first if hunt["problems"]]
-    repaired = iter(_repair(provider, report, faulty) if faulty else [])
+    repaired = iter(_repair(provider, report, faulty, fields) if faulty else [])
     final = [next(repaired) if hunt["problems"] else hunt for hunt in first]
     kept: Dict[str, Dict[str, Any]] = {}
     for hunt in final:
@@ -253,7 +257,7 @@ def _finish(
         "context": _listed(answer, "context"),
         "model": reply.model,
         "report_sha256": _sha256(report),
-        "prompt_sha256": _sha256(prompt + REPAIR),
+        "prompt_sha256": _sha256(prompt + REPAIR + fields),
         **_inventory_meta(inventory),
     }
 
@@ -266,7 +270,7 @@ def _public_only() -> None:
 def repair_hunts(report: str, faulty: List[Dict[str, Any]], provider: Any) -> List[Dict[str, Any]]:
     """One call to correct hunts that failed elsewhere, such as in the lab, by the ``problems`` each one carries."""
     _public_only()
-    return _repair(provider, report, faulty)
+    return _repair(provider, report, faulty, field_text())
 
 
 def _missing(hunt: Dict[str, Any], has: FrozenSet[str]) -> str:
@@ -282,7 +286,7 @@ def write_hunts(report: str, provider: Any, *, inventory: Optional[FieldInventor
     """
     _public_only()
     has = _inventory_fields(inventory)
-    found = _finish(provider, report, _ask(provider, PROMPT, report), PROMPT, inventory)
+    found = _finish(provider, report, PROMPT, inventory)
     if has is not None:
         lacking = [(hunt, reason) for hunt in found["hunts"] if (reason := _missing(hunt, has))]
         found["hunts"] = [hunt for hunt in found["hunts"] if not _missing(hunt, has)]
@@ -307,14 +311,14 @@ def rewrite_hunt(
         raise ValueError("A note is needed to rewrite a hunt")
     has = _inventory_fields(inventory)
     old = json.dumps({key: hunt[key] for key in ("title", "query", "quote")}, indent=1, ensure_ascii=False)
-    reply = _ask(
+    found = _finish(
         provider,
-        REWRITE,
         report,
+        REWRITE,
+        inventory,
         f"HUNT\n{old}",
         f"REVIEWER'S NOTE\n{note.strip()}",
     )
-    found = _finish(provider, report, reply, REWRITE, inventory)
     if has is not None:
         lacking = [hunt | {"problems": [reason]} for hunt in found["hunts"] if (reason := _missing(hunt, has))]
         found["hunts"] = [hunt for hunt in found["hunts"] if not _missing(hunt, has)]
