@@ -28,6 +28,8 @@ Say which event you mean, in every branch and every step of a sequence. A file t
 
 When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies.
 
+On a field that holds an IP address, use == for one address and cidrMatch(destination.ip, "address", "address") for several. Elasticsearch refuses in, like, regex and : on these fields, and == more than once on the same one with or between.
+
 Hunt only for what the victim's own systems would record: their hosts, network, identities and cloud accounts. What happens on the attacker's own machines, servers and accounts, or in activity the report only mentions as related, is not a hunt.
 
 Do not use as an indicator a domain or address that many unrelated people use, such as a hosting provider, file sharing site, code repository or content network. Hunt for what was done with it instead.
@@ -168,6 +170,92 @@ def misplaced_fields(query: str) -> List[str]:
     return sorted(found)
 
 
+_IP_FIELD = r"(?<![\w.])(?!winlog\.)[\w.]+\.(?:ip|caller_ip_address)(?![\w.])"
+_ON_TEXT = re.compile(
+    rf"(?P<field>{_IP_FIELD})\s*(?:\bnot\s+)?(?P<how>\bin\b~?|\blike\b~?|\bregex\b~?|:)"
+    rf"|(?P<call>\b(?:startsWith|endsWith|stringContains))~?\s*\(\s*(?P<inside>{_IP_FIELD})",
+    re.IGNORECASE,
+)
+_ONE_ADDRESS = re.compile(rf'({_IP_FIELD})\s*==\s*"(\d+)"')
+
+
+def _chained(text: str) -> Set[str]:
+    """IP fields compared with several addresses by ``==`` and ``or``. Literals are already numbers.
+
+    Elasticsearch takes out what every side of an ``or`` has in common, then turns what is left
+    into the ``in`` it refuses. So this does the same.
+    """
+    words = re.findall(r'[()]|"\d+"|[^\s()"]+', text)
+    found: Set[str] = set()
+    at = 0
+
+    def side(word: str) -> List[Any]:
+        """The parts joined by ``or``, or by ``and``, from here on. A single part stands for itself."""
+        nonlocal at
+        parts = [side("and") if word == "or" else single()]
+        while at < len(words) and words[at].lower() == word:
+            at += 1
+            parts.append(side("and") if word == "or" else single())
+        if word == "and":
+            return [one for part in parts for one in part]
+        flat = [one for part in parts for one in (part[0][1] if len(part) == 1 and part[0][0] == "or" else [part])]
+        if len(flat) == 1:
+            return list(flat[0])
+        shared = [one for one in flat[0] if all(one in part for part in flat)]
+        addresses: Dict[str, Set[str]] = {}
+        for part in flat:
+            rest = [one for one in part if one not in shared]
+            if len(rest) == 1 and rest[0][0] == "is" and (match := _ONE_ADDRESS.fullmatch(rest[0][1])):
+                addresses.setdefault(match[1], set()).add(match[2])
+        found.update(field for field, several in addresses.items() if len(several) > 1)
+        return [("or", flat)]
+
+    def single() -> List[Any]:
+        """One condition: a group in brackets, or everything up to the next ``and``, ``or`` or closing bracket."""
+        nonlocal at
+        if at < len(words) and words[at] == "(":
+            at += 1
+            group = side("or")
+            at += 1
+            return group
+        if at < len(words) and words[at].lower() == "not":
+            at += 1
+            return [("not", single())]
+        start, depth = at, 0
+        while at < len(words) and (depth or (words[at] != ")" and words[at].lower() not in ("and", "or"))):
+            depth += (words[at] == "(") - (words[at] == ")")
+            at += 1
+        return [("is", " ".join(words[start:at]))]
+
+    side("or")
+    return found
+
+
+def address_problems(query: str) -> List[str]:
+    """Ways of matching an IP address that parse, and that Elasticsearch then refuses."""
+    names: List[str] = []
+
+    def blank(literal: Any) -> str:
+        text = literal[0].strip('"')
+        if text not in names:
+            names.append(text)
+        return f'"{names.index(text)}"'
+
+    text = _LITERAL.sub(blank, query)
+    found = [
+        f"{one['inside']} in {one['call']}" if one["call"] else f"{one['field']} with {one['how']}"
+        for one in _ON_TEXT.finditer(text)
+    ]
+    for field, number in _ONE_ADDRESS.findall(text):
+        try:
+            ipaddress.ip_network(names[int(number)], strict=False)
+        except ValueError:
+            found.append(f"{field} == something that is not an address")
+    for condition in re.findall(r"\bwhere\b([^\[\]|]*)", text):
+        found += [f"{field} == is chained with or" for field in _chained(condition)]
+    return sorted(set(found))
+
+
 def reserved_addresses(query: str) -> List[str]:
     """Documentation-only addresses the query looks for. Leaving such a range out is fine."""
     found = []
@@ -228,6 +316,11 @@ def problems(hunt: Dict[str, Any]) -> List[str]:
         found.append("the quote is not in the report word for word")
     if misplaced := misplaced_fields(hunt["query"]):
         found.append(f"these fields are always empty in the log the query names: {', '.join(misplaced)}")
+    if refused := address_problems(hunt["query"]):
+        found.append(
+            f"Elasticsearch refuses this on an IP address field: {', '.join(refused)}. "
+            'Use == for one address and cidrMatch(field, "address", "address") for several'
+        )
     if reserved := reserved_addresses(hunt["query"]):
         found.append(f"these addresses are reserved for documentation, so no real system uses them: {', '.join(reserved)}")
     return found

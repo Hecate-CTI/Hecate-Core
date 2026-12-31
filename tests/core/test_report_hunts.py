@@ -107,6 +107,67 @@ def test_a_query_the_parser_cannot_read_is_marked_not_checked():
     assert found["hunts"][0]["parses"] is None
 
 
+A, B, N = 'destination.ip == "8.8.8.8"', 'destination.ip == "8.8.4.4"', 'process.name == "a"'
+# Every line here was run in Elasticsearch 8.17.4. The eql parser accepts all of them.
+REFUSED = [
+    'destination.ip in ("8.8.8.8", "8.8.4.4")',
+    'destination.ip not in ("8.8.8.8")',
+    'azure.signinlogs.caller_ip_address in ("8.8.8.8")',
+    'destination.ip in~ ("8.8.8.8", "8.8.4.4")',
+    'destination.ip : "8.8.8.8"',
+    'destination.ip : ("8.8.8.8", "8.8.4.4")',
+    'destination.ip like "8.8.*"',
+    'destination.ip regex "8.*"',
+    'destination.ip == "8.8.*"',
+    'startsWith(destination.ip, "8.")',
+    f"{A} or {B}",
+    f"not ({A} or {B})",
+    f"{A} or {N} or {B}",
+    f"({A}) or ({B})",
+    f"({N} and {A}) or ({N} and {B})",
+    f"({A} or {N}) or {B}",
+    f"{N} and ({A} or {B})",
+]
+RUN = [
+    A,
+    'destination.ip != "8.8.8.8" and destination.ip != "8.8.4.4"',
+    'destination.ip == "8.8.8.0/24"',
+    "destination.ip != null",
+    'cidrMatch(destination.ip, "8.8.8.8", "8.8.4.4", "2001:4860::1")',
+    f'{A} or cidrMatch(destination.ip, "8.8.4.4")',
+    f'{A} or source.ip == "8.8.4.4"',
+    f"{A} or {A}",
+    f"({N} and {A}) or {B}",
+    f"not {A} and not {B}",
+    'destination.address in ("a", "b") or destination.port in (0, 80)',
+    'process.name : "destination.ip in (x)" or process.name == "destination.ip : y"',
+]
+
+
+@pytest.mark.parametrize("condition", REFUSED)
+def test_a_way_of_matching_addresses_that_elasticsearch_refuses_is_sent_back(condition):
+    bad = GOOD | {"query": f"any where {condition}"}
+    found, provider = write(reply(bad), {"hunts": [GOOD | {"number": 1}]})
+    assert len(provider.asked) == 2 and "cidrMatch(" in provider.asked[1].split("HUNTS")[1]
+    assert len(found["hunts"]) == 1
+
+
+@pytest.mark.parametrize("condition", RUN)
+def test_a_way_of_matching_addresses_that_runs_is_left_alone(condition):
+    assert report_hunts.address_problems(f"any where {condition}") == []
+
+
+def test_every_step_of_a_sequence_is_checked_on_its_own():
+    steps = "sequence by host.id with maxspan=1m [network where {}] by user.id [network where {}] by user.id"
+    assert report_hunts.address_problems(steps.format(A, B)) == []
+    assert report_hunts.address_problems(steps.format(A, f"{A} or {B}")) == ["destination.ip == is chained with or"]
+
+
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+def test_every_prompt_says_how_to_match_several_addresses(prompt):
+    assert 'cidrMatch(destination.ip, "' in prompt
+
+
 def test_leaving_out_a_documentation_range_is_fine():
     query = 'network where not cidrMatch(destination.ip, "10.0.0.0/8", "192.0.2.0/24") and process.name : "a"'
     found, _ = write(reply(GOOD | {"query": query}))
