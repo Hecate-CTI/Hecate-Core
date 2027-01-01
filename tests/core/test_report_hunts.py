@@ -85,6 +85,30 @@ def test_a_faulty_hunt_goes_back_once_with_its_error(change, reason):
     assert reason in found["rejected"][0]["problems"][0]
 
 
+@pytest.mark.parametrize(
+    ("query", "refused"),
+    [
+        (r'registry where registry.path : ("HKU\\*\\Software\\*", "HKCU\\Software\\*")', True),
+        (r'registry where registry.path : "HKU\\*\\Software\\*" and not registry.path : "*\\Software\\Classes\\*"', True),
+        (r'registry where registry.path : "HKCU\\Software\\Lantern\\*"', False),
+        (r'registry where registry.path : "HKU\\*\\Software\\*" and registry.data.strings : "*lantern.exe*"', False),
+    ],
+)
+def test_a_registry_hunt_has_to_name_a_key_a_value_or_data(query, refused):
+    hunt = GOOD | {"query": query}
+    found, provider = write(reply(hunt), {"hunts": []})
+    assert len(provider.asked) == (2 if refused else 1)
+    assert len(found["hunts"]) == (0 if refused else 1)
+    if refused:
+        assert "matches every key" in found["rejected"][0]["problems"][0]
+
+
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+def test_every_prompt_lists_a_gap_when_the_report_leaves_the_name_open(prompt):
+    text = " ".join(prompt.split()).lower()
+    assert "gives only a placeholder for a name" in text and "do not match every name instead" in text
+
+
 def test_only_faulty_hunts_go_back_and_good_ones_survive_a_failed_repair():
     bad = GOOD | {"title": "Bad", "query": 'any where acme.thing == "x"'}
     for broken in ("not json", {"hunts": "x"}, {"hunts": [{"number": 7, **GOOD}]}, RuntimeError("down")):
