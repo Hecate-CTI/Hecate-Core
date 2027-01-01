@@ -246,6 +246,15 @@ def test_every_prompt_hunts_activity_and_not_surveys_or_advice(prompt):
     assert "if the report has nothing else, write no hunts" in text
 
 
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+def test_every_prompt_treats_an_attack_explained_for_defenders_as_advice(prompt):
+    text = " ".join(prompt.split()).lower()
+    assert "explains kinds of attack only to say how to protect against them" in text
+    assert "even when it says how an attack works or what an attacker could do" in text
+    # A report on something real often ends with advice. It must still get its hunts.
+    assert "is not advice, even when it also gives recommendations" in text
+
+
 def test_the_field_eql_picks_events_by_is_known():
     assert "event.category" in report_hunts.elastic_fields()
 
