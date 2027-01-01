@@ -85,6 +85,30 @@ def test_a_faulty_hunt_goes_back_once_with_its_error(change, reason):
     assert reason in found["rejected"][0]["problems"][0]
 
 
+@pytest.mark.parametrize(
+    ("query", "refused"),
+    [
+        (r'registry where registry.path : ("HKU\\*\\Software\\*", "HKCU\\Software\\*")', True),
+        (r'registry where registry.path : "HKU\\*\\Software\\*" and not registry.path : "*\\Software\\Classes\\*"', True),
+        (r'registry where registry.path : "HKCU\\Software\\Lantern\\*"', False),
+        (r'registry where registry.path : "HKU\\*\\Software\\*" and registry.data.strings : "*lantern.exe*"', False),
+    ],
+)
+def test_a_registry_hunt_has_to_name_a_key_a_value_or_data(query, refused):
+    hunt = GOOD | {"query": query}
+    found, provider = write(reply(hunt), {"hunts": []})
+    assert len(provider.asked) == (2 if refused else 1)
+    assert len(found["hunts"]) == (0 if refused else 1)
+    if refused:
+        assert "matches every key" in found["rejected"][0]["problems"][0]
+
+
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+def test_every_prompt_lists_a_gap_when_the_report_leaves_the_name_open(prompt):
+    text = " ".join(prompt.split()).lower()
+    assert "gives only a placeholder for a name" in text and "do not match every name instead" in text
+
+
 def test_only_faulty_hunts_go_back_and_good_ones_survive_a_failed_repair():
     bad = GOOD | {"title": "Bad", "query": 'any where acme.thing == "x"'}
     for broken in ("not json", {"hunts": "x"}, {"hunts": [{"number": 7, **GOOD}]}, RuntimeError("down")):
@@ -211,6 +235,15 @@ def test_the_prompt_asks_for_the_victim_side_and_names_no_report():
 )
 def test_every_prompt_asks_for_the_event_the_exact_name_and_a_quote_that_fits(prompt, rule):
     assert rule in " ".join(prompt.split()).lower()
+
+
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+def test_every_prompt_hunts_activity_and_not_surveys_or_advice(prompt):
+    text = " ".join(prompt.split()).lower()
+    assert "what an attacker, malware or a tool did or can do" in text
+    for kind in ("survey answers", "statistics", "opinions", "predictions", "general advice"):
+        assert kind in text
+    assert "if the report has nothing else, write no hunts" in text
 
 
 def test_the_field_eql_picks_events_by_is_known():
@@ -388,6 +421,31 @@ def test_a_line_that_names_a_value_in_the_query_is_quoted_too():
     assert hunt["quotes"] == [boot] and hunt["quote"] == boot
     assert hunt["value_lines"] == ["The kit copies itself into two files, /root/.kit and /usr/local/bin/.kit."]
     assert hunt["quote_in_report"] is True and hunt["not_in_report"] == []
+
+
+FOLDERS = "The loader was seen in the following folders:"
+LISTING = f"""The kit has a loader. {FOLDERS}
+%LOCALAPPDATA%\\Lanterns\\{{RANDOM}}
+%LOCALAPPDATA%\\Kettles\\{{RANDOM}}
+%LOCALAPPDATA%\\Unrelated\\{{RANDOM}}
+Scripts also carried it. They unpacked it into Lanterns first."""
+
+
+def test_a_quote_that_introduces_a_list_brings_the_lines_the_query_uses():
+    query = (
+        r"""process where process.executable : ("?:\\Users\\*\\AppData\\Local\\Lanterns\\*\\*.exe", "*\\Kettles\\*\\*.exe")"""
+    )
+    found, _ = write(reply({"title": "Loader", "query": query, "quotes": [FOLDERS], "added": "x"}), report=LISTING)
+    (hunt,) = found["hunts"]
+    lines = hunt["value_lines"]
+    assert lines == [r"%LOCALAPPDATA%\Lanterns\{RANDOM}", r"%LOCALAPPDATA%\Kettles\{RANDOM}"]
+    assert hunt["quotes"] == [FOLDERS], "what the model quoted is kept as it is"
+
+
+def test_a_list_the_query_does_not_use_is_not_quoted():
+    query = 'process where process.name : "other.exe"'
+    found, _ = write(reply({"title": "Loader", "query": query, "quotes": [FOLDERS], "added": "x"}), report=LISTING)
+    assert found["hunts"][0]["value_lines"] == []
 
 
 def test_defanged_addresses_and_links_are_found_and_quoted_as_the_report_has_them():
@@ -599,6 +657,15 @@ def test_indicators_a_gap_or_a_hunt_already_gives_are_not_listed_again():
     hunt = TASK | {"query": f'process where process.hash.md5 == "{MD5}"'}
     found, _ = write(reply(hunt, nothing_to_hunt=[2, 3, 4, 5]), report=report)
     assert len(found["hunts"]) == 1 and found["not_covered"] == []
+
+
+def test_a_clock_time_is_not_an_address_but_a_real_ipv6_address_is():
+    report = LONG + "\n\nThe device joined at 02:39:15 UTC. " + "Nothing else here. " * 20
+    found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4, 5]), report=report)
+    assert found["not_covered"] == []
+    report = report.replace("02:39:15 UTC", "02:39:15 UTC from 2606:4700::1111")
+    found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4, 5]), report=report)
+    assert "1 address or link, starting with 2606:4700::1111" in found["not_covered"][0]["behaviour"]
 
 
 def test_an_address_inside_a_longer_one_is_still_listed():

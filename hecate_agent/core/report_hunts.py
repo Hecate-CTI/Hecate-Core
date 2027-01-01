@@ -31,11 +31,13 @@ Say which event you mean, in every branch and every step of a sequence. A file t
 
 Look for the action the report describes. You may assume how that action shows up in the logs, and say so in "added". Do not hunt instead for an earlier or later step the report does not describe: a file that is loaded, opened or used is not evidence that it was downloaded or written. If the fields cannot show the action itself, write no hunt for it.
 
-When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies.
+When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies. When it gives only a placeholder for a name and nothing else in it sets the event apart from ordinary ones, do not match every name instead. Write no hunt for it.
 
 On a field that holds an IP address, use == for one address and cidrMatch(destination.ip, "address", "address") for several. Elasticsearch refuses in, like, regex and : on these fields, and == more than once on the same one with or between.
 
 Hunt only for what the victim's own systems would record: their hosts, network, identities and cloud accounts. What happens on the attacker's own machines, servers and accounts, or in activity the report only mentions as related, is not a hunt.
+
+Hunt only for activity the report describes: what an attacker, malware or a tool did or can do. Survey answers, statistics, opinions, predictions and general advice are not activity, even when they name a risk that logs could show. If the report has nothing else, write no hunts.
 
 Do not use as an indicator a domain or address that many unrelated people use, such as a hosting provider, file sharing site, code repository or content network. Hunt for what was done with it instead.
 
@@ -351,6 +353,15 @@ def _values(query: str) -> List[tuple[str, str]]:
     return [(key, value) for key, value in dict.fromkeys(found) if re.search(r"\w", value) and not _private(value)]
 
 
+def _is_address(text: str) -> bool:
+    """False for what only looks like an address, such as the time 02:39:15."""
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return bool(re.search(r"\d", text))
+
+
 def _private(value: str) -> bool:
     try:
         return ipaddress.ip_network(value, strict=False).is_private
@@ -403,6 +414,30 @@ def _link_evidence(value: str, plain: List[str]) -> tuple[List[re.Pattern[str]],
     return parts, False
 
 
+# Folders that are on every computer, so sharing one says nothing.
+_COMMON = frozenset("users appdata local roaming windows program files programdata library".split())
+
+
+def _introduced(query: str, quotes: List[str], report: str) -> List[str]:
+    """The lines of a list that the query uses, when a quote stops at the colon in front of that list.
+
+    A report often writes a folder another way than a query does, so one telling word in common is enough.
+    """
+    words = {word for _, value in _values(query) for word in re.findall(r"[\w.-]{4,}", value.lower())} - _COMMON
+    lines = [_squash(line) for line in report.splitlines() if line.strip()]
+    openings = tuple(quote.lower() for quote in quotes if quote.endswith(":"))
+    found: List[str] = []
+    for n, line in enumerate(lines):
+        if not openings or not line.lower().endswith(openings):
+            continue
+        for item in lines[n + 1 : n + 31]:
+            if item.endswith(":") or len(item.split()) > 25 or len(_sentences(item)) > 1:
+                break  # the list is over
+            if words & set(re.findall(r"[\w.-]{4,}", _plain(item))):
+                found.append(item)
+    return list(dict.fromkeys(found))[:10]
+
+
 def _evidence(query: str, quotes: List[str], report: str) -> Dict[str, List[str]]:
     """The fewest sentences that give the values the quotes leave out, and the values the report does not have."""
     sentences = _sentences(report)
@@ -436,7 +471,8 @@ def _evidence(query: str, quotes: List[str], report: str) -> Dict[str, List[str]
         best = max(gives, key=lambda n: (len(gives[n] & left), -abs(n - first), -n))
         added.append(best)
         left -= gives[best]
-    return {"value_lines": [sentences[n] for n in added], "not_in_report": list(dict.fromkeys(lacking))}
+    lines = [*(sentences[n] for n in added), *_introduced(query, quotes, report)]
+    return {"value_lines": list(dict.fromkeys(lines)), "not_in_report": list(dict.fromkeys(lacking))}
 
 
 def _inventory_fields(inventory: Optional[FieldInventory]) -> Optional[FrozenSet[str]]:
@@ -481,6 +517,19 @@ def check_hunt(hunt: Dict[str, Any], report: str, *, fields: Optional[Iterable[s
     }
 
 
+_HIVES = frozenset(
+    "hklm hku hkcu hkey_local_machine hkey_users hkey_current_user registry machine user software wow6432node".split()
+)
+
+
+def open_registry_paths(query: str) -> List[str]:
+    """Registry paths that match every key under Software, in a query that names no value or data either."""
+    if any(field.startswith("registry.") and field != "registry.path" for field, _ in _values(query)):
+        return []
+    paths = [value for field, value in _values(query) if field == "registry.path"]
+    return [path for path in paths if not set(re.findall(r"[\w.-]+", path.lower())) - _HIVES]
+
+
 def problems(hunt: Dict[str, Any]) -> List[str]:
     """Why a checked hunt cannot be kept."""
     found = []
@@ -496,6 +545,11 @@ def problems(hunt: Dict[str, Any]) -> List[str]:
         found.append(
             f"Elasticsearch refuses this on an IP address field: {', '.join(refused)}. "
             'Use == for one address and cidrMatch(field, "address", "address") for several'
+        )
+    if everything := open_registry_paths(hunt["query"]):
+        found.append(
+            f"this matches every key, not the one the report describes: {', '.join(everything)}. "
+            "Name the key, value or data the report gives, or leave the hunt out"
         )
     if reserved := reserved_addresses(hunt["query"]):
         found.append(f"these addresses are reserved for documentation, so no real system uses them: {', '.join(reserved)}")
@@ -603,7 +657,7 @@ def _numbered(report: str) -> str:
 def _indicators(text: str) -> Dict[str, List[str]]:
     """The published file hashes, and the addresses and links, in a piece of the report."""
     places = [match.rstrip(".:)") for match in _DEFANGED.findall(text)]
-    places += [address for address in _ADDRESS.findall(text) if re.search(r"\d", address) and not _private(address)]
+    places += [address for address in _ADDRESS.findall(text) if _is_address(address) and not _private(address)]
     found = {"file hash": _HASH.findall(text), "address or link": places}
     return {kind: list(dict.fromkeys(map(_plain, values))) for kind, values in found.items()}
 
