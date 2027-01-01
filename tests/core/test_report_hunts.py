@@ -213,6 +213,15 @@ def test_every_prompt_asks_for_the_event_the_exact_name_and_a_quote_that_fits(pr
     assert rule in " ".join(prompt.split()).lower()
 
 
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+def test_every_prompt_hunts_activity_and_not_surveys_or_advice(prompt):
+    text = " ".join(prompt.split()).lower()
+    assert "what an attacker, malware or a tool did or can do" in text
+    for kind in ("survey answers", "statistics", "opinions", "predictions", "general advice"):
+        assert kind in text
+    assert "if the report has nothing else, write no hunts" in text
+
+
 def test_the_field_eql_picks_events_by_is_known():
     assert "event.category" in report_hunts.elastic_fields()
 
