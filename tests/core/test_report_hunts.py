@@ -626,6 +626,15 @@ def test_indicators_a_gap_or_a_hunt_already_gives_are_not_listed_again():
     assert len(found["hunts"]) == 1 and found["not_covered"] == []
 
 
+def test_a_clock_time_is_not_an_address_but_a_real_ipv6_address_is():
+    report = LONG + "\n\nThe device joined at 02:39:15 UTC. " + "Nothing else here. " * 20
+    found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4, 5]), report=report)
+    assert found["not_covered"] == []
+    report = report.replace("02:39:15 UTC", "02:39:15 UTC from 2606:4700::1111")
+    found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4, 5]), report=report)
+    assert "1 address or link, starting with 2606:4700::1111" in found["not_covered"][0]["behaviour"]
+
+
 def test_an_address_inside_a_longer_one_is_still_listed():
     hunt = TASK | {"query": 'network where destination.ip == "8.8.4.45"'}
     report = LONG + "\n\nServer 8.8.4.4. " + "Nothing else here. " * 20
