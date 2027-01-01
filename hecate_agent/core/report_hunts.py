@@ -31,7 +31,7 @@ Say which event you mean, in every branch and every step of a sequence. A file t
 
 Look for the action the report describes. You may assume how that action shows up in the logs, and say so in "added". Do not hunt instead for an earlier or later step the report does not describe: a file that is loaded, opened or used is not evidence that it was downloaded or written. If the fields cannot show the action itself, write no hunt for it.
 
-When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies.
+When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies. When it gives only a placeholder for a name and nothing else in it sets the event apart from ordinary ones, do not match every name instead. Write no hunt for it.
 
 On a field that holds an IP address, use == for one address and cidrMatch(destination.ip, "address", "address") for several. Elasticsearch refuses in, like, regex and : on these fields, and == more than once on the same one with or between.
 
@@ -517,6 +517,19 @@ def check_hunt(hunt: Dict[str, Any], report: str, *, fields: Optional[Iterable[s
     }
 
 
+_HIVES = frozenset(
+    "hklm hku hkcu hkey_local_machine hkey_users hkey_current_user registry machine user software wow6432node".split()
+)
+
+
+def open_registry_paths(query: str) -> List[str]:
+    """Registry paths that match every key under Software, in a query that names no value or data either."""
+    if any(field.startswith("registry.") and field != "registry.path" for field, _ in _values(query)):
+        return []
+    paths = [value for field, value in _values(query) if field == "registry.path"]
+    return [path for path in paths if not set(re.findall(r"[\w.-]+", path.lower())) - _HIVES]
+
+
 def problems(hunt: Dict[str, Any]) -> List[str]:
     """Why a checked hunt cannot be kept."""
     found = []
@@ -532,6 +545,11 @@ def problems(hunt: Dict[str, Any]) -> List[str]:
         found.append(
             f"Elasticsearch refuses this on an IP address field: {', '.join(refused)}. "
             'Use == for one address and cidrMatch(field, "address", "address") for several'
+        )
+    if everything := open_registry_paths(hunt["query"]):
+        found.append(
+            f"this matches every key, not the one the report describes: {', '.join(everything)}. "
+            "Name the key, value or data the report gives, or leave the hunt out"
         )
     if reserved := reserved_addresses(hunt["query"]):
         found.append(f"these addresses are reserved for documentation, so no real system uses them: {', '.join(reserved)}")
