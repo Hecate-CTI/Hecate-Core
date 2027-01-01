@@ -318,9 +318,9 @@ def _plain(text: str) -> str:
     return re.sub(r"\bhxxp", "http", re.sub(r"[\[({](\.|:|://|@)[\])}]", r"\1", text))
 
 
-def _values(query: str) -> List[str]:
-    """The names, paths, addresses and ports a query looks for."""
-    found: List[str] = []
+def _values(query: str) -> List[tuple[str, str]]:
+    """Keep the field with its value so dotted folder names can be distinguished from hosts."""
+    found: List[tuple[str, str]] = []
     field, regex, left_out = "", False, False
     for token in _TOKEN.finditer(_LEFT_OUT.sub("", query)):
         text = token[0]
@@ -333,16 +333,17 @@ def _values(query: str) -> List[str]:
         elif left_out or field.startswith(_RECORDING):
             continue
         elif token["number"]:
-            found += [text] if field.endswith(".port") else []
+            if field.endswith(".port"):
+                found.append((field, text))
         else:
             text = text[3:-3] if text.startswith('"""') else text[1:-1].replace("\\\\", "\\").replace('\\"', '"')
             if regex:  # the plain words in it
                 text = re.sub(r"\[[^\]]*\]", " ", text).replace("\\.", ".")
-                found += [word.strip(".") for word in re.findall(r"[\w./-]{4,}", text)]
+                found += [(field, word.strip(".")) for word in re.findall(r"[\w./-]{4,}", text)]
             else:
-                found.append(text)
-    found = [re.sub(r"(?<=[\d:a-f])/(?:32|128)$", "", value) for value in found]
-    return [value for value in dict.fromkeys(found) if re.search(r"\w", value) and not _private(value)]
+                found.append((field, text))
+    found = [(key, re.sub(r"(?<=[\d:a-f])/(?:32|128)$", "", value)) for key, value in found]
+    return [(key, value) for key, value in dict.fromkeys(found) if re.search(r"\w", value) and not _private(value)]
 
 
 def _private(value: str) -> bool:
@@ -371,13 +372,47 @@ def _sentences(report: str) -> List[str]:
     ]
 
 
+# A URL can appear without its scheme inside a command-line wildcard. Require a
+# dotted host in that case to distinguish it from an ordinary path.
+_LINK = re.compile(r"(?:https?://([\w.-]+)|((?:[\w-]+\.)+[\w-]+))(:\d+)?/(.*)", re.I)
+
+
+def _link_evidence(value: str, plain: List[str]) -> tuple[List[re.Pattern[str]], bool] | None:
+    """Prefer the complete link. Separate mentions never verify a host/path pair."""
+    link = _LINK.fullmatch(value.lstrip("*?"))
+    if not link:
+        return None
+    explicit, bare, port, path = link.groups()
+    host = r"(?<![\w.-])" + re.escape((explicit or bare).lower())
+    hostname = re.compile(host + r"(?![\w-]|\.[\w-])")
+    if not re.search(r"\w", path) and not port:
+        return [hostname], any(hostname.search(line) for line in plain)
+
+    route = "/" + _pattern(path).pattern
+    together = re.compile(host + (port or "") + route)
+    if any(together.search(line) for line in plain):
+        return [together], True
+    parts = [hostname]
+    if re.search(r"\w", path):
+        parts.append(re.compile(route))
+    return parts, False
+
+
 def _evidence(query: str, quotes: List[str], report: str) -> Dict[str, List[str]]:
     """The fewest sentences that give the values the quotes leave out, and the values the report does not have."""
     sentences = _sentences(report)
     plain = [_plain(sentence) for sentence in sentences]
     whole, quoted = _plain(report), [_plain(quote) for quote in quotes]
-    wanted, lacking = [], []
-    for value in _values(query):
+    wanted: List[re.Pattern[str]] = []
+    lacking: List[str] = []
+    for field, value in _values(query):
+        link = None if field.startswith("file.") or field.endswith(".executable") else _link_evidence(value, plain)
+        if link:
+            patterns, verified = link
+            if not verified:
+                lacking.append(value)
+            wanted.extend(part for part in patterns if not any(part.search(quote) for quote in quoted))
+            continue
         pattern = _pattern(value)
         if not pattern.search(whole):
             # A report can name the folder and the file apart. The file is then the part to quote.
@@ -396,7 +431,7 @@ def _evidence(query: str, quotes: List[str], report: str) -> Dict[str, List[str]
         best = max(gives, key=lambda n: (len(gives[n] & left), -abs(n - first), -n))
         added.append(best)
         left -= gives[best]
-    return {"value_lines": [sentences[n] for n in added], "not_in_report": lacking}
+    return {"value_lines": [sentences[n] for n in added], "not_in_report": list(dict.fromkeys(lacking))}
 
 
 def _inventory_fields(inventory: Optional[FieldInventory]) -> Optional[FrozenSet[str]]:
