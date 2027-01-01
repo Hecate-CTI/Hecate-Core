@@ -390,6 +390,31 @@ def test_a_line_that_names_a_value_in_the_query_is_quoted_too():
     assert hunt["quote_in_report"] is True and hunt["not_in_report"] == []
 
 
+FOLDERS = "The loader was seen in the following folders:"
+LISTING = f"""The kit has a loader. {FOLDERS}
+%LOCALAPPDATA%\\Lanterns\\{{RANDOM}}
+%LOCALAPPDATA%\\Kettles\\{{RANDOM}}
+%LOCALAPPDATA%\\Unrelated\\{{RANDOM}}
+Scripts also carried it. They unpacked it into Lanterns first."""
+
+
+def test_a_quote_that_introduces_a_list_brings_the_lines_the_query_uses():
+    query = (
+        r"""process where process.executable : ("?:\\Users\\*\\AppData\\Local\\Lanterns\\*\\*.exe", "*\\Kettles\\*\\*.exe")"""
+    )
+    found, _ = write(reply({"title": "Loader", "query": query, "quotes": [FOLDERS], "added": "x"}), report=LISTING)
+    (hunt,) = found["hunts"]
+    lines = hunt["value_lines"]
+    assert lines == [r"%LOCALAPPDATA%\Lanterns\{RANDOM}", r"%LOCALAPPDATA%\Kettles\{RANDOM}"]
+    assert hunt["quotes"] == [FOLDERS], "what the model quoted is kept as it is"
+
+
+def test_a_list_the_query_does_not_use_is_not_quoted():
+    query = 'process where process.name : "other.exe"'
+    found, _ = write(reply({"title": "Loader", "query": query, "quotes": [FOLDERS], "added": "x"}), report=LISTING)
+    assert found["hunts"][0]["value_lines"] == []
+
+
 def test_defanged_addresses_and_links_are_found_and_quoted_as_the_report_has_them():
     query = 'network where url.domain == "files.example.com" and url.path : "/drop/*.bin" or destination.ip == "8.8.4.4"'
     hunt = written(query, "It calls home over HTTP.")
