@@ -608,20 +608,40 @@ def _indicators(text: str) -> Dict[str, List[str]]:
     return {kind: list(dict.fromkeys(map(_plain, values))) for kind, values in found.items()}
 
 
-def _unlisted(found: Dict[str, Any], parts: Dict[int, str], skipped: Set[int], named: Set[int]) -> List[Dict[str, Any]]:
-    """One gap for the indicators in parts the model set aside, less those a hunt looks for or a gap's parts give."""
-    given = _plain("\n".join([*(hunt["query"] for hunt in found["hunts"]), *(parts[n] for n in sorted(named))]))
-    left: Dict[str, List[str]] = {"file hash": [], "address or link": []}
+# How a gap names a kind of indicator. A word too few lists one twice; a word too many hides one.
+_TELLS = {
+    "file hash": re.compile(r"\bhash(?:es)?\b", re.IGNORECASE),
+    "address or link": re.compile(
+        r"\b(?:address(?:es)?|domains?|urls?|links?|ips?|hosts|hostnames?|servers)\b", re.IGNORECASE
+    ),
+}
+_ANY_KIND = re.compile(r"\b(?:indicators?|iocs?)\b", re.IGNORECASE)
+
+
+def _told(text: str) -> Set[str]:
+    """The kinds of indicator a gap tells of. "Indicators" alone means all of them, but not beside a named kind."""
+    kinds = {kind for kind, pattern in _TELLS.items() if pattern.search(text)}
+    return kinds or (set(_TELLS) if _ANY_KIND.search(text) else set())
+
+
+def _unlisted(found: Dict[str, Any], parts: Dict[int, str], unread: Set[int]) -> List[Dict[str, Any]]:
+    """One gap for the indicators that no hunt looks for and no gap tells of.
+
+    A gap tells of the kinds it names, in its own parts or, without part numbers, in the whole report.
+    """
+    gaps = [gap for gap in found["not_covered"] if isinstance(gap, dict)]
+    words = [(f"{gap.get('behaviour')} {gap.get('reason')}", gap.get("parts")) for gap in gaps]
+    given = _plain("\n".join([*(hunt["query"] for hunt in found["hunts"]), *(text for text, _ in words)]))
+    left: Dict[str, List[str]] = {kind: [] for kind in _TELLS}
     where = []
-    for n in sorted(skipped - named):
-        new = {
-            kind: [value for value in values if not _pattern(value).search(given)]
-            for kind, values in _indicators(parts[n]).items()
-        }
-        if any(new.values()):
-            where.append(n)
-        for kind, values in new.items():
-            left[kind] += [value for value in values if value not in left[kind]]
+    for n in sorted(parts.keys() - unread):
+        about = set().union(*(_told(text) for text, its in words if not its or (isinstance(its, list) and n in its)))
+        for kind, values in _indicators(parts[n]).items():
+            if kind in about:
+                continue
+            new = [value for value in values if not _pattern(value).search(given)]
+            left[kind] += [value for value in new if value not in left[kind]]
+            where += [n] if new and n not in where else []
     if not where:
         return []
     plural = {"file hash": "file hashes", "address or link": "addresses or links"}
@@ -630,7 +650,7 @@ def _unlisted(found: Dict[str, Any], parts: Dict[int, str], skipped: Set[int], n
     return [
         {
             "behaviour": f"Published indicators that no hunt looks for: {' and '.join(counts)}, starting with {first}",
-            "reason": "The model set these parts aside. Look up the exact values separately.",
+            "reason": "The model did not list them. Look up the exact values separately.",
             "parts": where,
         }
     ]
@@ -639,7 +659,7 @@ def _unlisted(found: Dict[str, Any], parts: Dict[int, str], skipped: Set[int], n
 def _account(found: Dict[str, Any], report: str) -> None:
     """List every part that no hunt quotes, no gap names and the model did not set aside. Costs no call.
 
-    Indicators in the parts it set aside are listed too: they are not a behaviour, but they are not nothing.
+    Published indicators that nothing else mentions are listed too, wherever they are.
     """
     parts = dict(enumerate(_parts(report), 1))
     start = {n: _squash(part)[:160] for n, part in parts.items()}
@@ -648,8 +668,7 @@ def _account(found: Dict[str, Any], report: str) -> None:
         return {n for n in claimed if type(n) is int and n in parts} if isinstance(claimed, list) else set()
 
     skipped = real(found["nothing_to_hunt"])
-    named = set().union(*(real(gap.get("parts")) for gap in found["not_covered"] if isinstance(gap, dict)))
-    told = skipped | named
+    told = skipped.union(*(real(gap.get("parts")) for gap in found["not_covered"] if isinstance(gap, dict)))
     quoted = {
         sentence.lower()
         for hunt in (*found["hunts"], *found["rejected"])
@@ -674,7 +693,7 @@ def _account(found: Dict[str, Any], report: str) -> None:
             }
             for run in runs
         ),
-        *_unlisted(found, parts, skipped, named),
+        *_unlisted(found, parts, parts.keys() - told),
     ]
 
 

@@ -608,6 +608,36 @@ def test_an_address_inside_a_longer_one_is_still_listed():
     assert "1 address or link, starting with 8.8.4.4" in found["not_covered"][0]["behaviour"]
 
 
+def test_a_gap_about_something_else_does_not_hide_the_indicators_in_its_part():
+    other = {"behaviour": "Server traffic", "reason": "The addresses are left to an indicator lookup.", "parts": [5]}
+    found, _ = write(reply(TASK, not_covered=[other], nothing_to_hunt=[2, 3, 4]), report=LISTED)
+    assert found["not_covered"][0] == other and len(found["not_covered"]) == 2
+    gap = found["not_covered"][1]
+    assert "2 file hashes" in gap["behaviour"] and "address" not in gap["behaviour"] and gap["parts"] == [5]
+
+
+def test_a_quoted_line_does_not_hide_the_indicators_beside_it():
+    report = LONG + f"\n\nThe kit deletes its logs. Dropper {MD5}. " + "Nothing else here. " * 20
+    hunt = TASK | {"quotes": [TASK["quote"], "The kit deletes its logs."]}
+    found, _ = write(reply(hunt, nothing_to_hunt=[2, 3, 4]), report=report)
+    (gap,) = found["not_covered"]
+    assert "1 file hash," in gap["behaviour"] and gap["parts"] == [5]
+
+
+@pytest.mark.parametrize("told", ("File hashes", "Exact indicators", "Published IOCs", f"Dropper {MD5.upper()}"))
+def test_a_gap_without_part_numbers_can_account_for_the_indicators(told):
+    report = LONG + f"\n\nDropper {MD5}. " + "Nothing else here. " * 20
+    named = {"behaviour": told, "reason": "Look them up."}
+    found, _ = write(reply(TASK, not_covered=[named], nothing_to_hunt=[2, 3, 4, 5]), report=report)
+    assert found["not_covered"] == [named]
+
+
+def test_a_part_already_listed_as_unaccounted_for_is_not_listed_twice():
+    found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4]), report=LISTED)
+    (gap,) = found["not_covered"]
+    assert gap["parts"] == [5] and "did not say" in gap["reason"]
+
+
 def test_parts_set_aside_without_indicators_add_no_gap():
     found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4]), report=LONG)
     assert found["not_covered"] == []
