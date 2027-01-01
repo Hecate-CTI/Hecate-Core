@@ -346,8 +346,7 @@ def test_audit_additional_details_user_agent_is_sent_back_and_traps_are_document
     query = 'any where event.dataset == "azure.auditlogs" and azure.auditlogs.properties.additional_details.user_agent : "x"'
     checked = report_hunts.check_hunt(GOOD | {"query": query}, REPORT) | {"query": query}
     assert any(
-        "azure.auditlogs.properties.additional_details.user_agent" in problem
-        for problem in report_hunts.problems(checked)
+        "azure.auditlogs.properties.additional_details.user_agent" in problem for problem in report_hunts.problems(checked)
     )
     text = report_hunts.field_text()
     assert 'azure.auditlogs.category is always "AuditLogs"' in text
@@ -486,6 +485,55 @@ def test_a_rejected_hunt_still_accounts_for_the_part_it_quotes():
     bad = TASK | {"query": 'any where acme.thing == "x"'}
     found, _ = write(reply(bad, nothing_to_hunt=[2, 3, 4]), {"hunts": [bad | {"number": 1}]}, report=LONG)
     assert len(found["rejected"]) == 1 and found["not_covered"] == []
+
+
+MD5, SHA256 = "1a" * 16, "2b" * 32
+LISTED = (
+    LONG
+    + "\n\n"
+    + "\n".join(
+        (
+            f"Loader {SHA256}",
+            f"Dropper {MD5}",
+            f"The same dropper {MD5.upper()}",
+            "Server 8.8.4[.]4, also written 8.8.4.4",
+            "Page hxxps://bad-site[.]top/login, and mail from pay@bad-site[.]top.",
+            "Internal host 10.0.0.5. " + "Nothing else here. " * 16,
+        )
+    )
+)
+
+
+def test_published_indicators_the_model_sets_aside_are_listed_as_a_gap():
+    found, provider = write(reply(TASK, nothing_to_hunt=[2, 3, 4, 5]), report=LISTED)
+    assert len(provider.asked) == 1, "finding out costs nothing"
+    (gap,) = found["not_covered"]
+    assert gap["parts"] == [5]
+    assert "2 file hashes" in gap["behaviour"] and "3 addresses or links" in gap["behaviour"]
+    assert SHA256 in gap["behaviour"], "the first one, so a reader can find the list"
+    assert len(found["nothing_to_hunt"]) == 4, "what the model said is kept"
+
+
+def test_indicators_a_gap_or_a_hunt_already_gives_are_not_listed_again():
+    named = {"behaviour": "Hashes and servers", "reason": "Look them up.", "parts": [5]}
+    found, _ = write(reply(TASK, not_covered=[named], nothing_to_hunt=[2, 3, 4, 5]), report=LISTED)
+    assert found["not_covered"] == [named]
+    report = LONG + f"\n\nDropper {MD5}. " + "Nothing else here. " * 20
+    hunt = TASK | {"query": f'process where process.hash.md5 == "{MD5}"'}
+    found, _ = write(reply(hunt, nothing_to_hunt=[2, 3, 4, 5]), report=report)
+    assert len(found["hunts"]) == 1 and found["not_covered"] == []
+
+
+def test_an_address_inside_a_longer_one_is_still_listed():
+    hunt = TASK | {"query": 'network where destination.ip == "8.8.4.45"'}
+    report = LONG + "\n\nServer 8.8.4.4. " + "Nothing else here. " * 20
+    found, _ = write(reply(hunt, nothing_to_hunt=[2, 3, 4, 5]), report=report)
+    assert "1 address or link, starting with 8.8.4.4" in found["not_covered"][0]["behaviour"]
+
+
+def test_parts_set_aside_without_indicators_add_no_gap():
+    found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4]), report=LONG)
+    assert found["not_covered"] == []
 
 
 def test_the_prompt_asks_for_everything_that_was_left_out():
