@@ -29,6 +29,8 @@ _RULES = """Each query must be valid Elastic EQL and use only the listed fields.
 
 Say which event you mean, in every branch and every step of a sequence. A file that is written, a registry value that is set, a process that starts and a connection going out are different from a file that is read, a value that is queried, a process that ends and a connection coming in. Use event.category, event.type, event.action, event.code or network.direction for this. In a sequence, join on the user or process as well as the host when both steps record it.
 
+Look for the action the report describes. You may assume how that action shows up in the logs, and say so in "added". Do not hunt instead for an earlier or later step the report does not describe: a file that is loaded, opened or used is not evidence that it was downloaded or written. If the fields cannot show the action itself, write no hunt for it.
+
 When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies.
 
 On a field that holds an IP address, use == for one address and cidrMatch(destination.ip, "address", "address") for several. Elasticsearch refuses in, like, regex and : on these fields, and == more than once on the same one with or between.

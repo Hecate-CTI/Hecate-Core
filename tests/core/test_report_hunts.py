@@ -613,6 +613,14 @@ def test_parts_set_aside_without_indicators_add_no_gap():
     assert found["not_covered"] == []
 
 
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+def test_every_prompt_keeps_the_query_to_the_action_the_report_describes(prompt):
+    text = " ".join(prompt.split()).lower()
+    assert "look for the action the report describes" in text
+    assert "how that action shows up in the logs" in text, "an assumption about logging is still allowed"
+    assert "earlier or later step the report does not describe" in text
+
+
 def test_the_prompt_asks_for_everything_that_was_left_out():
     text = " ".join(report_hunts.PROMPT.split()).lower()
     assert "account for every part" in text and "only in memory" in text and "does not know or explain" in text
