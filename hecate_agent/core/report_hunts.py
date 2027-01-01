@@ -351,6 +351,15 @@ def _values(query: str) -> List[tuple[str, str]]:
     return [(key, value) for key, value in dict.fromkeys(found) if re.search(r"\w", value) and not _private(value)]
 
 
+def _is_address(text: str) -> bool:
+    """False for what only looks like an address, such as the time 02:39:15."""
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return bool(re.search(r"\d", text))
+
+
 def _private(value: str) -> bool:
     try:
         return ipaddress.ip_network(value, strict=False).is_private
@@ -603,7 +612,7 @@ def _numbered(report: str) -> str:
 def _indicators(text: str) -> Dict[str, List[str]]:
     """The published file hashes, and the addresses and links, in a piece of the report."""
     places = [match.rstrip(".:)") for match in _DEFANGED.findall(text)]
-    places += [address for address in _ADDRESS.findall(text) if re.search(r"\d", address) and not _private(address)]
+    places += [address for address in _ADDRESS.findall(text) if _is_address(address) and not _private(address)]
     found = {"file hash": _HASH.findall(text), "address or link": places}
     return {kind: list(dict.fromkeys(map(_plain, values))) for kind, values in found.items()}
 
