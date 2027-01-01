@@ -397,6 +397,83 @@ def test_defanged_addresses_and_links_are_found_and_quoted_as_the_report_has_the
     assert hunt["not_in_report"] == []
 
 
+def test_a_quoted_word_does_not_cover_a_link_host_or_its_path():
+    quote = "The user can open a message."
+    host = "The server was relay.example[.]org."
+    path = "A second server used /inbox/open."
+    link = "*relay.example.org/inbox/open*"
+    hunt = written(f'process where process.command_line : "{link}"', quote, report="\n".join([quote, host, path]))
+    assert hunt["value_lines"] == [host, path]
+    assert hunt["not_in_report"] == [link]
+    saved = report_hunts.record(hunt, hunt["query"])
+    assert saved["value_lines"] == [host, path] and saved["not_in_report"] == [link]
+
+
+def test_link_hosts_are_checked_individually_even_when_the_path_is_quoted():
+    quote = "The browser accessed hxxps://first.example[.]org/inbox/open."
+    other = "A different relay was second.example[.]org."
+    query = 'process where process.command_line : ("*first.example.org/inbox/open*", "*second.example.org/inbox/open*")'
+    hunt = written(query, quote, report=f"{quote}\n{other}")
+    assert hunt["value_lines"] == [other]
+    assert hunt["not_in_report"] == ["*second.example.org/inbox/open*"]
+
+
+@pytest.mark.parametrize("link", ["*relay.example.org/inbox/open*", "https://relay.example.org/inbox/open"])
+def test_a_host_and_path_quoted_separately_still_leave_the_combination_unverified(link):
+    host = "The browser reached relay.example.org."
+    path = "A route was /inbox/open."
+    hunt = written(f'process where process.command_line : "{link}"', host, path, report=f"{host}\n{path}")
+    assert not hunt["value_lines"]
+    assert hunt["not_in_report"] == [link]
+
+
+def test_a_similar_host_does_not_supply_the_missing_link():
+    quote = "The recipient followed a link."
+    similar = "hxxps://otherrelay.example[.]org/inbox/open"
+    link = "*relay.example.org/inbox/open*"
+    hunt = written(f'process where process.command_line : "{link}"', quote, report=f"{quote}\n{similar}")
+    assert hunt["not_in_report"] == [link]
+
+
+def test_a_link_keeps_available_evidence_even_if_the_path_is_missing():
+    quote = "The browser opened a tab."
+    host = "The relay was relay.example[.]org."
+    link = "*relay.example.org/inbox/open*"
+    hunt = written(f'process where process.command_line : "{link}"', quote, report=f"{quote}\n{host}")
+    assert hunt["value_lines"] == [host]
+    assert hunt["not_in_report"] == [link]
+
+
+def test_a_complete_defanged_link_is_quoted_once_without_a_warning():
+    quote = "The user opened a link."
+    link = "hxxps://relay.example[.]org/inbox/open"
+    query = 'process where process.command_line : "*relay.example.org/inbox/open*"'
+    hunt = written(query, quote, report=f"{quote}\n{link}")
+    assert hunt["value_lines"] == [link]
+    assert not hunt["not_in_report"]
+
+
+@pytest.mark.parametrize("path", ["store.v2/note.bin", "/var/store.v2/note.bin", r"C:\\store.v2\\note.bin"])
+def test_a_file_and_its_folder_can_still_be_named_apart(path):
+    quote = "A program saves a document."
+    folder = "The directory was /var/store.v2 on Linux and C:\\store.v2 on Windows."
+    name = "The file was note.bin."
+    hunt = written(f'file where file.path : "{path}"', quote, report="\n".join([quote, folder, name]))
+    assert hunt["value_lines"] == [name]
+    assert not hunt["not_in_report"]
+
+
+def test_a_dotted_folder_and_a_link_in_one_query_use_different_evidence():
+    quote = "The browser saved a file."
+    folder = "The directory was sample.data."
+    name = "The file was note.bin."
+    host = "The server was relay.example.org."
+    query = 'file where file.path : "sample.data/note.bin" and process.command_line : "*relay.example.org/fetch*"'
+    hunt = written(query, quote, report="\n".join([quote, folder, name, host]))
+    assert hunt["value_lines"] == [name, host]
+    assert hunt["not_in_report"] == ["*relay.example.org/fetch*"]
+
+
 def test_a_value_the_quotes_already_give_adds_nothing():
     quote = "The kit copies itself into two files, /root/.kit and /usr/local/bin/.kit."
     assert written('file where file.path == "/root/.kit"', quote)["value_lines"] == []
