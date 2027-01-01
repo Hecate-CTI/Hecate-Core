@@ -70,6 +70,9 @@ PART_SIZE = 400  # characters. Short lines share a part, so a long list is not a
 _LITERAL = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\])*"')
 _FIELD = re.compile(r"(?<![\w.@])@?[A-Za-z_][\w@]*(?:\.[\w@]+)+|@timestamp")
 _ADDRESS = re.compile(r"(?<![\w.:])(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{1,4}:[0-9A-Fa-f:]*:[0-9A-Fa-f:]*)(?![\w:]|\.\d)")
+_HASH = re.compile(r"(?<!\w)(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?!\w)", re.IGNORECASE)
+# An address or link written so nobody clicks it, which is how reports mark the bad ones.
+_DEFANGED = re.compile(r"[^\s<>\"'|,;]*(?:\bhxxp|[\[({]\.[\])}])[^\s<>\"'|,;]*", re.IGNORECASE)
 _LEFT_OUT = re.compile(r"\bnot\s+cidrmatch\s*\([^)]*\)", re.IGNORECASE)
 # RFC 5737 and RFC 3849: set aside for examples, so no real system uses them.
 _DOCUMENTATION = tuple(
@@ -595,8 +598,47 @@ def _numbered(report: str) -> str:
     return "\n\n".join(f"--- PART {n} ---\n{part}" for n, part in enumerate(_parts(report), 1))
 
 
+def _indicators(text: str) -> Dict[str, List[str]]:
+    """The published file hashes, and the addresses and links, in a piece of the report."""
+    places = [match.rstrip(".:)") for match in _DEFANGED.findall(text)]
+    places += [address for address in _ADDRESS.findall(text) if re.search(r"\d", address) and not _private(address)]
+    found = {"file hash": _HASH.findall(text), "address or link": places}
+    return {kind: list(dict.fromkeys(map(_plain, values))) for kind, values in found.items()}
+
+
+def _unlisted(found: Dict[str, Any], parts: Dict[int, str], skipped: Set[int], named: Set[int]) -> List[Dict[str, Any]]:
+    """One gap for the indicators in parts the model set aside, less those a hunt looks for or a gap's parts give."""
+    given = _plain("\n".join([*(hunt["query"] for hunt in found["hunts"]), *(parts[n] for n in sorted(named))]))
+    left: Dict[str, List[str]] = {"file hash": [], "address or link": []}
+    where = []
+    for n in sorted(skipped - named):
+        new = {
+            kind: [value for value in values if not _pattern(value).search(given)]
+            for kind, values in _indicators(parts[n]).items()
+        }
+        if any(new.values()):
+            where.append(n)
+        for kind, values in new.items():
+            left[kind] += [value for value in values if value not in left[kind]]
+    if not where:
+        return []
+    plural = {"file hash": "file hashes", "address or link": "addresses or links"}
+    counts = [f"{len(values)} {kind if len(values) == 1 else plural[kind]}" for kind, values in left.items() if values]
+    first = next(value for values in left.values() for value in values)
+    return [
+        {
+            "behaviour": f"Published indicators that no hunt looks for: {' and '.join(counts)}, starting with {first}",
+            "reason": "The model set these parts aside. Look up the exact values separately.",
+            "parts": where,
+        }
+    ]
+
+
 def _account(found: Dict[str, Any], report: str) -> None:
-    """List every part that no hunt quotes, no gap names and the model did not set aside. Costs no call."""
+    """List every part that no hunt quotes, no gap names and the model did not set aside. Costs no call.
+
+    Indicators in the parts it set aside are listed too: they are not a behaviour, but they are not nothing.
+    """
     parts = dict(enumerate(_parts(report), 1))
     start = {n: _squash(part)[:160] for n, part in parts.items()}
 
@@ -604,7 +646,8 @@ def _account(found: Dict[str, Any], report: str) -> None:
         return {n for n in claimed if type(n) is int and n in parts} if isinstance(claimed, list) else set()
 
     skipped = real(found["nothing_to_hunt"])
-    told = skipped.union(*(real(gap.get("parts")) for gap in found["not_covered"] if isinstance(gap, dict)))
+    named = set().union(*(real(gap.get("parts")) for gap in found["not_covered"] if isinstance(gap, dict)))
+    told = skipped | named
     quoted = {
         sentence.lower()
         for hunt in (*found["hunts"], *found["rejected"])
@@ -629,6 +672,7 @@ def _account(found: Dict[str, Any], report: str) -> None:
             }
             for run in runs
         ),
+        *_unlisted(found, parts, skipped, named),
     ]
 
 
