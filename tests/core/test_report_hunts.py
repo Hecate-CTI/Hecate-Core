@@ -49,7 +49,7 @@ def reply(*hunts, **extra):
 
 
 def test_a_sound_hunt_needs_one_call():
-    found, provider = write(reply(GOOD, not_covered=[{"behaviour": "b", "reason": "r"}]))
+    found, provider = write(reply(GOOD, not_covered=[{"behaviour": "b", "reason": "r"}], nothing_to_hunt=[3]))
     assert len(provider.asked) == 1
     assert [hunt["query"] for hunt in found["hunts"]] == [GOOD["query"]]
     assert found["hunts"][0]["parses"] is True
@@ -591,10 +591,10 @@ def test_quotes_of_the_wrong_kind_are_an_unusable_answer(quotes):
 
 LONG = "\n\n".join(
     [
-        "The loader ran schtasks /create /tn Updater every 15 minutes. " + "It waited between tries. " * 16,
-        "It decoded its settings in memory. " + "The settings hold a server name. " * 13,
-        "How the first account was taken is not known. " + "The logs were gone. " * 20,
-        "About us. " + "We sell security products. " * 16,
+        "The loader ran schtasks /create /tn Updater every 15 minutes.",
+        "It decoded its settings in memory.",
+        "How the first account was taken is not known.",
+        "We sell many kinds of security products.",
     ]
 )
 TASK = GOOD | {"quote": "The loader ran schtasks /create /tn Updater every 15 minutes."}
@@ -606,7 +606,7 @@ def test_the_model_reads_the_report_in_numbered_parts_and_must_account_for_each(
     found, provider = write(reply(TASK, not_covered=[memory, unknown], nothing_to_hunt=[4]), report=LONG)
     assert [f"--- PART {n} ---" in provider.asked[0] for n in range(1, 6)] == [True] * 4 + [False]
     assert found["not_covered"] == [memory, unknown]
-    assert found["nothing_to_hunt"] == [LONG.split("\n\n")[3][:160]]
+    assert found["nothing_to_hunt"] == ["We sell many kinds of security products."]
 
 
 def test_a_part_the_model_says_nothing_about_is_listed_as_a_gap():
@@ -641,8 +641,8 @@ LISTED = (
             f"Dropper {MD5}",
             f"The same dropper {MD5.upper()}",
             "Server 8.8.4[.]4, also written 8.8.4.4",
-            "Page hxxps://bad-site[.]top/login, and mail from pay@bad-site[.]top.",
-            "Internal host 10.0.0.5. " + "Nothing else here. " * 16,
+            "Page hxxps://bad-site[.]top/login, mail pay@bad-site[.]top.",
+            "Internal host 10.0.0.5.",
         )
     )
 )
@@ -655,21 +655,21 @@ def test_published_indicators_the_model_sets_aside_are_listed_as_a_gap():
     assert gap["parts"] == [5]
     assert "2 file hashes" in gap["behaviour"] and "3 addresses or links" in gap["behaviour"]
     assert SHA256 in gap["behaviour"], "the first one, so a reader can find the list"
-    assert len(found["nothing_to_hunt"]) == 4, "what the model said is kept"
+    assert SHA256 in " ".join(found["nothing_to_hunt"]), "what the model said is kept"
 
 
 def test_indicators_a_gap_or_a_hunt_already_gives_are_not_listed_again():
     named = {"behaviour": "Hashes and servers", "reason": "Look them up.", "parts": [5]}
     found, _ = write(reply(TASK, not_covered=[named], nothing_to_hunt=[2, 3, 4, 5]), report=LISTED)
     assert found["not_covered"] == [named]
-    report = LONG + f"\n\nDropper {MD5}. " + "Nothing else here. " * 20
+    report = LONG + f"\n\nDropper {MD5}."
     hunt = TASK | {"query": f'process where process.hash.md5 == "{MD5}"'}
     found, _ = write(reply(hunt, nothing_to_hunt=[2, 3, 4, 5]), report=report)
     assert len(found["hunts"]) == 1 and found["not_covered"] == []
 
 
 def test_a_clock_time_is_not_an_address_but_a_real_ipv6_address_is():
-    report = LONG + "\n\nThe device joined at 02:39:15 UTC. " + "Nothing else here. " * 20
+    report = LONG + "\n\nThe device joined at 02:39:15 UTC."
     found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4, 5]), report=report)
     assert found["not_covered"] == []
     report = report.replace("02:39:15 UTC", "02:39:15 UTC from 2606:4700::1111")
@@ -679,7 +679,7 @@ def test_a_clock_time_is_not_an_address_but_a_real_ipv6_address_is():
 
 def test_an_address_inside_a_longer_one_is_still_listed():
     hunt = TASK | {"query": 'network where destination.ip == "8.8.4.45"'}
-    report = LONG + "\n\nServer 8.8.4.4. " + "Nothing else here. " * 20
+    report = LONG + "\n\nServer 8.8.4.4."
     found, _ = write(reply(hunt, nothing_to_hunt=[2, 3, 4, 5]), report=report)
     assert "1 address or link, starting with 8.8.4.4" in found["not_covered"][0]["behaviour"]
 
@@ -693,7 +693,7 @@ def test_a_gap_about_something_else_does_not_hide_the_indicators_in_its_part():
 
 
 def test_a_quoted_line_does_not_hide_the_indicators_beside_it():
-    report = LONG + f"\n\nThe kit deletes its logs. Dropper {MD5}. " + "Nothing else here. " * 20
+    report = LONG + f"\n\nThe kit deletes its logs. Dropper {MD5}."
     hunt = TASK | {"quotes": [TASK["quote"], "The kit deletes its logs."]}
     found, _ = write(reply(hunt, nothing_to_hunt=[2, 3, 4]), report=report)
     (gap,) = found["not_covered"]
@@ -702,10 +702,50 @@ def test_a_quoted_line_does_not_hide_the_indicators_beside_it():
 
 @pytest.mark.parametrize("told", ("File hashes", "Exact indicators", "Published IOCs", f"Dropper {MD5.upper()}"))
 def test_a_gap_without_part_numbers_can_account_for_the_indicators(told):
-    report = LONG + f"\n\nDropper {MD5}. " + "Nothing else here. " * 20
+    report = LONG + f"\n\nDropper {MD5}."
     named = {"behaviour": told, "reason": "Look them up."}
     found, _ = write(reply(TASK, not_covered=[named], nothing_to_hunt=[2, 3, 4, 5]), report=report)
     assert found["not_covered"] == [named]
+
+
+def test_a_hunt_or_a_gap_does_not_hide_the_sentence_beside_it():
+    """A paragraph can hold several things. Telling of one of them used to account for all."""
+    report = LONG.replace("\n\n", " ") + " The attacker also read the staff list of the finance team."
+    memory = {"behaviour": "Decodes its settings", "reason": "Only in memory.", "parts": [2]}
+    found, provider = write(reply(TASK, not_covered=[memory], nothing_to_hunt=[3, 4]), report=report)
+    assert len(provider.asked) == 1, "finding out costs nothing"
+    assert found["not_covered"][0] == memory
+    (gap,) = found["not_covered"][1:]
+    assert gap["parts"] == [5] and "read the staff list of the finance team" in gap["behaviour"]
+
+
+def test_a_quote_that_runs_over_a_line_break_accounts_for_both_lines():
+    report = LONG.replace("ran schtasks", "ran\nschtasks")
+    found, _ = write(reply(TASK, nothing_to_hunt=[3, 4, 5]), report=report)
+    assert len(found["hunts"]) == 1 and found["not_covered"] == []
+
+
+def test_sentences_left_out_or_set_aside_are_shown_in_full():
+    said = [f"Step {n} of the intrusion took a quite ordinary turn on host number {n}." for n in range(1, 31)]
+    found, _ = write(reply(), report=" ".join(said))
+    assert all(any(line in gap["behaviour"] for gap in found["not_covered"]) for line in said)
+    assert [n for gap in found["not_covered"] for n in gap["parts"]] == list(range(1, 31))
+    assert 1 < len(found["not_covered"]) < 10, "neighbours share an entry, but not without end"
+    found, _ = write(reply(nothing_to_hunt=list(range(1, 31))), report=" ".join(said))
+    assert found["not_covered"] == [] and len(found["nothing_to_hunt"]) < 10
+    assert all(line in " ".join(found["nothing_to_hunt"]) for line in said)
+
+
+def test_the_lines_of_a_list_share_a_part():
+    report = "\n".join([LONG, *(f"evil{n}.exe" for n in range(20))])
+    found, _ = write(reply(TASK, nothing_to_hunt=[2, 3, 4, 5]), report=report)
+    assert found["not_covered"] == []
+
+
+def test_the_prompt_asks_what_the_attacker_learned_and_ties_each_number_to_what_is_said():
+    text = " ".join(report_hunts.PROMPT.split()).lower()
+    assert "what the attacker learned, took or gained" in text
+    assert "give a part's number only if you say what that part says" in text
 
 
 def test_a_part_already_listed_as_unaccounted_for_is_not_listed_twice():
