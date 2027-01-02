@@ -10,13 +10,13 @@ Written by `evals/compare/scoreboard.py`; do not edit by hand.
 
 | Measure | Bar | Result | State |
 |---|---|---|---|
-| Parse and run in the lab | 100% | 53 of 53 (100%) | met |
+| Parse and run in the lab | 100% | 37 of 37 (100%) | met |
 | Hunts using unknown fields | 0 | 0 | met |
-| Quote is in the report and supports the hunt | at least 95% | 53 of 53 (100%) found, 22 of 25 (88%) found and supported in sample | missed |
-| Would run as is or after minor edits | at least 80% | 23 of 25 (92%) | met |
-| Labelled behaviors covered | at least 60% | 51 of 79 (65%) | met |
-| Behaviors neither covered nor listed, including those that cannot be hunted | 0 | 0 | met |
-| Reports with nothing to hunt that get no hunts | 3 of 3 | 2 of 3 (67%) | missed |
+| Quote is in the report and supports the hunt | at least 95% | 37 of 37 (100%) found, 14 of 16 (88%) found and supported in sample | missed |
+| Would run as is or after minor edits | at least 80% | 14 of 16 (88%) | met |
+| Labelled behaviors covered | at least 60% | 52 of 80 (65%) | met |
+| Behaviors neither covered nor listed, including those that cannot be hunted | 0 | 1 | missed |
+| Reports with nothing to hunt that get no hunts | 3 of 3 | 3 of 3 (100%) | met |
 
 ## Every run
 
@@ -36,3 +36,4 @@ Each run is compared with the best earlier run on the same reports.
 | 2026-12-31 | report-hunts | 01f4dcf7 | 7 unseen | 9.9 | 96% | 72 | 53 | $0.70 | FIRST RUN | Seven new reports, two with nothing to hunt (both got no hunts), after rewrites; tests and rewrites cost another $1.80. Marks filled in by an agent and checked by chemch. 16 of 25 quotes marked as supporting the hunt |
 | 2027-01-01 | report-hunts | a2ab4452 | 8 unseen | 4.7 | 95% | 39 | 55 | $0.63 | FIRST RUN | Eight new reports, three with nothing to hunt (all got no hunts); making test events and lab checks cost another $1.00. Marks and labels were drafted by agents and checked by chemch; coverage was scored by Claude. 2 of 32 behaviors were neither covered nor listed (published file hashes) |
 | 2027-01-01 | report-hunts | 26594038 | 8 unseen | 6.1 | 92% | 53 | 70 | $0.67 | FIRST RUN | Eight new reports, three with nothing to hunt (one got a hunt); making test events and lab checks cost another $1.50. Marks and labels were drafted by agents and checked by chemch; coverage was scored by Claude, with close calls noted |
+| 2027-01-02 | report-hunts | 560dee06 | 8 unseen | 4.0 | 88% | 37 | 52 | $0.53 | FIRST RUN | Eight new reports, three with nothing to hunt (all got no hunts); making test events and lab checks cost another $1.27. Labels were drafted by an agent and checked by chemch; marks were supplied by chemch; coverage was scored by Claude, with close calls noted |
