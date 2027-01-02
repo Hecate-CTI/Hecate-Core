@@ -33,6 +33,8 @@ Look for the action the report describes. You may assume how that action shows u
 
 When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies. When it gives only a placeholder for a name and nothing else in it sets the event apart from ordinary ones, do not match every name instead. Write no hunt for it.
 
+Something the report says about that event must set it apart from ordinary ones. If all that does so is your own guess, such as a file name, a folder, a web address or a way of delivery the report does not give, write no hunt for it, even if you would say so in "added". A name the report gives to one thing does not tell you the name of another: what an archive, a campaign or a lure is called is not what the program is called. How a product is known to log an action, or the fixed names it uses, is not a guess.
+
 On a field that holds an IP address, use == for one address and cidrMatch(destination.ip, "address", "address") for several. Elasticsearch refuses in, like, regex and : on these fields, and == more than once on the same one with or between.
 
 Hunt only for what the victim's own systems would record: their hosts, network, identities and cloud accounts. What happens on the attacker's own machines, servers and accounts, or in activity the report only mentions as related, is not a hunt.

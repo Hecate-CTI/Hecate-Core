@@ -109,6 +109,15 @@ def test_every_prompt_lists_a_gap_when_the_report_leaves_the_name_open(prompt):
     assert "gives only a placeholder for a name" in text and "do not match every name instead" in text
 
 
+@pytest.mark.parametrize("prompt", (report_hunts.PROMPT, report_hunts.REPAIR, report_hunts.REWRITE))
+def test_every_prompt_refuses_a_hunt_that_only_a_guess_sets_apart(prompt):
+    text = " ".join(prompt.split()).lower()
+    assert "something the report says about that event must set it apart" in text
+    assert "a name the report gives to one thing does not tell you the name of another" in text
+    # Most hunts need to know how a product logs or stores things. That must stay allowed.
+    assert "how a product is known to log an action, or the fixed names it uses, is not a guess" in text
+
+
 def test_only_faulty_hunts_go_back_and_good_ones_survive_a_failed_repair():
     bad = GOOD | {"title": "Bad", "query": 'any where acme.thing == "x"'}
     for broken in ("not json", {"hunts": "x"}, {"hunts": [{"number": 7, **GOOD}]}, RuntimeError("down")):
