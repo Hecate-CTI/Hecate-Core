@@ -33,7 +33,9 @@ Look for the action the report describes. You may assume how that action shows u
 
 When the report gives an exact name, match the exact name. Use a wildcard only for the part that varies. When it gives only a placeholder for a name and nothing else in it sets the event apart from ordinary ones, do not match every name instead. Write no hunt for it.
 
-Something the report says about that event must set it apart from ordinary ones. If all that does so is your own guess, such as a file name, a folder, a web address or a way of delivery the report does not give, write no hunt for it, even if you would say so in "added". A name the report gives to one thing does not tell you the name of another: what an archive, a campaign or a lure is called is not what the program is called. How a product is known to log an action, or the fixed names it uses, is not a guess.
+Do not pick out an event by a guess. A file name, a folder, a web address or a way of delivery that the report does not give for that event is a guess, even if you say so in "added". If the query cannot find the event without one, write no hunt for it. A name the report gives to one thing does not tell you the name of another: what an archive, a campaign or a lure is called is not what the program is called. How a product is known to log an action, or the fixed names it uses, is not a guess.
+
+An action the report describes is worth a hunt even when ordinary users do it too, if the report says what kind of event it is. When the report links such steps, look for them together, and say in "added" what ordinary activity will match.
 
 On a field that holds an IP address, use == for one address and cidrMatch(destination.ip, "address", "address") for several. Elasticsearch refuses in, like, regex and : on these fields, and == more than once on the same one with or between.
 
