@@ -47,7 +47,7 @@ PROMPT = f"""You write threat hunts for Elastic. Below are a threat report and t
 
 Write EQL hunts for the behaviour the report describes. {_RULES}
 
-The report is split into numbered parts. Account for every part. Read them in order, and list under "not_covered" each behaviour or step that no hunt looks for, with the reason and the numbers of its parts. Include what happens only in memory, what no log would show, and what the report says it does not know or explain. If a hunt covers only some of what a part describes, list the rest. List attacker-side details separately, as context. Under "nothing_to_hunt", give the numbers of the parts that describe no activity on the victim's side.
+The report is split into numbered parts, mostly of one sentence each. Account for every part. Read them in order, and list under "not_covered" each behaviour or step that no hunt looks for, with the reason and the numbers of its parts. Give a part's number only if you say what that part says, not because a part beside it is covered. Include what happens only in memory, what no log would show, what the attacker learned, took or gained, and what the report says it does not know or explain. If a hunt covers only some of what a part describes, list the rest. List attacker-side details separately, as context. Under "nothing_to_hunt", give the numbers of the parts that describe no activity on the victim's side.
 
 Answer with JSON only:
 {{"hunts": [{{"title": "", "query": "", "quotes": [""], "added": ""}}], "not_covered": [{{"behaviour": "", "reason": "", "parts": [1]}}], "context": [""], "nothing_to_hunt": [2]}}
@@ -69,7 +69,8 @@ Answer with JSON only:
 {{"hunts": [{{"title": "", "query": "", "quotes": [""], "added": ""}}], "not_covered": [{{"behaviour": "", "reason": ""}}]}}
 """
 
-PART_SIZE = 400  # characters. Short lines share a part, so a long list is not a hundred parts.
+PART_SIZE = 400  # characters. Short pieces share a part, so a long list is not a hundred parts.
+_SHORT = 6  # words. Anything shorter is a heading, a list item or an aside.
 
 _LITERAL = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\])*"')
 _FIELD = re.compile(r"(?<![\w.@])@?[A-Za-z_][\w@]*(?:\.[\w@]+)+|@timestamp")
@@ -640,14 +641,47 @@ def _repair(provider: Any, report: str, faulty: List[Dict[str, Any]], fields: st
 
 
 def _parts(report: str) -> List[str]:
-    """The report in reading order, cut between lines."""
-    parts, lines = [], []
-    for line in report.splitlines():
-        lines += [line] if line.strip() else []
-        if sum(map(len, lines)) >= PART_SIZE:
-            parts.append("\n".join(lines))
-            lines = []
-    return [*parts, "\n".join(lines)] if lines else parts
+    """The report in reading order, a sentence at a time, so that one sentence cannot answer for the next."""
+    parts: List[str] = []
+    short: List[str] = []
+
+    def close() -> None:
+        if short:
+            parts.append("\n".join(short))
+            short.clear()
+
+    for sentence in _sentences(report):
+        if len(sentence.split()) >= _SHORT:
+            close()
+            parts.append(sentence)
+            continue
+        short.append(sentence)
+        if sum(map(len, short)) >= PART_SIZE:
+            close()
+    close()
+    return parts
+
+
+def _runs(numbers: Set[int], parts: Dict[int, str]) -> List[List[int]]:
+    """Neighbouring parts together, up to about PART_SIZE, so a reader gets all of the text in few entries."""
+    runs: List[List[int]] = []
+    for n in sorted(numbers):
+        if runs and runs[-1][-1] == n - 1 and sum(len(parts[m]) for m in runs[-1]) < PART_SIZE:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    return runs
+
+
+def _quoted(quotes: List[str], parts: Dict[int, str]) -> Set[int]:
+    """The parts that a quote touches. A quote can run over a line break, and so over more than one part."""
+    text, ends = "", {}
+    for n, part in parts.items():
+        text += _squash(part).lower() + " "
+        ends[n] = len(text) - 1
+    spans = [match.span() for quote in quotes if quote for match in re.finditer(re.escape(quote), text)]
+    begins = dict(zip(ends, [0, *(end + 1 for end in ends.values())]))
+    return {n for n, end in ends.items() if any(first < end and last > begins[n] for first, last in spans)}
 
 
 def _numbered(report: str) -> str:
@@ -716,36 +750,31 @@ def _account(found: Dict[str, Any], report: str) -> None:
     Published indicators that nothing else mentions are listed too, wherever they are.
     """
     parts = dict(enumerate(_parts(report), 1))
-    start = {n: _squash(part)[:160] for n, part in parts.items()}
+
+    def text(run: List[int]) -> str:
+        return _squash(" ".join(parts[n] for n in run))
 
     def real(claimed: Any) -> Set[int]:
         return {n for n in claimed if type(n) is int and n in parts} if isinstance(claimed, list) else set()
 
     skipped = real(found["nothing_to_hunt"])
     told = skipped.union(*(real(gap.get("parts")) for gap in found["not_covered"] if isinstance(gap, dict)))
-    quoted = {
-        sentence.lower()
+    quotes = [
+        _squash(quote).lower()
         for hunt in (*found["hunts"], *found["rejected"])
         for quote in (*hunt["quotes"], *hunt["value_lines"])
-        for sentence in _sentences(quote)
-    }
-    told |= {n for n, part in parts.items() if any(sentence in _squash(part).lower() for sentence in quoted)}
-    found["nothing_to_hunt"] = [start[n] for n in sorted(skipped)]
-    runs: List[List[int]] = []
-    for n in sorted(parts.keys() - told):
-        if runs and runs[-1][-1] == n - 1:
-            runs[-1].append(n)
-        else:
-            runs.append([n])
+    ]
+    told |= _quoted(quotes, parts)
+    found["nothing_to_hunt"] = [text(run) for run in _runs(skipped, parts)]
     found["not_covered"] = [
         *found["not_covered"],
         *(
             {
-                "behaviour": f"Part of the report not accounted for, starting: {start[run[0]]}",
+                "behaviour": f"Part of the report not accounted for: {text(run)}",
                 "reason": "The model did not say what it made of this part. Read it yourself.",
                 "parts": run,
             }
-            for run in runs
+            for run in _runs(parts.keys() - told, parts)
         ),
         *_unlisted(found, parts, parts.keys() - told),
     ]
